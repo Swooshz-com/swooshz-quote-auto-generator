@@ -4534,7 +4534,7 @@ eval([
   "quoteFxMultiplier", "outputRowFxMultiplier", "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue", "roundCommercialCents", "formatAmount", "pricingAuthorityNumber", "unitPriceEditKind", "numberOrNull", "orderNumber",
   "quoteCommercialStateIsOwned", "effectiveOutputUnitPrice", "synchronizeOwnedOutputRowPrice", "recalculateOutputRow", "normalizeOutputRow", "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "outputPricingIsDeferred", "includedRowIsRefused", "rowNeedsManualInput", "matchSummaryStats", "outputRowsToLineItems", "pricingSelectionReviewMessage", "outputRowsValid", "dashboardCommercialsFromState",
-  "applyQuoteDetails", "applyPricingReferenceCommercialDefaults", "sortOutputRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
+  "applyQuoteDetails", "applyPricingReferenceCommercialDefaults", "outputRowsGivenAnotherSection", "sortOutputRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 state.outputRows = [
@@ -26286,7 +26286,7 @@ eval([
   "categoryOrderValue",
   "pricingReferenceOrder",
   "compareOrderValues",
-  "sortOutputRows",
+  "outputRowsGivenAnotherSection", "sortOutputRows",
   "resetOutputSortModeToPricingReference",
   "refreshOutputRowsFromLineItems",
   "ensureOutputRowsFromLineItems",
@@ -33949,7 +33949,7 @@ eval([
   "categoryOrderValue",
   "pricingReferenceOrder",
   "compareOrderValues",
-  "sortOutputRows",
+  "outputRowsGivenAnotherSection", "sortOutputRows",
   "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "renderOutputEditCell",
   "renderOutputPriceCells", "renderPricingMatches",

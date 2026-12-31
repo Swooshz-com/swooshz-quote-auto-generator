@@ -314,6 +314,12 @@ class TypedPricesAfterAnalysisTest(unittest.TestCase):
             ("the next analysis says its own", [*typed, *picked, self.RESET, self.AGAIN], own, []),
             ("the pick was not confirmed", [*typed, *picked[:2], self.RESET], own, []),
             ("nothing was typed", [*picked, self.RESET], (None, None), []),
+            # The line has left the list's price behind before Reset Draft: the typed one is back all the same.
+            *((f"{way}{confirmed}", [*typed, *picked, *change, *then, self.RESET], own, [said])
+              for way, change in (("deleted in Output", [{"delete_row": "mural"}]), ("another unit from Re", [{"reword": {"id": "mural", "unit": "nos"}}]),
+                                  ("another item from Re", [{"reword": {"id": "mural", "text": "Synthetic carpet tile", "pricing_keyword": "carpet-item"}}]))
+              for confirmed, then in (("", []), (", confirmed", [self.tag("Include", "mural"), {"confirmed": True}]))),
+            ("taken out", [*typed, self.AGAIN, {"confirmed": True}, self.tag("Exclude", "mural"), self.RESET], own, []),
         )
         for name, price, findings, run in self.after_each([(name, price, findings, steps) for name, steps, price, findings in cases]):
             with self.subTest(name):

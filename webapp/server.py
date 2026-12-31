@@ -10668,15 +10668,68 @@ def sort_line_items_by_pricing_reference_order(
     payload: dict[str, Any],
     line_items: list[dict[str, Any]],
     auth_session: dict[str, Any] | None = None,
+    moved_ids: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
+    """The rows as the price list has them. moved_ids: the lines staff gave another section (lines_given_another_section),
+    which stand with that section instead of where the list has their item."""
     section_order, appended_orders = pricing_reference_quote_order_maps(payload, auth_session)
-    return [
-        item
-        for _index, item in sorted(
-            enumerate(line_items),
-            key=lambda entry: line_item_pricing_reference_order(entry[1], section_order, entry[0], appended_orders),
-        )
-    ]
+    ordered = sorted(
+        ((line_item_pricing_reference_order(item, section_order, index, appended_orders), item) for index, item in enumerate(line_items)),
+        key=lambda entry: entry[0],
+    )
+    moved = [entry for entry in ordered if clean_text(entry[1].get("source_basis_line_id")) in moved_ids]
+    if not moved:
+        return [item for _order, item in ordered]
+    item_sections = {
+        clean_text(item.get("id")): item.get("reference_section") or item.get("section")
+        for item in pricing_reference_sections_and_catalogue_for_payload(payload, auth_session)[1] if isinstance(item, dict)
+    }
+
+    def place(row: dict[str, Any], *, is_moved: bool = False) -> int:
+        section = None if is_moved else item_sections.get(pricing_reference_row_item_id(row))
+        return pricing_reference_section_order_value(section or row.get("section"), section_order) or 0
+
+    placed = [(order, item, place(item)) for order, item in ordered if clean_text(item.get("source_basis_line_id")) not in moved_ids]
+    for order, item in sorted(moved, key=lambda entry: entry[0][5]):
+        placed = rows_with_moved_row(placed, (order, item, place(item, is_moved=True)))
+    return [item for _order, item, _place in placed]
+
+
+def lines_given_another_section(payload: dict[str, Any]) -> frozenset[str]:
+    """The lines whose section staff changed in Output since the last Confirm, which the saved quote holds the rows of
+    (app.js `outputRowsGivenAnotherSection`). A request without a page's quote has none."""
+    draft = quote_session_patch_source(payload).get("draft_state")
+
+    def sections(rows: Any) -> dict[str, str]:
+        rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        ids = [safe_resource_id(row.get("source_basis_line_id"), "") for row in rows]
+        counts = Counter(ids)
+        return {line_id: normalize_catalog_section(row.get("section")) for line_id, row in zip(ids, rows) if line_id and counts[line_id] == 1}
+
+    confirmed, now = sections(draft.get("originalOutputRows") if isinstance(draft, dict) else None), sections(payload.get("line_items"))
+    return frozenset(line_id for line_id, section in now.items() if confirmed.get(line_id, section) != section)
+
+
+def rows_with_moved_row(
+    placed: list[tuple[tuple[Any, ...], dict[str, Any], int]], entry: tuple[tuple[Any, ...], dict[str, Any], int],
+) -> list[tuple[tuple[Any, ...], dict[str, Any], int]]:
+    """The rows, each with its order (line_item_pricing_reference_order) and its section's place in the price list, 0 for
+    none, and a row staff gave another section put with that section's rows, after its listed ones, so its heading prints
+    once. With no row of it in the quote it stands where the list has the section, or after all rows for one the list does
+    not have. The page does the same (app.js `placeMovedOutputRow`)."""
+    no_item = 999999
+    order, item, place = entry
+    titles = [normalize_catalog_section(other.get("section")) for _order, other, _place in placed]
+    title = normalize_catalog_section(item.get("section"))
+    if title in titles:
+        at = titles.index(title)
+        while at < len(placed) and titles[at] == title and (placed[at][0][2] < no_item or placed[at][0][5] < order[5]):
+            at += 1
+    else:
+        at = max((index for index, row in enumerate(placed, start=1) if 0 < row[2] <= place), default=0) if place else len(placed)
+        while 0 < at < len(placed) and titles[at - 1] == titles[at]:
+            at += 1
+    return [*placed[:at], ((*order[:2], no_item, *order[3:]), item, place), *placed[at:]]
 
 
 def quote_basis_line_order(
@@ -10769,9 +10822,13 @@ def pricing_reference_appended_sort_orders(items: list[dict[str, Any]]) -> dict[
 def pricing_reference_quote_row_order(
     row: dict[str, Any], appended_orders: dict[str, tuple[int, int, int, int, int]], default: tuple[int, int, int, int, int],
 ) -> tuple[int, int, int, int, int]:
+    return appended_orders.get(pricing_reference_row_item_id(row), default)
+
+
+def pricing_reference_row_item_id(row: dict[str, Any]) -> str:
     authority = row.get("pricing_authority")
     item_id = authority.get("catalog_item_id") if isinstance(authority, dict) else None
-    return appended_orders.get(clean_text(item_id or row.get("pricing_keyword") or row.get("keyword")), default)
+    return clean_text(item_id or row.get("pricing_keyword") or row.get("keyword"))
 
 
 def build_pricing_catalog_import_prompt(source_name: str, content: Any, tax: dict[str, Any]) -> str:
@@ -29942,7 +29999,7 @@ def normalize_line_items_for_final_brief(
     if commercial_state.get("owned"):
         line_items = line_items_with_pricing_ledger(line_items, ledger_view)
         line_items = project_deferred_pricing(payload, line_items, auth_session)
-        return sort_line_items_by_pricing_reference_order(payload, line_items, auth_session=auth_session)
+        return sort_line_items_by_pricing_reference_order(payload, line_items, auth_session, lines_given_another_section(payload))
 
     sections = normalize_quote_basis_sections(
         payload,
@@ -29957,7 +30014,7 @@ def normalize_line_items_for_final_brief(
         line_items = line_items_with_resolved_basis_catalog(line_items, sections, catalog_lookup)
     line_items = line_items_with_pricing_ledger(line_items, ledger_view)
     line_items = project_deferred_pricing(payload, line_items, auth_session)
-    return sort_line_items_by_pricing_reference_order(payload, line_items, auth_session=auth_session)
+    return sort_line_items_by_pricing_reference_order(payload, line_items, auth_session, lines_given_another_section(payload))
 
 
 def revise_line_sections(

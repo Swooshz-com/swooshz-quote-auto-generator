@@ -52,12 +52,106 @@ class PageSaysWhatHoldsTest(unittest.TestCase):
         for turn in range(5):
             shuffled.shuffle(rows)
             with self.subTest(turn=turn):
-                done = subprocess.run([require_node(self), "tests/quote_truth_harness.cjs", "sections"], cwd=ROOT, text=True, encoding="utf-8", capture_output=True, timeout=60,
-                                      input=json.dumps({"reference": reference, "rows": rows}))
-                self.assertEqual(done.returncode, 0, done.stderr[-3000:])
                 printed = webapp.sort_line_items_by_pricing_reference_order(payload, rows)
-                self.assertEqual(json.loads(done.stdout), [row["description"] for row in printed])
+                self.assertEqual(self.shown([{"reference": reference, "rows": rows}]), [[row["description"] for row in printed]])
                 self.assertNotEqual(printed, rows)
+
+    def shown(self, quotes):
+        """The words of each quote's rows as Output has them."""
+        done = subprocess.run([require_node(self), "tests/quote_truth_harness.cjs", "sections"], cwd=ROOT, text=True, encoding="utf-8", capture_output=True, timeout=60,
+                              input=json.dumps(quotes))
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        return json.loads(done.stdout)
+
+    @staticmethod
+    def price_list(sections, step=1):
+        """A price list with these sections, two items in each, numbered from step in steps of step."""
+        items = [{"id": f"{title}-{number}", "section": title, "description": f"{title} item {number}", "unit_hint": "nos", "internal_cost": 10, "markup_multiplier": 1.2,
+                  "category_order": step * place, "item_order": number} for place, title in enumerate(sections, start=1) for number in (1, 2)]
+        reference = webapp.public_company_pricing_reference({"id": "sections", "label": "Sections", "currency": "SGD", "items": items})
+        return reference, {"pricing_reference_id": "sections", "pricing_reference_source": "local", "pricing_reference": {"id": "sections", "source": "local", "items": items}}
+
+    @staticmethod
+    def printed(payload, rows, confirmed):
+        """The rows as the Excel has them, from the quote the page sends with them."""
+        payload = {**payload, "line_items": rows, "quote_session": {"draft_state": {"originalOutputRows": confirmed}}}
+        return webapp.sort_line_items_by_pricing_reference_order(payload, rows, None, webapp.lines_given_another_section(payload))
+
+    @staticmethod
+    def headings(rows):
+        return [row["section"] for index, row in enumerate(rows) if not index or rows[index - 1]["section"] != row["section"]]
+
+    def test_a_line_given_another_section_stands_with_it_in_output_and_the_excel(self):
+        """A listed line and staff's own, to a section the list has and to one it has not: each heading once, on the page as in
+        the Excel, and the line is back in its place with its section (#445 row 60)."""
+        def row(name, section, item=None, place=None):
+            return {"source_basis_line_id": name, "description": name, "section": section, **({"category_order": place, "item_order": item} if item else {})}
+        rows = [row("carpet", "Floors", 1, 10), row("vinyl", "Floors", 2, 10), row("chair", "Rentals", 1, 30), row("rug", "Rentals"), row("mural", "Artist"), row("door", "Bespoke")]
+        for number, line in enumerate(rows, start=1):
+            line["basis_order"] = number
+        before = [line["description"] for line in rows]
+        cases = (
+            ("listed, to a listed one", {"carpet": "Rentals"}, ["vinyl", "chair", "carpet", "rug", "mural", "door"]),
+            ("listed, to one the list has not", {"vinyl": "Artist"}, ["carpet", "chair", "rug", "vinyl", "mural", "door"]),
+            ("own, to a listed one", {"door": "Floors"}, ["carpet", "vinyl", "door", "chair", "rug", "mural"]),
+            ("own, to one the list has not", {"door": "Artist"}, ["carpet", "vinyl", "chair", "rug", "mural", "door"]),
+            ("to a listed one the quote has no line of", {"chair": "Lighting"}, ["carpet", "vinyl", "chair", "rug", "mural", "door"]),
+            ("to a new one", {"carpet": "Stage"}, ["vinyl", "chair", "rug", "mural", "door", "carpet"]),
+            ("two to a new one", {"carpet": "Stage", "rug": "Stage"}, ["vinyl", "chair", "mural", "door", "carpet", "rug"]),
+            ("one of each way", {"carpet": "Rentals", "chair": "Floors"}, ["vinyl", "chair", "carpet", "rug", "mural", "door"]),
+            ("nothing", {}, before),
+        )
+        for step in (1, 10):  # A list may number its sections as it likes. Then a line of staff's own in a listed section stands before them all, as ever.
+            reference, payload = self.price_list(["Floors", "Lighting", "Rentals"], step)
+            confirmed = [{**line, **({"category_order": line["category_order"] // 10 * step} if "item_order" in line else {})} for line in rows if step == 1 or line["description"] != "rug"]
+            moved = [[{**line, "section": sections.get(line["description"], line["section"])} for line in confirmed] for _name, sections, _order in cases]
+            for (name, _sections, order), now, shown in zip(cases, moved, self.shown([{"reference": reference, "rows": now, "confirmed": confirmed} for now in moved])):
+                with self.subTest(name, step=step):
+                    order = [name for name in order if name in {line["description"] for line in now}]
+                    printed = self.printed(payload, sorted(now, key=lambda line: shown.index(line["description"])), confirmed)
+                    self.assertEqual((shown, [line["description"] for line in printed]), (order, order))
+                    self.assertEqual(sorted(self.headings(printed)), sorted({line["section"] for line in now}))
+
+    def test_lines_that_share_an_id_are_not_taken_for_moved(self):
+        """Which of the two staff changed cannot be told, so both stand as the list has them."""
+        def row(name, line_id, section, item=None):
+            return {"source_basis_line_id": line_id, "description": name, "section": section, **({"category_order": 1, "item_order": item} if item else {})}
+        reference, payload = self.price_list(["Floors", "Rentals"])
+        confirmed = [row("carpet", "twin", "Floors", 1), row("vinyl", "vinyl", "Floors", 2), row("door", "twin", "Rentals")]
+        now = [*confirmed[:2], {**confirmed[2], "section": "Artist"}]
+        shown, = self.shown([{"reference": reference, "rows": now, "confirmed": confirmed}])
+        self.assertEqual((shown, [line["description"] for line in self.printed(payload, now, confirmed)]), (["carpet", "vinyl", "door"],) * 2)
+
+    def test_only_a_line_given_another_section_leaves_its_place(self):
+        """Quotes at random, also with titles the list has not, or has for other items, and with a list that numbers its sections
+        otherwise: with no line moved the order is the price list's as before, a moved one moves no other, and the Excel is Output."""
+        rng = random.Random(60)
+        listed, own = ["Floors", "Walls & Graphics", "AV / Lighting", "Furniture", "Rigging (overhead)"], ["Meeting corner", "Bespoke", "FLOORS", "General", "\u5730\u677f"]
+        quotes = []
+        for _turn in range(150):
+            reference, payload = self.price_list(rng.sample(listed, rng.randint(1, 5)), rng.choice([1, 10]))
+            items = payload["pricing_reference"]["items"]
+            confirmed = []
+            for section in rng.sample(listed + own, rng.randint(2, 6)):
+                for _line in range(rng.randint(1, 3)):
+                    # The analysis' title is not always the item's own; an item may have left the list since.
+                    item = rng.choice([entry for entry in items if entry["section"] == section] or items) if rng.random() < .6 else None
+                    confirmed.append({"source_basis_line_id": f"line-{len(confirmed)}", "description": f"row {len(confirmed)}", "section": section, "basis_order": len(confirmed) + 1,
+                                      **({"pricing_keyword": item["id"], "category_order": item["category_order"], "item_order": item["item_order"]} if item else {})})
+            moved = {line["description"]: rng.choice([title for title in listed + own if title != line["section"]]) for line in confirmed if rng.random() < .25}
+            now = [{**line, "section": moved.get(line["description"], line["section"])} for line in confirmed]
+            quotes += [(reference, payload, confirmed, confirmed, {}), (reference, payload, confirmed, now, moved)]
+        for turn, ((reference, payload, confirmed, now, moved), shown) in enumerate(zip(quotes, self.shown(
+                [{"reference": reference, "rows": now, "confirmed": confirmed} for reference, _payload, confirmed, now, _moved in quotes]))):
+            with self.subTest(turn=turn):
+                printed = self.printed(payload, sorted(now, key=lambda line: shown.index(line["description"])), confirmed)
+                self.assertEqual([line["description"] for line in printed], shown)
+                left = [line for line in confirmed if line["description"] not in moved]
+                as_before = webapp.sort_line_items_by_pricing_reference_order(payload, left)
+                self.assertEqual([line for line in printed if line["description"] not in moved], as_before)
+                before, headings = self.headings(as_before), self.headings(printed)
+                for title in {*before, *moved.values()}:
+                    self.assertLessEqual(headings.count(title), max(1, before.count(title)), title)
 
     def test_an_output_emptied_by_a_quote_basis_change_says_so(self):
         self.run_case("emptied")

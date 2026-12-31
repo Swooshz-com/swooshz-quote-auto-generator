@@ -1236,6 +1236,12 @@ class PricingReferenceMemory {
     return this.#places.get(safeId(normalizeCategoryTitle(title), "")) || 0;
   }
 
+  // The same for a row: its item's section, else the one its title names.
+  rowPlace(row) {
+    const [item] = this.itemsWithId(canonicalPricingAuthorityText(row.pricing_authority?.catalog_item_id || row.pricing_keyword));
+    return this.sectionPlace(item ? item.reference_section || item.section : row.section);
+  }
+
   itemsWithId(id) {
     this.#itemsById ??= PricingReferenceMemory.#grouped(this.#catalogue, (item) => [canonicalPricingAuthorityText(item.id || item.pricing_keyword || "")]);
     return this.#itemsById.get(id) || [];
@@ -14903,8 +14909,44 @@ function compareOrderValues(left = [], right = []) {
   return 0;
 }
 
+// The rows of Output that staff gave another section than the last Confirm did. The server reads the same from the saved
+// quote (server.py `lines_given_another_section`), so the page and the Excel move the same rows.
+function outputRowsGivenAnotherSection(rows) {
+  const confirmed = state.originalOutputRows?.length ? state.originalOutputRows : state.heldOutput?.confirmedRows || [];
+  const sectionsOf = (list) => {
+    const sections = new Map();
+    list.forEach((row) => {
+      const id = String(row.source_basis_line_id || "");
+      if (id) sections.set(id, sections.has(id) ? null : normalizeCategoryTitle(row.section));
+    });
+    return sections;
+  };
+  const [before, now] = confirmed.length ? [confirmed, rows].map(sectionsOf) : [new Map(), new Map()];
+  return new Set(rows.filter((row) => {
+    const id = String(row.source_basis_line_id || "");
+    return before.get(id) && now.get(id) && before.get(id) !== now.get(id);
+  }));
+}
+
+// Puts a row staff gave another section with that section's rows, after its listed ones, so its heading prints once. With no
+// row of it in the quote it stands where the list has the section, or after all rows for one the list does not have (server.py
+// `rows_with_moved_row`). Of each entry: its row, its order (pricingReferenceOrder) and its section's place in the list.
+function placeMovedOutputRow(entries, entry) {
+  const NO_ITEM = 999999;
+  const titles = entries.map(({ row }) => normalizeCategoryTitle(row.section)), title = normalizeCategoryTitle(entry.row.section);
+  let at = titles.indexOf(title);
+  if (at >= 0) {
+    while (titles[at] === title && (entries[at].order[2] < NO_ITEM || compareOrderValues(entries[at].order.slice(5), entry.order.slice(5)) < 0)) at += 1;
+  } else {
+    at = entry.place ? 1 + entries.findLastIndex(({ place }) => place && place <= entry.place) : entries.length;
+    while (at > 0 && at < entries.length && titles[at - 1] === titles[at]) at += 1;
+  }
+  entry.order[2] = NO_ITEM;
+  entries.splice(at, 0, entry);
+}
+
 // The quote keeps its rows in pricing reference order, as the Excel prints them (server.py `line_item_pricing_reference_order`),
-// so a row given another section moves to where the Excel has it. Sort by only changes the order they are shown in (outputRowsShown).
+// and a row staff gave another section stands with that section. Sort by only changes the order they are shown in (outputRowsShown).
 function sortOutputRows(rows = state.outputRows, mode = "pricing_reference") {
   const copy = rows.map((row, index) => ({ row, index }));
   const appendedOrders = new Map();
@@ -14917,15 +14959,26 @@ function sortOutputRows(rows = state.outputRows, mode = "pricing_reference") {
       }
     }
   }
+  if (mode === "pricing_reference") {
+    // Rows the list puts nowhere particular stand as Quote Basis has them.
+    const order = ({ row, index }) => [...pricingReferenceOrder(row, orderNumber(row.basis_order) ?? Number.MAX_SAFE_INTEGER, appendedOrders, reference), index];
+    const moved = outputRowsGivenAnotherSection(rows);
+    const placed = copy.filter(({ row }) => !moved.has(row)).sort((a, b) => compareOrderValues(order(a), order(b)));
+    if (moved.size) {
+      const list = reference && PricingReferenceMemory.of(reference);
+      copy.forEach((entry) => {
+        entry.order = order(entry);
+        entry.place = !list ? 0 : moved.has(entry.row) ? list.sectionPlace(entry.row.section) : list.rowPlace(entry.row);
+      });
+      copy.filter(({ row }) => moved.has(row)).sort((a, b) => compareOrderValues(a.order.slice(5), b.order.slice(5)))
+        .forEach((entry) => placeMovedOutputRow(placed, entry));
+    }
+    return placed.map((entry) => entry.row);
+  }
   const compareText = (value) => String(value || "").toLowerCase();
   copy.sort((a, b) => {
     const sectionCompare = compareText(a.row.section).localeCompare(compareText(b.row.section));
     const descriptionCompare = compareText(a.row.description).localeCompare(compareText(b.row.description));
-    if (mode === "pricing_reference") {
-      // Rows the list puts nowhere particular stand as Quote Basis has them.
-      const order = ({ row, index }) => [...pricingReferenceOrder(row, orderNumber(row.basis_order) ?? Number.MAX_SAFE_INTEGER, appendedOrders, reference), index];
-      return compareOrderValues(order(a), order(b));
-    }
     if (mode === "name") {
       return descriptionCompare || a.index - b.index;
     }
@@ -19773,8 +19826,8 @@ function findingsWithoutPricesOf(findings, lines) {
     ...typedPricesAfterAnalysisFindings(new Map(named.map((given) => [HeldOutput.idOf(given), given])), state.originalAnalysisSnapshot?.line_items)];
 }
 
-// What Reset Draft says of the lines that were at the list's price as it was pressed and have the price staff typed earlier
-// again (rows, each with that price).
+// What Reset Draft says of the lines that have the price staff typed earlier again (rows, each with that price), while as it
+// was pressed the quote had none of staff's for them: the list's took its place, or its row, unit or item had gone since.
 function pricesPutBackFindings(rows) {
   return rows.length ? [{ id: RESET_PRICES_FINDING, text: `Reset Draft put back the ${one(rows, "price", "prices")} typed earlier for ${
     typedPriceNames(rows, 60)}. Check ${one(rows, "its price", "their prices")} in Output after Confirm.`, rows: [...pricesStaffGave(rows, []).values()] }] : [];
@@ -20418,17 +20471,18 @@ function resetQuoteBasisToOriginal() {
     ...state.quoteBasisSections.flatMap((section) => (section.lines || []).filter(lostPrice)
       .flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean)))]);
   const analysed = Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [];
-  const atListBefore = ListPriceChoices.linesAt(state.lineItems, snapshot.copied_matches);
+  const typedBefore = new Set(state.lineItems.filter(staffPriceOf).map(HeldOutput.idOf));
   const listPriceChosen = ListPriceChoices.since(analysed, state.lineItems, snapshot.copied_matches);
   listPriceChosen.forEach(({ asks }, id) => { if (asks) ended.add(id); });
   state.lineItems = withoutEndedPrices(analysed.map((row) => listPriceChosen.get(HeldOutput.idOf(row))?.row || row), state.quoteBasisSections, ended);
+  const putBack = state.lineItems.filter((row) => staffPriceOf(row) && !typedBefore.has(HeldOutput.idOf(row)));
   // Reset returns the standard rows to Confirm like every other line (owner, INT-SQAG-202611200003).
   applyStandardServiceRows(undecidedStandardServiceRows());
   state.boothDimensions = normalizeBoothDimensions(snapshot.boothDimensions || state.boothDimensions);
   state.lastAnalysisMode = normalizeAnalysisMode(snapshot.analysis_mode || state.lastAnalysisMode);
   state.outputErrors = [];
   state.analysisFindings = [...findingsWithoutPricesOf(Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [], listPriceChosen),
-    ...pricesPutBackFindings(state.lineItems.filter((row) => staffPriceOf(row) && atListBefore.has(HeldOutput.idOf(row))))];
+    ...pricesPutBackFindings(putBack)];
   state.blockingClarificationQuestions = [];
   state.clarificationFileSignature = "";
   state.basisConfirmed = false;
@@ -26111,8 +26165,8 @@ async function confirmBasis(options = {}) {
     state.basisConfirmed = true;
     refreshOutputRowsFromLineItems();
     const kept = typed.keptIn(state.outputRows);
-    state.outputRows = sortOutputRows(kept.rows);
     state.originalOutputRows = snapshotOutputRows(kept.confirmedRows);
+    state.outputRows = sortOutputRows(kept.rows);
     state.heldOutput = typed.stillOut();
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
     forgetConfirmedCopiedMatches();

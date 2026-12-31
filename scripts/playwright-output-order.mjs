@@ -1,5 +1,6 @@
 // A row staff give another section in Output moves there at once, and the Excel has the rows in the same order: after the
-// change, in the quote opened again, in its copy and after the next Confirm. Staff stay on the row that moved (#445 row 60).
+// change, in the quote opened again, in its copy and after the next Confirm. A row of the price list too, and each section's
+// heading is printed once, in the PDF as well. Staff stay on the row that moved (#445 row 60).
 // Synthetic data, no paid AI. Run it: node scripts/playwright-output-order.mjs.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
@@ -23,9 +24,13 @@ try {
   const page = await run.signedInPage({ device: { viewport: { width: 1280, height: 600 } } }), flow = new QuoteFlow(run, page);
   const onScreen = () => page.evaluate(() => [...document.querySelectorAll("#pricingMatchesBody tr[data-output-row]")]
     .map((row) => state.outputRows[Number(row.dataset.outputRow)].source_basis_line_id));
+  const headings = async () => (await flow.output()).rows.map(([section]) => section).filter((section, index, all) => section !== all[index - 1]);
   const check = async (order, when) => {
     same(await onScreen(), order, "Output does not have the rows in their sections " + when);
-    await flow.checkExcelIsOutput(await flow.excel());
+    const [excel, shown] = [await flow.excel(), await headings()];
+    await flow.checkExcelIsOutput(excel);
+    same((await flow.readFile("xlsx", excel)).sections.map((section) => section.title), shown, "the Excel's headings are not Output's sections " + when);
+    same(shown.length, new Set(shown).size, "a heading is printed twice " + when);
   };
   const typeSection = async (id, section, key) => {
     const cell = page.locator(`#pricingMatchesBody tr[data-output-row="${await staff.outputIndex(page, id)}"] [data-output-edit-field="section"]`);
@@ -56,12 +61,21 @@ try {
   // Tab goes on in the row's new place, and the words typed there are kept.
   await typeSection(WASTE, "Synthetic Rentals", "Tab");
   same(await focused(), [WASTE, "description", "Synthetic Rentals", true], "Tab does not go on in the row that moved");
-  // A section that no list has goes after them all, and a listed row stays where the list has its item.
+  // A row of the list goes to another section of it, and back to its own place with its own section.
+  await typeSection("carpet", "Synthetic Rentals", "Enter");
+  same(await onScreen(), ["vinyl", "door", "chair", "carpet", "rug", WASTE, "counter", FEE], "a row of the list did not move to its section");
+  await typeSection("carpet", "Synthetic Floors", "Enter");
+  await typeSection("door", "Bespoke Works", "Enter");
+  same(await onScreen(), ["carpet", "vinyl", "chair", "rug", WASTE, "door", "counter", FEE], "the rows are not back where they stood");
+  await typeSection("door", "Synthetic Floors", "Enter");
+  await typeSection("carpet", "Synthetic Rentals", "Enter");
+  // A section that no list has: with the other rows of that title, or after all rows.
   await typeSection("rug", "Meeting corner", "Enter");
   await typeSection("chair", "Bespoke Works", "Enter");
   await staff.typeInOutput(page, "door", "quantity", "3");
-  const moved = ["carpet", "vinyl", "door", "chair", WASTE, "rug", "counter", FEE];
+  const moved = ["vinyl", "door", "carpet", WASTE, "chair", "counter", FEE, "rug"];
   await check(moved, "after rows were given other sections");
+  same((await flow.readFile("pdf", await flow.pdf())).sections.map((section) => section.title), await headings(), "the PDF's headings are not Output's sections");
 
   const id = await flow.quoteId();
   await flow.toDashboard();
