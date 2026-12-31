@@ -13197,9 +13197,9 @@ class LocalSqagStorage:
         return list_quote_sessions()
 
     def get_quote_session(
-        self, session_id: str, *, include_draft_state: bool = False, pictures_later: bool = False,
+        self, session_id: str, *, include_draft_state: bool = False, pictures_later: bool = False, page_saves: Any = None,
     ) -> dict[str, Any] | None:
-        session = get_quote_session(session_id, include_draft_state=include_draft_state)
+        session = get_quote_session(session_id, include_draft_state=include_draft_state, page_saves=page_saves)
         if session and pictures_later and include_draft_state:
             session["draft_files"] = [picture_without_contents(record) or record for record in session["draft_files"]]
         return session
@@ -17043,10 +17043,11 @@ class DatabaseSqagStorage:
 
     def _public_quote_session(
         self, metadata: dict[str, Any], *, include_draft_state: bool = False,
-        draft_files: list[dict[str, Any]] | None = None, include_draft_version: bool = False,
+        draft_files: list[dict[str, Any]] | None = None, include_draft_version: bool = False, page_saves: Any = None,
     ) -> dict[str, Any]:
         return QuotePublicationReadView(self.one_answer_reads(), metadata=metadata).project_saved(
             include_draft_state=include_draft_state, draft_files=draft_files, include_draft_version=include_draft_version,
+            page_saves=page_saves,
         )
 
     def one_answer_reads(self) -> "OneAnswerQuoteStorage":
@@ -18666,7 +18667,7 @@ class DatabaseSqagStorage:
         return sorted(sessions, key=lambda item: (iso_timestamp_sort_value(item.get("updated_at")), clean_text(item.get("session_id")).casefold()), reverse=True)
 
     def get_quote_session(
-        self, session_id: str, *, include_draft_state: bool = False, pictures_later: bool = False,
+        self, session_id: str, *, include_draft_state: bool = False, pictures_later: bool = False, page_saves: Any = None,
     ) -> dict[str, Any] | None:
         reads = self.one_answer_reads()
         metadata, draft_files = reads._read_quote_session_metadata(session_id)
@@ -18683,7 +18684,8 @@ class DatabaseSqagStorage:
                 whole = self._hydrate_object_draft_files(safe_quote_session_id(session_id, ""), whole)
             sent = iter(whole)
             draft_files = [picture or next(sent) for picture in pictures]
-        session = reads._public_quote_session(metadata, include_draft_state=include_draft_state, draft_files=draft_files)
+        session = reads._public_quote_session(
+            metadata, include_draft_state=include_draft_state, draft_files=draft_files, page_saves=page_saves)
         if session:
             if not self._quote_session_editable_by_current_user(metadata):
                 # Visible to this admin but made by someone else: the page opens it without any editing.
@@ -28085,7 +28087,7 @@ class PageSaves:
         """What a page that asks for a quote and names saves is told of them; one that names none is told nothing."""
         if not header:
             return {}
-        return {"page_saves": {"arrived": self.arrived(metadata, header), "wrote_last": self.wrote_last(metadata, header)}}
+        return {self.FIELD: {"arrived": self.arrived(metadata, header), "wrote_last": self.wrote_last(metadata, header)}}
 
     def refusal(self, header: Any) -> dict[str, Any]:
         """In a refusal for a changed quote: the named saves were looked for, so the change is someone else's."""
@@ -37626,8 +37628,10 @@ class QuotePublicationReadView:
 
     def project_saved(
         self, *, include_draft_state: bool = False,
-        draft_files: list[dict[str, Any]] | None = None, include_draft_version: bool = False,
+        draft_files: list[dict[str, Any]] | None = None, include_draft_version: bool = False, page_saves: Any = None,
     ) -> dict[str, Any]:
+        """page_saves: the saves a page names. What it is told of them comes with its version, from this one record; the
+        answer to that page takes it out of the quote again (PageSaves.answer)."""
         self._resolve()
         if self.saved is not None and not include_draft_state and not include_draft_version:
             saved = self.saved
@@ -37639,6 +37643,7 @@ class QuotePublicationReadView:
         public = copy.deepcopy(saved["public"])
         if include_draft_state or include_draft_version:
             public["draft_version"] = quote_session_draft_version(normalized, pricing_ledger_scope_for_storage(self.storage))
+            public.update(PAGE_SAVES.answer(normalized, page_saves))
         if include_draft_state:
             public["draft_state"] = copy.deepcopy(draft_with_listed_lines(normalized["draft_state"]))
             files = draft_files or [] if isinstance(self.storage, DatabaseSqagStorage) else read_quote_session_draft_files(normalized["session_id"], normalized)
@@ -37715,9 +37720,11 @@ def saved_quote_answer(metadata: dict[str, Any], storage: LocalSqagStorage | Dat
     return QuotePublicationReadView(reads, metadata=metadata).project_saved(include_draft_version=True)
 
 
-def public_quote_session(metadata: dict[str, Any], *, include_draft_state: bool = False, include_draft_version: bool = False) -> dict[str, Any]:
+def public_quote_session(
+    metadata: dict[str, Any], *, include_draft_state: bool = False, include_draft_version: bool = False, page_saves: Any = None,
+) -> dict[str, Any]:
     return QuotePublicationReadView(LocalSqagStorage(), metadata=metadata).project_saved(
-        include_draft_state=include_draft_state, include_draft_version=include_draft_version,
+        include_draft_state=include_draft_state, include_draft_version=include_draft_version, page_saves=page_saves,
     )
 
 
@@ -37855,7 +37862,7 @@ def committed_quote_session_downloads(
 
 
 def get_quote_session(
-    session_id: str, *, include_draft_state: bool = False, include_ai_spend: bool = True,
+    session_id: str, *, include_draft_state: bool = False, include_ai_spend: bool = True, page_saves: Any = None,
 ) -> dict[str, Any] | None:
     safe_id = safe_quote_session_id(session_id, "")
     if not safe_id:
@@ -37869,7 +37876,7 @@ def get_quote_session(
     metadata = state["metadata"] if isinstance(state["metadata"], dict) else {}
     if not metadata:
         return None
-    session = public_quote_session(metadata, include_draft_state=include_draft_state)
+    session = public_quote_session(metadata, include_draft_state=include_draft_state, page_saves=page_saves)
     if session:
         with quote_session_mutation(safe_id):
             if quote_session_is_retired(safe_id):
@@ -41958,14 +41965,10 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             storage = self.current_quote_session_storage()
             if storage is None:
                 return
-            page_saves = self.headers.get(PAGE_SAVES.HEADER)
             try:
-                # Asked before the quote is read, so a save said to have arrived is in the quote sent back.
-                told = PAGE_SAVES.answer(normalized_quote_session_metadata(
-                    read_pricing_ledger_record(storage, quote_session_detail_match.group(1))[0]), page_saves) if page_saves else {}
                 session = storage.get_quote_session(
                     quote_session_detail_match.group(1), include_draft_state=True,
-                    pictures_later=self.headers.get(PICTURES_HEADER) == "later",
+                    pictures_later=self.headers.get(PICTURES_HEADER) == "later", page_saves=self.headers.get(PAGE_SAVES.HEADER),
                 )
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
@@ -42014,6 +42017,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if not session:
                 self.send_json({"error": "Not found"}, status=404)
                 return
+            # Beside the quote, where the page reads it.
+            told = {PAGE_SAVES.FIELD: session.pop(PAGE_SAVES.FIELD)} if PAGE_SAVES.FIELD in session else {}
             self.send_json({"quote_session": session, **told})
             return
         if path == "/api/profiles":
