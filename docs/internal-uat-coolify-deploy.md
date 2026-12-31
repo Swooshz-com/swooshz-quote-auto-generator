@@ -963,10 +963,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    first (give it the first passing one). A run that did not start checked
    nothing and writes no result: mend what it names and run it again, before 8.5.
    Its last line says how many picked quotes it compared (`compared`).
-   `compared_by_record` names those of them with a file that the copy or live
-   does not offer, because their company profile or pricing reference was saved
-   again, or the quote was edited after its files were made: the hash and size in
-   the app's record are the same on both sides. That proves the record, not each
+   `compared_by_record` names those of them with a file that the copy did not
+   offer, for example because the quote was edited after its files were made: the
+   hash and size in the app's record are the same on both sides. A file that the
+   copy offered and live does not is a difference: saving or deleting a pricing
+   reference or a company profile takes no file away. That proves the record, not each
    stored file. `not_compared` names each other picked quote, and each other
    quote of Pass A that is gone, with the reason:
    - `changed since`: staff saved it after the copy was taken. The check can pass

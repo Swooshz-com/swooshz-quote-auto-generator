@@ -22362,7 +22362,7 @@ eval([
 const unavailable = {};
 
 const mixed = { exports: { xlsx: { exists: true, url: "/quote.xlsx" }, pdf: { missing: true } } };
-assert.strictEqual(dashboardExportAvailabilityItem(mixed, "xlsx", "XLSX").statusText, "XLSX ready");
+assert.strictEqual(dashboardExportAvailabilityItem(mixed, "xlsx", "XLSX").statusText, "XLSX ready, as issued. Later changes in Settings do not change this file.");
 assert.strictEqual(dashboardExportAvailabilityItem(mixed, "pdf", "PDF").statusText, "PDF needs regeneration");
 
 const stale = {
@@ -22401,7 +22401,7 @@ assert.ok(dashboardSelectedExportAction(generatedMissingPdf, "pdf", "PDF").inclu
 const xlsxAction = dashboardSelectedExportAction(mixed, "xlsx", "XLSX");
 assert.ok(xlsxAction.includes("dashboard-selected-action-kicker"));
 assert.strictEqual(visibleText(xlsxAction), "Download XLSX");
-assert.ok(xlsxAction.includes('title="XLSX ready"'));
+assert.ok(xlsxAction.includes('title="XLSX ready, as issued. Later changes in Settings do not change this file."'));
 assert.ok(xlsxAction.includes('aria-label="Download XLSX"'));
 assert.ok(xlsxAction.includes("is-available"));
 
@@ -46480,13 +46480,13 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
         )
 
         def validate(candidate_metadata=metadata, candidate_patch=patch, candidate_authority=authority, workspace="local-workspace", owner="local-user"):
-            return webapp.quote_session_current_v2_publication_proof(
+            proof = webapp.quote_session_current_v2_publication_proof(
                 candidate_metadata,
                 candidate_patch,
                 workspace_id=workspace,
                 owner_id=owner,
-                authority=candidate_authority,
             )
+            return proof if webapp.quote_session_publication_authority_matches(candidate_metadata, candidate_authority) else None
 
         self.assertIsNotNone(validate())
         mutations = [
@@ -46829,6 +46829,8 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
         }
         metadata = webapp.blank_quote_session_metadata(session_id, "2026-09-16T00:00:00Z")
         metadata["owner"] = {"user_id": "user-run584"}
+        metadata["quote_company_profile"] = {key: authority["profile"][key] for key in ("id", "source")}
+        metadata["pricing_reference"] = {key: authority["pricing_reference"][key] for key in ("id", "source")}
         metadata["status"]["quote_generated"] = True
         metadata["draft_state"] = webapp.quote_session_draft_state(patch)
         metadata["exports"]["xlsx"] = {
@@ -46892,10 +46894,6 @@ run().catch(error => { console.error(error.stack); process.exitCode = 1; });
                 webapp,
                 "configured_object_storage_backend",
                 return_value=backend,
-            ), mock.patch.object(
-                webapp,
-                "database_current_publication_authority_for_metadata",
-                return_value=authority,
             ), mock.patch.object(
                 webapp,
                 "quote_session_storage_for_auth_session",

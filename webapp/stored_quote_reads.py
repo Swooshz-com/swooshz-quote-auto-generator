@@ -77,15 +77,12 @@ class QuoteReadRules:
     version: Callable[[Any], str]
     # (evidence rows, run id, job id) -> the profile authority the run recorded, or {}
     profile: Callable[[list[Any], str, Any], dict[str, Any]]
-    # (price list text, reference id) -> its digest; raises when the text cannot be used
-    price_list: Callable[[Any, str], str]
 
 
 @dataclass(frozen=True)
 class PublicationWanted:
     session_id: str
     run_id: str
-    price_list_id: str
 
 
 def _groups(values: Iterable[str], size: int) -> Iterator[tuple[str, ...]]:
@@ -113,7 +110,6 @@ class StoredQuoteReads:
         self._profiles: dict[str, dict[str, Any]] = {}
         self._files: dict[tuple[str, str, str], Any] = {}
         self._file_owners: set[tuple[str, str]] = set()
-        self._price_lists: dict[str, Any] = {}
 
     # --- every quote of the workspace ---
 
@@ -164,7 +160,6 @@ class StoredQuoteReads:
             self._read_runs(connection, versioned)
             self._read_profiles(connection, versioned)
             self._read_files(connection, self._owners(wanted))
-            self._read_price_lists(connection, (item.price_list_id for item in wanted))
 
     def version_row(self, run_id: str) -> Any:
         return self._versions.get(run_id, NOT_READ)
@@ -179,10 +174,6 @@ class StoredQuoteReads:
         if (owner_type, owner_id) not in self._file_owners:
             return NOT_READ
         return self._files.get((owner_type, owner_id, kind))
-
-    def price_list_digest(self, reference_id: str) -> Any:
-        """Its digest, None when it is gone, NOT_READ when it was not asked for or its text cannot be used."""
-        return self._price_lists.get(reference_id, NOT_READ)
 
     def read_files_again(self, owners: Iterable[tuple[str, str]]) -> None:
         """The same rows as they are now, for the check after a file's bytes arrived."""
@@ -300,36 +291,6 @@ class StoredQuoteReads:
                 (self._workspace_id, *named, "active", "active"),
             ).fetchall():
                 self._files[(row["owner_type"], row["owner_id"], row["artifact_kind"])] = row
-
-    def _read_price_lists(self, connection: Any, reference_ids: Iterable[str]) -> None:
-        ids = tuple(dict.fromkeys(item for item in reference_ids if item and item not in self._price_lists))
-        unknown = []
-        for group in _groups(ids, IDS_PER_QUESTION):
-            self._price_lists.update(dict.fromkeys(group))
-            for row in connection.execute(
-                f"select reference_id, {text_fingerprint_sql(self._family, 'payload_json')} as payload_sha256 "
-                f"from sqag_pricing_references where workspace_id = ? and reference_id in ({_marks(group)})",
-                (self._workspace_id, *group),
-            ).fetchall():
-                digest = self._memory.get("price-list", self._workspace_id, row["reference_id"], row["payload_sha256"] or "")
-                self._price_lists[row["reference_id"]] = NOT_READ if digest is MISSING else digest
-                if digest is MISSING:
-                    unknown.append(row["reference_id"])
-        for reference_id in unknown:  # one at a time: a price list can be large, and few quotes' lists differ
-            row = connection.execute(
-                "select payload_json from sqag_pricing_references where workspace_id = ? and reference_id = ?",
-                (self._workspace_id, reference_id),
-            ).fetchone()
-            if row is None:
-                self._price_lists[reference_id] = None
-                continue
-            try:
-                digest = self._rules.price_list(row["payload_json"], reference_id)
-            except Exception:
-                continue  # NOT_READ: the storage's own read refuses it where the answer needs it, with its own error
-            self._price_lists[reference_id] = digest
-            self._memory.keep("price-list", self._workspace_id, reference_id, text_fingerprint(row["payload_json"]) or "", digest,
-                              lasting=True)
 
 
 class FilesAhead:
