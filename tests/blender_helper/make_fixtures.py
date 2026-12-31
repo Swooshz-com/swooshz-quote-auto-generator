@@ -8,7 +8,7 @@ big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, inst
 nested_instancers.blend, undrawn.blend, two_on_corners.blend, in_order.blend, posed.blend, linked_shapes.blend, bent_texts.blend,
 collection_placed_whole.blend, kept_twice.blend, edited.blend, hidden_from_camera.blend, only_a_shadow.blend,
 only_a_shadow_eevee.blend, only_eevee_shows.blend, only_workbench_shows.blend, holes.blend, holes_workbench.blend,
-hole_eevee.blend, hole_material.blend, hole_material_of_nodes.blend, one placed_<what>.blend for each of PLACED and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
+hole_eevee.blend, hole_material.blend, hole_material_grouped.blend, hole_material_of_nodes.blend, one placed_<what>.blend for each of PLACED and one missing_<what>.blend for each of MISSING. HOSTDATA receives the files linked.blend points at by
 absolute path. hostile.blend carries three scripts that would write into CANARY if they ever ran: a registered text block, a Python driver and a Freestyle style module,
 plus a compositor File Output node aimed there. hungry.blend is a small file whose subdivided objects need
 several times the helper's 4 GiB memory cap once Blender evaluates them. visibility.blend is the booth plus
@@ -32,8 +32,8 @@ working in the file and another way when it renders; edited.blend two parts that
 only_a_shadow.blend holds things set to Shadow Catcher and collections set to Indirect Only, and only_a_shadow_eevee.blend
 the same in a file that renders with EEVEE, which knows neither. only_eevee_shows.blend and only_workbench_shows.blend hold
 something hidden from the camera that the engine they render with shows all the same, holes.blend what a render cuts out;
-holes_workbench.blend and hole_eevee.blend what only the pictures cut out, which Cycles makes; hole_material.blend and
-hole_material_of_nodes.blend what a Holdout in a material cuts out.
+holes_workbench.blend and hole_eevee.blend what only the pictures cut out, which Cycles makes; hole_material.blend,
+hole_material_grouped.blend and hole_material_of_nodes.blend what a Holdout in a material cuts out.
 Each missing_<what>.blend holds something without faces, which a .glb cannot hold, more copies than the app reads, shapes
 that Blender does not say what they belong to, a setting that a key frame changes back, or something that is another size
 in a picture than while measuring. outlined.blend holds texts, curves and a surface placed as copies, and lines without thickness.
@@ -294,20 +294,28 @@ def moving(mat, method):
     return mat
 
 
-def cut_out(name, grouped=False):
-    """A material that a render shows as a hole; its Holdout node can be in a node group."""
+def cut_out(name, grouped=None):
+    """A material that a render shows as a hole. Its Holdout node can be in a node group, alone or with the material's own
+    output (HOLDOUT, WHOLE), as when all its nodes are made into one group."""
+    def ends_in(tree, hole, end):
+        tree.links.new(hole.outputs[0], tree.nodes.new(end).inputs[0])
     mat = bpy.data.materials.new(name)
-    nodes, tree = mat.node_tree.nodes, mat.node_tree
-    nodes.clear()
-    if grouped:
-        inside = bpy.data.node_groups.new(name, "ShaderNodeTree")
-        inside.interface.new_socket("Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
-        inside.links.new(inside.nodes.new("ShaderNodeHoldout").outputs[0], inside.nodes.new("NodeGroupOutput").inputs[0])
-        hole = nodes.new("ShaderNodeGroup")
-        hole.node_tree = inside
-    else:
-        hole = nodes.new("ShaderNodeHoldout")
-    tree.links.new(hole.outputs[0], nodes.new("ShaderNodeOutputMaterial").inputs["Surface"])
+    tree = mat.node_tree
+    tree.nodes.clear()
+    if not grouped:
+        ends_in(tree, tree.nodes.new("ShaderNodeHoldout"), "ShaderNodeOutputMaterial")
+        return mat
+    inside = bpy.data.node_groups.new(name, "ShaderNodeTree")
+    hole = inside.nodes.new("ShaderNodeHoldout")
+    if grouped == "WHOLE":
+        ends_in(inside, hole, "ShaderNodeOutputMaterial")
+        tree.nodes.new("ShaderNodeGroup").node_tree = inside
+        return mat
+    inside.interface.new_socket("Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
+    ends_in(inside, hole, "NodeGroupOutput")
+    group = tree.nodes.new("ShaderNodeGroup")
+    group.node_tree = inside
+    ends_in(tree, group, "ShaderNodeOutputMaterial")
     return mat
 
 
@@ -1353,20 +1361,22 @@ def holes():
 
 
 def hole_materials():
-    """A panel with a Holdout material, in a file that renders with Cycles; and, in one that renders with EEVEE, a crate that
-    Geometry Nodes makes and gives such a material, with the Holdout in a node group: the object itself has none. A tag in
-    plain view is green."""
-    def panel():
+    """A panel with a Holdout material, in a file that renders with Cycles, and the same with all nodes of the material in one
+    group, its output too; and, in one that renders with EEVEE, a crate that Geometry Nodes makes and gives such a material,
+    with the Holdout in a node group: the object itself has none. A tag in plain view is green."""
+    def panel(grouped=None):
         made = box("comp__206__panel", (1.0, 0.1, 1.0), (0.0, -0.8, 1.0), 1.0)
-        made.data.materials.append(cut_out("cut_out"))
+        made.data.materials.append(cut_out("cut_out", grouped))
         return made
 
     def crate():
         made = with_nodes(bpy.data.objects.new("comp__207__crate", bpy.data.meshes.new("crate")), node_tree(
-            lambda add, link: with_material(add, link, cube(add, 0.6), cut_out("cut_out_by_a_group", grouped=True))))
+            lambda add, link: with_material(add, link, cube(add, 0.6), cut_out("cut_out_by_a_group", "HOLDOUT"))))
         made.location = (0.0, -0.8, 1.0)
         return made
-    for name, build, engine in (("hole_material", panel, "CYCLES"), ("hole_material_of_nodes", crate, "BLENDER_EEVEE")):
+    for name, build, engine in (("hole_material", panel, "CYCLES"),
+                                ("hole_material_grouped", lambda: panel("WHOLE"), "CYCLES"),
+                                ("hole_material_of_nodes", crate, "BLENDER_EEVEE")):
         scene = floor_and_wall()
         scene.collection.objects.link(build())
         scene.collection.objects.link(glowing(box("comp__204__tag", (0.3, 0.3, 0.3), (2.0, -1.0, 0.5), 1.0), GREEN))

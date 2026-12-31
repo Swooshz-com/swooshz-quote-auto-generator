@@ -801,8 +801,10 @@ class BlenderHelperContainerTests(unittest.TestCase):
                 self.assertGreater(share["black"], 0.0005)
 
     def test_what_a_material_cuts_out_as_a_hole_is_measured_and_noted(self):
-        # A Holdout in a material: on a panel of the scene's own, and in a node group of one that Geometry Nodes gives.
+        # A Holdout in a material: on a panel of the scene's own, the same with all its nodes in one group, the material's
+        # output too, and in a node group of a material that Geometry Nodes gives.
         for name, cut, size in (("hole_material", "comp__206__panel", (1.0, 0.1, 1.0)),
+                                 ("hole_material_grouped", "comp__206__panel", (1.0, 0.1, 1.0)),
                                  ("hole_material_of_nodes", "comp__207__crate", (0.6, 0.6, 0.6))):
             answer, evidence = self.quick(f"{name}.blend")
             sizes = {item["name"]: item["size"] for item in answer["facts"]["objects"]}

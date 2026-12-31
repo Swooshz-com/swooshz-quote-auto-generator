@@ -1136,6 +1136,7 @@ class DrawnTests(unittest.TestCase):
         shade = shader_node("ShaderNodeBsdfPrincipled")
         for name, nodes in (("direct", (shade, holdout())), ("in a group", (shade, group_of(shade, holdout()))),
                             ("in a group in a group", (group_of(group_of(holdout())),)),
+                            ("in a group that holds the material's output", (group_of(holdout(), linked=False),)),
                             ("beside a muted one", (holdout(mute=True), group_of(holdout(), mute=True), holdout()))):
             for engine in ("CYCLES", "BLENDER_EEVEE", "BLENDER_WORKBENCH"):
                 with self.subTest(name, engine=engine):
@@ -1145,7 +1146,6 @@ class DrawnTests(unittest.TestCase):
         shade = shader_node("ShaderNodeBsdfPrincipled")
         for name, nodes in (("none", (shade, group_of(shade))), ("muted", (shade, holdout(mute=True))),
                             ("unlinked", (shade, holdout(linked=False))), ("in a muted group", (group_of(holdout(), mute=True),)),
-                            ("in an unlinked group", (group_of(holdout(), linked=False),)),
                             ("muted in a group", (group_of(holdout(mute=True)),)),
                             ("in a group whose nodes are not here", (shader_node("ShaderNodeGroup", node_tree=None),))):
             with self.subTest(name):

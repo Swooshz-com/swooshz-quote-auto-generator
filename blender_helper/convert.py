@@ -584,18 +584,19 @@ def moves_the_surface(material):
 
 def cuts_a_hole(material):
     """Whether the material has a Holdout in use, also in a node group: Cycles and EEVEE show a hole there. One that is mixed
-    in at nothing, that leads nowhere further on or that no face has costs a note for nothing. A damaged file can hold a
-    loop of groups."""
+    in at nothing, that leads nowhere further on or that no face has costs a note for nothing. A group is looked into even
+    when nothing takes what it gives: it can hold the material's own output. A damaged file can hold a loop of groups."""
     waiting, asked = [material.node_tree], {None}
     while waiting:
         tree = waiting.pop()
         if tree in asked:
             continue
         asked.add(tree)
-        for node in filter(is_in_use, tree.nodes):
-            if node.bl_idname == "ShaderNodeHoldout":
+        for node in tree.nodes:
+            if node.bl_idname == "ShaderNodeHoldout" and is_in_use(node):
                 return True
-            waiting.append(getattr(node, "node_tree", None))  # only a group has one
+            if not node.mute:
+                waiting.append(getattr(node, "node_tree", None))  # only a group has one
     return False
 
 
