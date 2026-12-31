@@ -1023,6 +1023,13 @@ const cleanAgain = async (behind) => {
   return { removed: again.removed, left: again.left, sent: [...behind.sent] };
 };
 
+test("the scripts that read the app on live share one rule for what is gone", () => {
+  const folder = path.join(root, "scripts");
+  const scripts = [...fs.readdirSync(folder), ...fs.readdirSync(path.join(folder, "lib")).map((name) => `lib/${name}`)].filter((name) => name.endsWith(".mjs"));
+  const own = scripts.filter((name) => /=== "Not found"/.test(fs.readFileSync(path.join(folder, name), "utf8")));
+  assert.deepEqual(own, ["lib/live-run-answer.mjs"], "a second copy of saysGone");
+});
+
 test("a delete counts only with the app's own answer: after any other 200 the item stays on the list and is named, and the next clean deletes it once", async () => {
   const quote = { kind: "quote", id: OWN.quote };
   for (const body of NOT_DELETED) {

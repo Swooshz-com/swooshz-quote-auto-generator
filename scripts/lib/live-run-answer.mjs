@@ -1,5 +1,6 @@
-// What the app's answer to a read or a delete says, for everyone in a live feature run who asks: the guard, clean-up, the AI
-// ledger and the steps. Clean-up never looks again for an item that is gone, so only the app's own words say that.
+// What the app's answer to a read or a delete says, for everyone who asks: a live feature run's guard, clean-up, AI
+// ledger and steps, and the walk of live's quotes (scripts/rehearsal-check.mjs). Clean-up never looks again for an item that
+// is gone, and the walk goes on without it, so only the app's own words say that.
 
 export const jsonOf = async (response) => response.json().catch(() => null);
 
