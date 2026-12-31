@@ -20893,7 +20893,7 @@ function pendingPricingReferenceSelectionChanged() { return false; }
 function pickedPricingReference() { return null; }
 function currentGenerator() { return { analyzeLabel: "Start Analysis" }; }
 const [SIDE_PANEL_SEQUENCE, SIDE_PANEL_NAMES] = ["SIDE_PANEL_SEQUENCE", "SIDE_PANEL_NAMES"].map((name) => (0, eval)(`(${source.match(new RegExp(`^const ${name} = (.*);$`, "m"))[1]})`));
-for (const name of ["ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON"]) {
+for (const name of ["ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON", "REFERENCE_FILES_GONE_REASON"]) {
   globalThis[name] = source.match(new RegExp(`const ${name} = "(.*)";`))[1];
 }
 
@@ -20962,7 +20962,7 @@ assert.strictEqual(sidePanelBlockReason("basis"), "Click Start Analysis in Uploa
 assert.strictEqual(sidePanelBlockReason("customer"), beforeAnalysis);
 assert.strictEqual(
   startAnalysisBlockReason(),
-  "Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis."
+  "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis."
 );
 assert.strictEqual(hasReferenceFilesForNavigation(), true);
 assert.strictEqual(hasReferenceFilesForAnalysis(), false);

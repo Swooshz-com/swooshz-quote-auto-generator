@@ -61,14 +61,24 @@ test("a run's list is read from its first moment on, and a run whose wait fails 
   assert.deepEqual(linesSoFar(logs), ["one", "two", ""]);
 
   const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: "ignore", windowsHide: true });
-  await assert.rejects(stopWhen(child, () => { throw new Error("the list cannot be read"); }), /the list cannot be read/);
+  await assert.rejects(stopWhen(child, () => { throw new Error("the list cannot be read"); }, 5000), /the list cannot be read/);
   assert.equal(child.signalCode, "SIGKILL", "the run still goes on beside the next test");
 });
 
+test("a run that hangs is stopped when the wait for it is over, before the test's own time is", { timeout: 60000 }, async (t) => {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+  t.after(() => child.kill("SIGKILL"));
+  await assert.rejects(stopWhen(child, () => false, 500), /not reached in 0\.5 s/);
+  assert.equal(child.signalCode, "SIGKILL", "the run still goes on beside the next test");
+});
+
+const STOPPED_RUN_TEST_MS = 200000;
+// Leaves the test time to fail by itself.
+const STOP_WAIT_MS = STOPPED_RUN_TEST_MS - 50000;
 const app = await StaffsApp.start();
 test.after(() => app.close());
 
-test("stopped half way: cleaning up twice takes away the run's items only", { timeout: 200000 }, async () => {
+test("stopped half way: cleaning up twice takes away the run's items only", { timeout: STOPPED_RUN_TEST_MS }, async () => {
   const before = await app.everything();
   const settings = app.settings();
   const file = path.join(settings.work, "settings.json");
@@ -77,7 +87,7 @@ test("stopped half way: cleaning up twice takes away the run's items only", { ti
   const logs = path.join(settings.work, "live-run");
   const list = () => path.join(logs, fs.readdirSync(logs)[0], "items.jsonl");
   // The moment the first company profile is listed: its request is only just leaving, and one of each other kind is already there.
-  await stopWhen(child, () => linesSoFar(logs).some((line) => /"planned"/.test(line) && /"kind":"profile"/.test(line)));
+  await stopWhen(child, () => linesSoFar(logs).some((line) => /"planned"/.test(line) && /"kind":"profile"/.test(line)), STOP_WAIT_MS);
   const during = await app.everything();
   assert.equal(during["admin quote ids"].length, before["admin quote ids"].length + 2, "the stopped run left its two quotes");
 

@@ -86,6 +86,14 @@ try {
   };
   const priceOf = (id) => page.evaluate((rowId) => effectiveOutputUnitPrice(state.outputRows.find((row) => row.source_basis_line_id === rowId)), id);
 
+  // The app looks for the words for a second. When that is up staff read the sentence without them.
+  const timeIsUp = path.join(run.runRoot, "words-time-is-up");
+  await fs.writeFile(timeIsUp, "");
+  await tickedBackIn(["platform"]);
+  result.timeUp = await refused();
+  assert(result.timeUp === `${DECISION}${WITHOUT_WORDS(PLATFORM)}${CODE}`, "the message after the second is up is wrong", result.timeUp);
+  await fs.rm(timeIsUp);
+
   // 1. The owner's steps on one line, then Confirm again as the message says.
   await tickedBackIn(["platform"]);
   result.one = await refused();

@@ -14,6 +14,12 @@ const reader = fileURLToPath(new URL("../read_quote_files.py", import.meta.url))
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const money = (value) => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), message, { actual, expected });
+// The Import tab of Settings, once the page has put the focus on its file box: it does so by a timer after the press, and a
+// check that goes on before that has the focus taken from what it does next (#390).
+export async function openImportTab(page) {
+  await page.locator("#pricingReferenceImportTab").click();
+  await page.waitForFunction(() => document.activeElement?.id === "pricingReferenceFile", null, { timeout: 10000 });
+}
 // What stands below the totals and payment terms, in the order it is read: from left to right, then down.
 const closingWords = ({ notes }) => [
   "The above quote excludes:", "Organiser Admin Fees", "Power sockets which can be directly ordered with connection fees with the organiser",

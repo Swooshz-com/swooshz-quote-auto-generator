@@ -615,9 +615,15 @@ Names that differ only in capitals, full stops, commas, quotes or the unit in fr
 A line whose words leave open whether it is the item the analysis names has no item either, and is priced later: work on that
 item or a thing for it ("Labour for removal of carpet tile", "Supply of carpet tile"), part of a longer listed name ("LED TV on
 stand" or "LED TV w/o stand" where "LED TV" and "LED TV on mobile floor stand" are listed), or another listed item's name in its
-own script. If the price list changes after the analysis and the new one leaves such a line open, the line gets no price and stops
-for a person: it is in `review` with `price_status` `unresolved`, the other lines keep their prices, and an export ends in
-`needs_input`. On the list it was analysed on, a line is not asked again.
+own script.
+If the price list changes after the analysis, a line keeps its own item: the one with the same section, name and remarks, sold
+in the same unit, at that item's price now. Every word of them counts; only capitals and runs of spaces are read alike. An edit
+of another item, or another item of the same name, changes nothing for it. The line is priced later if that item is gone, or if
+its section, name or remarks were edited, even where its name is on the list only once. The line gets no price and stops for a
+person if the item is now sold in another unit ("m" for "m run" included), if the list holds it twice at two prices, or if the
+new list leaves the line open as above. It also stops where its item is gone or was edited but another item of the same wording
+is still listed in another unit. A stopped line is in `review` with `price_status` `unresolved`, the other lines keep their
+prices, and an export ends in `needs_input`. On the list it was analysed on, a line is not asked again.
 
 Tax follows the tenant admin's captured setting, never caller input. Blank tax
 means `tax: null` and no tax line in either document. With all lines priced,

@@ -22,6 +22,7 @@ const FINISH_THERE = "Finish or save it in that tab first.";
 const LEFT = "This new quote was left in another tab.";
 const EMPTY_NEXT = `${LEFT} To start an empty one, press Dashboard, then New Quote.`;
 const ANOTHER_NEXT = `${LEFT} Another new quote left the same way opens at the next New Quote.`;
+const PICTURE_GONE = "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis.";
 const DASHBOARD = "#backToDashboardButton";
 const APP_NAME = "#topbarBrandButton";
 
@@ -33,12 +34,24 @@ const newQuote = async (page) => {
   await page.locator("#imageIntake").waitFor({ state: "visible" });
   await LogoutPage.booted(page);
 };
-// A new quote with a picture and Known details, still on Upload.
-const newQuoteWithWork = async (page, details = DETAILS) => {
+// Every picture of the quote is in this browser's own store too: the page shows one before it is written there, and a browser
+// that shuts in between keeps no picture (#390 row 41). Asked in a loop: waitForFunction takes an async answer for a yes.
+const picturesKept = (page) => page.evaluate(async () => {
+  const until = Date.now() + 30000;
+  for (;;) {
+    const kept = await loadSessionFileMap(state.images.map((image) => image.session_file_key));
+    if (state.images.length && state.images.every((image) => kept.has(image.session_file_key))) return;
+    if (Date.now() > until) throw new Error("a picture of the quote is not in the browser's store after 30 s");
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+  }
+});
+// A new quote with a picture and Known details, still on Upload. kept: false for a page whose picture is never written.
+const newQuoteWithWork = async (page, details = DETAILS, { kept = true } = {}) => {
   await newQuote(page);
   await upload(page);
   await filesShown(page, 1);
   await page.locator("#knownDetails").fill(details);
+  if (kept) await picturesKept(page);
 };
 const work = (page) => page.evaluate(() => ({ view: state.activeAppView, files: state.images.filter(referenceFileHasPayload).length, details: elements.knownDetails.value }));
 const holds = (seen, details = DETAILS) => seen.view === "quote" && seen.files === 1 && seen.details === details;
@@ -126,6 +139,14 @@ const closeTab = async (page) => {
   const gone = page.waitForEvent("close", { timeout: 15000 });
   await page.close({ runBeforeUnload: true });
   await gone;
+  // The browser lets go of the closed tab's lock a moment after the close event; until then its other windows take it for open.
+  await page.context().pages().find((other) => other.url().startsWith(run.server.baseUrl))?.evaluate(async (tabId) => {
+    const until = Date.now() + 15000;
+    while (await openTabLock.isHeld(tabId)) {
+      if (Date.now() > until) throw new Error("a closed tab still holds its lock after 15 s");
+      await new Promise((resolve) => { setTimeout(resolve, 5); });
+    }
+  }, id);
   return id;
 };
 // A tab closed with a new quote still on Upload.
@@ -226,10 +247,13 @@ async function closedTabs() {
       return { browser, tab };
     };
     const first = await openBrowser();
-    await newQuoteWithWork(first.tab);
-    // A browser that shuts lets each page unload first; Playwright's own close does not.
-    await closeTab(first.tab);
-    await first.browser.close();
+    try {
+      await newQuoteWithWork(first.tab);
+      // A browser that shuts lets each page unload first; Playwright's own close does not.
+      await closeTab(first.tab);
+    } finally {
+      await first.browser.close();
+    }
     const again = await openBrowser();
     try {
       await sinceClosed(again.tab);
@@ -238,6 +262,27 @@ async function closedTabs() {
     } finally {
       await again.browser.close();
     }
+  }, { expectedStarts: 0 });
+
+  // The window goes before its picture is in the browser's store: its quote says so when it opens again, in that window and
+  // in another, and the same file added again is the picture it names.
+  await testCase("aPictureNotKeptInTimeIsSaidToBeGone", async (page) => {
+    const tab = await LogoutPage.otherWindow(run, page);
+    await tab.evaluate(() => { persistSessionFiles = () => new Promise(() => {}); });
+    await newQuoteWithWork(tab, DETAILS, { kept: false });
+    await tab.reload();
+    await LogoutPage.booted(tab);
+    await tab.waitForFunction(() => stepMessagePopup.isOpen(), null, { timeout: 3000 }).catch(() => {});
+    const refreshed = { ...await work(tab), said: await popup(tab) };
+    await closeTab(tab);
+    await sinceClosed(page);
+    const opened = await opensLeftQuote(page);
+    await upload(page);
+    await page.waitForFunction(() => state.images.some(referenceFileHasPayload), null, { timeout: 15000 });
+    const added = await work(page);
+    const isGone = (seen) => seen.view === "quote" && seen.files === 0 && seen.details === DETAILS;
+    return { ok: isGone(refreshed) && refreshed.said === PICTURE_GONE && isGone(opened) && opened.said === `${EMPTY_NEXT} ${PICTURE_GONE}` && holds(added),
+      detail: { refreshed, opened, added } };
   }, { expectedStarts: 0 });
 }
 

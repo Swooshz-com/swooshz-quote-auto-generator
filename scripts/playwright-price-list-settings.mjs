@@ -3,7 +3,7 @@
 // is typed letter by letter; a remark stays under Remarks and out of the quote's Excel file. The real page on database
 // storage. Synthetic price lists only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
-import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
+import { QuoteFlow, cannedDraft, openImportTab, same } from "./lib/quote-flow-steps.mjs";
 
 const run = new SyntheticQuoteRun("price-list-settings");
 const LIST = "synthetic-reference"; // as run.seedDatabase() saves it
@@ -26,7 +26,7 @@ const loaded = (id) => page.waitForFunction((list) => state.editingPricingRefere
 const open = async (id) => { await picker().selectOption(`company::${id}`); await loaded(id); };
 const choose = (text) => page.locator("#pricingReferenceFile").setInputFiles({ name: "synthetic.csv", mimeType: "text/csv", buffer: Buffer.from(text) });
 const importFile = async (text) => {
-  await page.locator("#pricingReferenceImportTab").click();
+  await openImportTab(page);
   await choose(text);
   await page.waitForFunction(() => !pricingReferenceOperationBusy() && !state.editingPricingReferenceId && state.pendingPricingReference?.items?.length, null, { timeout: 30000 });
 };
