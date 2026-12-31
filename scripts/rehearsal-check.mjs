@@ -84,6 +84,7 @@ import { pdfFontNames, unexpectedPdfFonts, validatePdf, validateXlsx } from "./l
 import { AI_CAP_MAX_USD, AI_PRICING_ENRICHMENT_USD, AiCapError, loadBudget, reportedUsd, saveBudget } from "./lib/ai-budget.mjs";
 import { copyTargets, derivedReasons, listedOnCopy, ManifestError, MAX_CANDIDATES, targetsDocument, validateManifest, walkTargets } from "./lib/live-cases.mjs";
 import { showDrawnBooth } from "./lib/drawn-booth.mjs";
+import { saysGone } from "./lib/live-run-answer.mjs";
 import { LINE_SAVE_ROUTE, WHOLE_QUOTE_SAVE_ROUTE, openedDraftLimit, probeOpenQuote, quoteSavePost } from "./lib/basis-click-probe.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -1139,8 +1140,7 @@ export async function goneFromLive(run, picked, list) {
   for (const id of missing) {
     let gone = false;
     if (run.options.expectedFiles) {
-      const response = await run.api.get(`${run.baseUrl}/api/quote-sessions/${encodeURIComponent(id)}`);
-      gone = response.status() === 404 && (await response.json().catch(() => null))?.error === "Not found";
+      gone = await saysGone(await run.api.get(`${run.baseUrl}/api/quote-sessions/${encodeURIComponent(id)}`));
     }
     assert(gone, "A quote of the manifest or of Pass A is not listed.");
   }

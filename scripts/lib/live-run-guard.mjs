@@ -2,6 +2,7 @@
 // write leaves only if its row allows it in the run's present state, for an item this run made, under the sign-in
 // that made it. Everything else is refused, and one refusal stops the run (clean-up still works).
 // The guard decides; scripts/lib/live-run-browser.mjs carries, and is the only thing that can send.
+import { saysDeleted } from "./live-run-answer.mjs";
 import { SEAT_ROLES } from "./live-run-ok.mjs";
 
 export const STATES = Object.freeze(["CLOSED", "RUN", "STOPPED", "CLEAN", "ENDED"]);
@@ -111,7 +112,13 @@ class Call {
     const entry = typeof id === "string" && ITEM_ID.test(id) ? await this.settled(kind, id) : null;
     if (entry?.state !== "made") this.refuse(`a ${kind.replace("_", " ")} that is not the run's`);
     if (entry.seat !== this.seat.name) this.refuse("an item another sign-in made");
+    this.notInDoubt(entry);
     return entry;
+  }
+
+  // Once a 200 that is not the app's has answered an item's delete, only clean-up may still send one: its delete.
+  notInDoubt(entry) {
+    if (this.guard.inDoubt.has(entry.n) && this.guard.state !== "CLEAN") this.refuse("an item whose delete was answered by something other than the app");
   }
 
   ownName(name) {
@@ -258,6 +265,7 @@ class Call {
     if (this.body?.length) this.refuse("a delete with a body");
     const entry = await this.settled(kind, this.id);
     if (!entry || entry.saidNo || !["planned", "made"].includes(entry.state)) this.refuse(`a ${kind.replace("_", " ")} that is not the run's`);
+    this.notInDoubt(entry);
     const forStaff = entry.seat !== this.seat.name;
     if (forStaff && !this.guard.mayCleanForStaff(entry, this.window)) this.refuse("an item another sign-in made");
     // A quote's cost can no longer be read once it is gone. One that cannot be read closes the ledger, not the delete.
@@ -289,6 +297,8 @@ export class LiveRunGuard {
     this.quoteSaves = [];
     this.answers = new Map();
     this.lost = new Set();
+    // Items whose delete was answered 200, but not by the app: they stay on the list, for clean-up to look.
+    this.inDoubt = new Set();
   }
 
   // One signed-in browser of one seat. It can write nothing until its sign-in has been checked.
@@ -415,7 +425,9 @@ class Ticket {
     try {
       job?.(status);
       if (removes) {
-        if (status === 200) guard.items.gone(removes);
+        if (saysDeleted(status, answer)) guard.items.gone(removes);
+        // No refusal either: that would let the admin sign-in delete a staff quote.
+        else if (status === 200) guard.inDoubt.add(removes.n);
         else guard.items.deleteRefused(removes, status);
       }
       if (entry && entry.state === "planned") {
