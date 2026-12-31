@@ -77,7 +77,7 @@ async function check(mode, kept = {}) {
       return mode === 'ready';
     },
     setInitialValues: async () => { calls.push(['restore']); c.state.activeJob = kept.job || null; return true; },
-    dropSettledIdleCopies: async () => {}, refusedQuoteSave: { own: () => ({ unsent: null }) }, sayEntryNotKept() {}, halfTypedReMessage: { sayIfNotPutBack() {} },
+    dropSettledIdleCopies: async () => {}, refusedQuoteSave: { own: () => ({ unsent: null }) }, sayEntryNotKept() {}, halfTypedReMessage: { sayIfNotPutBack() {}, openAgain() {} },
     applyWorkspaceViewState() {}, showQuoteFlow: () => calls.push(['quote']),
     showDashboard: () => calls.push(['dashboard']), checkHealth() {},
     syncControlStates: () => calls.push(['persist']),

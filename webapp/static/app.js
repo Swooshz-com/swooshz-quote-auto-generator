@@ -29338,6 +29338,8 @@ async function boot() {
     const resumed = await resumeDashboardOperation(dashboardOperation);
     if (resumed) {
       restoreRestorableOverlay();
+      // The refresh came while its quote opened again.
+      halfTypedReMessage.openAgain();
       return;
     }
   }

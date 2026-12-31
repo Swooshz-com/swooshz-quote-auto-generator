@@ -1309,6 +1309,20 @@ async function reAfterARefusal() {
   await changes.toDashboard(page);
   await changes.modify(page, quoteId, "basis");
   await refusedWhileTyping(quoteId, "edge", "deck");
+  // Refreshed before the new quote has opened: the words are its own by then.
+  const opening = (route) => (route.request().method() === "GET" ? undefined : route.fallback());
+  await page.route(/\/api\/quote-sessions\/quote-[^/]+$/, opening);
+  await page.locator("#saveAsNewQuoteButton").click();
+  await page.waitForFunction((id) => state.quoteSessionId !== id && state.dashboardOperation?.type === "modify", quoteId, { timeout: 60000 });
+  await page.unroute(/\/api\/quote-sessions\/quote-[^/]+$/, opening);
+  await refresh(page);
+  same([await dialog(page), await reBox(page)], ["", [WORDS, "tile"]], "a refresh during Save as a new quote");
+  await page.locator("#basisChatCloseButton").click({ timeout: 5000 }).catch(() => {});
+  check(await page.evaluate((id) => state.quoteSessionId !== id, quoteId), "the refresh did not open the new quote");
+
+  await changes.toDashboard(page);
+  await changes.modify(page, quoteId, "basis");
+  await refusedWhileTyping(quoteId, "tile", "deck");
   await page.locator("#saveAsNewQuoteButton").click();
   await page.waitForFunction((id) => state.quoteSessionId !== id && !appIsBusy() && !elements.excelGeneratingModal.hidden, quoteId, { timeout: 60000 });
   await page.waitForTimeout(300);
@@ -1325,10 +1339,10 @@ async function reAfterARefusal() {
 // A tab closed with only a Re message half typed: Logout in another tab asks, and Modify quote brings the words back (row 103).
 async function closedWithAReMessage() {
   const { page, quoteId } = await start();
-  const typesAndCloses = async (each) => {
+  const typesAndCloses = async (each, undo) => {
     await openRe(each, "tile");
     await each.locator("#basisChatPrompt").fill(WORDS);
-    await closeTabKeeping(each);
+    await closeTabKeeping(each, undo);
   };
   await typesAndCloses(page);
   const logout = new LogoutPage(tab);
@@ -1350,6 +1364,16 @@ async function closedWithAReMessage() {
   await heard(tab).then((said) => same(said, NOT_SENT, "Modify of a quote saved since"),
     () => check(false, "Modify of a quote saved since says nothing of the Re message"));
   same((await tags(tab)).deck, "Exclude", "the newer version");
+
+  // The closed tab's last change arrived, though its answer did not: that is saved, and the words are not.
+  const undo = await unheard(tab);
+  await untag(tab, "vinyl");
+  await heard(tab);
+  await typesAndCloses(tab, undo);
+  await changes.modify(tab, quoteId, "basis").catch(() => {});
+  await heard(tab).then((said) => same(said, NOT_SENT, "Modify after a save without an answer"),
+    () => check(false, "Modify after a save without an answer says nothing of the Re message"));
+  same((await tags(tab)).vinyl, "Exclude", "the change without an answer");
 
   // Closed with its x, the box holds nothing: nobody is asked.
   await openRe(tab, "tile");
