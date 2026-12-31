@@ -149,6 +149,13 @@ export class FinishedQuoteChecks {
     await this.page.unroute(route, drop);
   }
 
+  // Upload is the one step that is open while a quote's prices need a review.
+  async changeKnownDetails() {
+    await this.run.openPanel(this.page, "images");
+    await this.page.locator("#knownDetails").fill("Changed synthetic details");
+    await this.page.locator("#knownDetails").press("Tab");
+  }
+
   async changeProjectNumber() {
     await this.run.openPanel(this.page, "customer");
     await this.page.locator("#projectNumberEditor").fill("SQ-CHANGED");

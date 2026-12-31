@@ -175,7 +175,7 @@
   "tests/test_build_internal_image.py": 0.7,
   "tests/test_bulk_delete_browser.py": 20.8,
   "tests/test_button_standard.py": 0.0,
-  "tests/test_change_during_a_run_browser.py": 150,
+  "tests/test_change_during_a_run_browser.py": 180,
   "tests/test_changed_reference_prices.py": 1.5,
   "tests/test_chat_proposal_copy_browser.py": 26.3,
   "tests/test_check_blender_helper_updates.py": 0.4,

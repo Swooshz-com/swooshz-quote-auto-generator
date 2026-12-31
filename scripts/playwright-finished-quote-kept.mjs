@@ -21,9 +21,7 @@ async function refused(checks) {
   }
   // What staff change themselves is saved, and then the total goes until the prices are confirmed again.
   await checks.open(id);
-  // Its pricing reference changed, so only Upload is open.
-  await checks.page.locator("#knownDetails").fill("Changed synthetic details");
-  await checks.page.locator("#knownDetails").press("Tab");
+  await checks.changeKnownDetails();
   await checks.flow.toDashboard();
   const changed = await checks.quote(id);
   checks.expect([changed.draft_state.quoteDetails.project.known_details, changed.commercials.grand_total], ["Changed synthetic details", null], "what staff changed is not saved");
@@ -215,11 +213,11 @@ async function whileMade(checks, change, ways, { totalStays = false } = {}) {
   // What staff change themselves is saved, and ends the files and, in a pricing review, the total.
   await flow.openBrowser();
   await checks.open(last.id);
-  await checks.changeProjectNumber();
+  await checks.changeKnownDetails();
   await flow.toDashboard();
   const { draft_state: { quoteDetails }, commercials, status, exports } = await checks.quote(last.id);
-  checks.expect([quoteDetails.project_number, commercials.grand_total, status.quote_generated, Boolean(exports.xlsx.exists || exports.pdf.exists)],
-    ["SQ-CHANGED", totalStays ? last.total : null, false, false], "what staff changed is not saved, or its files stay");
+  checks.expect([quoteDetails.project.known_details, commercials.grand_total, status.quote_generated, Boolean(exports.xlsx.exists || exports.pdf.exists)],
+    ["Changed synthetic details", totalStays ? last.total : null, false, false], "what staff changed is not saved, or its files stay");
 }
 
 const refresh = (flow) => flow.refresh();
