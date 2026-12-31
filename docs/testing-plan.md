@@ -673,7 +673,7 @@ the owner-approved CI lane.
   `webapp/pdf_pages.py` or its limits run `python -m unittest tests.test_pdf_reference_limits`,
   and measure on the rehearsal copy: the time of an ordinary count, a dense plan (300,000
   strokes on one page are drawn, a million refused), a page
-  of 12 photos of 12 megapixels (drawn whole), and other staff's pages while one crafted PDF is analysed. A quote that already held more pages still saves and duplicates; only
+  of 12 photos of 12 megapixels (drawn whole), a progressive JPEG of 112 megapixels (refused, or drawn whole), and other staff's pages while one crafted PDF is analysed. A quote that already held more pages still saves and duplicates; only
   adding a PDF to it is refused. Draft save and
   analysis carry base64 JSON, so test both requests through the deployed ingress
   with a synthetic PDF over 16 MiB before rollout. Check that a multi-batch analysis includes every source page, a failed
