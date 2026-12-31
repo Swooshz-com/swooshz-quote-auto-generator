@@ -13153,6 +13153,11 @@ class LocalSqagStorage:
     def pricing_reference_detail(self, reference_id: str, source: str = "") -> dict[str, Any] | None:
         return pricing_reference_pack_detail(reference_id, source=source)
 
+    def pricing_reference_digest(self, reference_id: str, source: str = "") -> str | None:
+        """The digest a published quote's proof names, of the pricing reference as saved now; None when it is gone."""
+        detail = exact_pricing_reference_authority({"pricing_reference": {"id": reference_id, "source": source}})["detail"]
+        return pricing_reference_detail_digest(detail) if isinstance(detail, dict) else None
+
     def admin_pricing_reference_detail(self, reference_id: str, source: str = "") -> tuple[dict[str, Any] | None, str | None]:
         """A pack's detail and the save revision it was read at; a bundled pack has none."""
         safe_id = safe_resource_id(reference_id, "")
@@ -14669,10 +14674,11 @@ class DatabaseSqagStorage:
         )
         return PricingReferenceSaveSnapshot(selected, revision)
 
-    def _pricing_reference_record(self, reference_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    def _pricing_reference_record(self, reference_id: str, connection: Any = None) -> tuple[dict[str, Any] | None, str | None]:
+        """Read on `connection` when a transaction asks: SQLite may lock its large save against every other one."""
         try:
-            with self.read_connection() as connection:
-                return self._read_pricing_reference_for_save(connection, reference_id)
+            with self.read_connection() if connection is None else contextlib.nullcontext(connection) as reading:
+                return self._read_pricing_reference_for_save(reading, reference_id)
         except SqagStorageAccessError:
             raise
         except Exception as exc:
@@ -14853,19 +14859,19 @@ class DatabaseSqagStorage:
                 raise
             raise self._storage_unavailable_error(exc) from exc
 
-    def pricing_reference_detail(self, reference_id: str, source: str = "") -> dict[str, Any] | None:
+    def pricing_reference_detail(self, reference_id: str, source: str = "", *, connection: Any = None) -> dict[str, Any] | None:
         safe_id = safe_resource_id(reference_id, "")
         if not safe_id:
             raise ValueError("Pricing reference id is required and may only contain letters, numbers, dashes, or underscores.")
         requested_source = clean_text(source).lower()
         if requested_source not in {"", "company"}:
             return None
-        reference, _ = self._pricing_reference_record(safe_id)
+        reference, _ = self._pricing_reference_record(safe_id, connection)
         return self._company_pricing_reference_detail(reference) if reference is not None else None
 
-    def pricing_reference_digest(self, reference_id: str, source: str = "") -> str | None:
+    def pricing_reference_digest(self, reference_id: str, source: str = "", *, connection: Any = None) -> str | None:
         """The digest a published quote's proof names, of the pricing reference as saved now; None when it is gone."""
-        detail = self.pricing_reference_detail(reference_id, source=source)
+        detail = self.pricing_reference_detail(reference_id, source=source, connection=connection)
         return pricing_reference_detail_digest(detail) if isinstance(detail, dict) else None
 
     def admin_pricing_reference_detail(self, reference_id: str, source: str = "") -> tuple[dict[str, Any] | None, str | None]:
@@ -18529,6 +18535,7 @@ class DatabaseSqagStorage:
         metadata["publication"]["error_code"] = ""
         metadata["publication"].pop("pending_run_id", None)
         metadata["publication"].pop("pending_job_id", None)
+        mark_pricing_reference_changed_in_run(metadata, functools.partial(self.pricing_reference_digest, connection=connection))
         metadata["status"]["quote_generated"] = True
         for kind in QUOTE_SESSION_EXPORT_KINDS:
             metadata["status"][f"{kind}_exported"] = kind in published_kinds
@@ -35350,10 +35357,11 @@ def quote_session_issued_publication_proof(
     and `named` still names the pricing reference and company profile they were made with.
 
     What those two hold now is not asked: a file stays as issued when Settings changes (#167 row 12). Whether a run now
-    would make the same file is `quote_files_are_as_made_now`.
+    would make the same file is `quote_files_are_as_made_now`. A run whose pricing reference changed before it published
+    issued no file (`mark_pricing_reference_changed_in_run`).
     """
     proof = quote_session_current_v2_publication_proof(metadata, patch, workspace_id=workspace_id, owner_id=owner_id)
-    if proof is None:
+    if proof is None or metadata["publication"].get(PRICING_REFERENCE_CHANGED_IN_RUN):
         return None
     reference = explicit_pricing_reference_selection(named)
     same_reference = reference["ok"] and all(proof["pricing_reference"][key] == reference[key] for key in ("id", "source"))
@@ -35699,15 +35707,21 @@ def database_publication_authority_for_payload(
     }
 
 
-def quote_session_publication_authority_matches(metadata: dict[str, Any], authority: Any) -> bool:
+PUBLICATION_AUTHORITY_FIELDS = {
+    "pricing_reference": ("id", "source", "digest"),
+    "profile": ("id", "source", "digest", "layout_digest", "layout_rules_digest"),
+}
+
+
+def quote_session_publication_authority_matches(
+    metadata: dict[str, Any], authority: Any, *, sections: Iterable[str] = tuple(PUBLICATION_AUTHORITY_FIELDS),
+) -> bool:
     if not isinstance(authority, dict):
         return False
     publication = metadata.get("publication") if isinstance(metadata.get("publication"), dict) else {}
     proof = publication.get("proof") if isinstance(publication.get("proof"), dict) else {}
-    for section, fields in (
-        ("pricing_reference", ("id", "source", "digest")),
-        ("profile", ("id", "source", "digest", "layout_digest", "layout_rules_digest")),
-    ):
+    for section in sections:
+        fields = PUBLICATION_AUTHORITY_FIELDS[section]
         expected = proof.get(section) if isinstance(proof.get(section), dict) else {}
         current = authority.get(section) if isinstance(authority.get(section), dict) else {}
         current_values = dict(current)
@@ -35741,6 +35755,26 @@ def quote_session_publication_authority_matches(metadata: dict[str, Any], author
             if expected_value != current_value:
                 return False
     return True
+
+
+# On a publication whose run ended after its pricing reference changed or went.
+PRICING_REFERENCE_CHANGED_IN_RUN = "pricing_reference_changed_in_run"
+
+
+def mark_pricing_reference_changed_in_run(metadata: dict[str, Any], digest_as_saved_now: Callable[..., str | None]) -> None:
+    """As a run publishes: its files are the quote's only when its pricing reference is still the one they were made with
+    (#429). One that cannot be read counts as changed. A change after this moment leaves the files as issued."""
+    proof = metadata["publication"].get("proof")
+    if not isinstance(proof, dict):
+        return
+    made_with = proof["pricing_reference"]
+    try:
+        digest = digest_as_saved_now(made_with["id"], source=made_with["source"])
+    except (OSError, ValueError, SqagStorageAccessError):
+        digest = None
+    now = {"pricing_reference": {**made_with, "digest": digest}}
+    if not quote_session_publication_authority_matches(metadata, now, sections=("pricing_reference",)):
+        metadata["publication"][PRICING_REFERENCE_CHANGED_IN_RUN] = True
 
 
 def local_current_publication_authority(payload: dict[str, Any]) -> dict[str, Any]:
@@ -36599,6 +36633,7 @@ def commit_local_quote_publication(
             owner_id="local-user",
             authority=authority,
         )
+        mark_pricing_reference_changed_in_run(metadata, LocalSqagStorage().pricing_reference_digest)
     committed = write_quote_session_metadata(metadata)
     metadata.clear()
     metadata.update(committed)

@@ -174,10 +174,10 @@ class StepWorkTest(OneListCases, unittest.TestCase):
                         meter.settled(), meter.reset(), reads.clear()
                         quote.call("POST", path, body)
                         work[name, rows] = (meter.settled()["statements"], len(reads)), 0
-        # A row to price later reads the live list once more, on purpose. A pick: once for its checks, once under the quote's lock, and once more as the save looks whether a finished file may stay linked.
+        # A row to price later reads the live list once more, on purpose. A pick: once for its checks and once under the quote's lock.
         self.assertEqual({key: counts for key, (counts, _compared) in work.items()},
-                         {("check", 60): (2, 1), ("check", 240): (2, 1), ("pick", 60): (11, 3), ("pick", 240): (11, 3),
-                          ("check, a row to price later", 60): (3, 2), ("pick, a row to price later", 60): (12, 4),
+                         {("check", 60): (2, 1), ("check", 240): (2, 1), ("pick", 60): (7, 2), ("pick", 240): (7, 2),
+                          ("check, a row to price later", 60): (3, 2), ("pick, a row to price later", 60): (8, 3),
                           ("check of a quote not saved yet", 60): (1, 1)})
         for name in ("check", "pick"):
             self.assertLess(work[name, 240][1], 2 * 240 * 240, work)
