@@ -155,6 +155,9 @@ class WayBackTests(unittest.TestCase):
         passage = flat(between(self.PASSAGE, "- **A rollback by hand** goes"))
         for words in ("Address already in use", "no configured subnet contains IP address", "declared as external, but could not be found"):
             self.assertIn(words, passage)
+        # Seen from Docker itself, not yet in Coolify's log: the rehearsal looks.
+        self.assertIn("nobody has seen yet that Coolify prints them unchanged",
+                      flat(between("**Look at the helper beside its app.**", "**Seed on the current image.**")))
 
     def test_each_way_back_leads_there(self) -> None:
         by_hand = flat(between("- **A rollback by hand** goes", "Keep the previous version's branch"))

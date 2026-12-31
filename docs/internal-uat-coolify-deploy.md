@@ -507,6 +507,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `deploy/blender-helper/instances.txt`, and nobody else. To compare, `check`
      makes a container for a moment, never starts it and removes it again.
 
+   - **The first time a deployment of a test app fails**, whatever the reason,
+     look in its log in Coolify for the error in Docker's own words, and write
+     down what it says. Step 8.5 tells the reader to know a fault on live by such
+     words, and nobody has seen yet that Coolify prints them unchanged. If it does
+     not, correct 8.5 before live.
+
 4. **Seed on the current image.** `scripts/rehearsal-check.mjs` reads its
    credentials from the environment only and refuses them as arguments. For
    the rehearsal, sign in as the compose file's synthetic admin alias with the
