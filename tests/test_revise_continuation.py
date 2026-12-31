@@ -277,6 +277,19 @@ class ReviseContinuationTest(ReviseRouteFixture, unittest.TestCase):
             parent = job["job_id"]
         self.assertEqual(self.reply(parent, "6m wide", [])[0]["errors"], [REFUSED])
 
+    def test_two_refusals_in_a_row_use_no_reply_and_each_give_ten_minutes(self):
+        parent, _body = self.refuse(None, "bigger")
+        self.now += TTL_SECONDS - 1
+        parent, _body = self.refuse(parent, "a lot bigger")
+        self.now += TTL_SECONDS - 1
+        # No question was open, so the time starts again at each refusal, and the questions after it get their 3 replies.
+        for number in range(4):
+            job, bodies, _claims, _logs = self.reply(parent, "bigger", [ask_reply(f"Question {number}?")])
+            self.assertEqual(job["result"].get("question"), f"Question {number}?", job)
+            self.assertIn("conversation", context_of(bodies[0]))
+            parent = job["job_id"]
+        self.assertEqual(self.reply(parent, "6m wide", [])[0]["errors"], [REFUSED])
+
     def test_a_refusal_gives_an_open_question_no_more_time(self):
         parent = self.ask(message="5m wide, and the height is wrong too")
         self.now += TTL_SECONDS - 1

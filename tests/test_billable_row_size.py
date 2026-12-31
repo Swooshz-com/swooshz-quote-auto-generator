@@ -921,6 +921,34 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 job, logs = self.re_job(shelves, "do 12 by 5 Jan", f"White {shelves['text'].lower()}", after=asked)
                 self.assert_re_asks_again(job, logs, "note_size_unconfirmed", plain)
 
+    def test_a_number_in_words_ends_with_its_line(self):
+        """A message over lines is refused with a reply like any other, however the line breaks came in (#334 row 83)."""
+        shelves = self.drafted("Shelves for product display, to be confirmed", quantity=4, unit="nos")
+        for message, meant in (
+                ("For hall two\nten racks, 5 Jan", None), ("For hall two\r\nten racks, 5 Jan", None),
+                ("For hall two and\nten racks, 5 Jan", None),
+                ("Racks\tten\r\nTables\ttwo\r\nHall five\r\nTwo chairs by 5 Jan", None),
+                ("Shelves: ten\nTwo for hall 5", '"ten" and "Two for hall 5"'),
+                ("for hall 5 we have ten\r\ntwo are spare", '"hall 5 we have ten" and "two are"'),
+                ("please do twenty\nfive by 5 Jan", '"do twenty" and "five by 5 Jan"'),
+                ("please do twenty-\nfive by hall B", '"do twenty" and "five by"')):
+            with self.subTest(message=message):
+                if meant:
+                    self.assert_refused(shelves, message, f"White {shelves['text'].lower()}", meant=meant)
+                else:
+                    job, logs = self.re_job(shelves, message, f"White {shelves['text'].lower()}")
+                    self.assert_re_asks_again(job, logs, "note_size_unconfirmed", re_route.RE_SAYS["note_size_unconfirmed"])
+
+    def test_re_quotes_nothing_where_a_number_does_not_end_in_its_clause(self):
+        """The sentence of a refusal never stops the job, also with a number pattern that reads on past a mark."""
+        shelves = self.drafted("Shelves for product display, to be confirmed", quantity=4, unit="nos")
+        reads_on = re.compile(r"\btwo; ten\b")
+        with mock.patch.object(webapp, "REVISE_WORDED_NUMBER_RE", reads_on), \
+                mock.patch.object(webapp, "revise_worded_number_spans", lambda text: [
+                    (webapp.Decimal(12), *match.span()) for match in reads_on.finditer(webapp.clean_multiline(text))]):
+            job, logs = self.re_job(shelves, "hall two; ten racks by 5 Jan", f"White {shelves['text'].lower()}")
+        self.assert_re_asks_again(job, logs, "note_size_unconfirmed", re_route.RE_SAYS["note_size_unconfirmed"])
+
     def test_a_reply_to_a_refusal_is_checked_on_its_own(self):
         """The numbers of a refused message neither count as a size nor ask for one."""
         shelves = self.drafted("Shelves for product display, to be confirmed", quantity=4, unit="nos")

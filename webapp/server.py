@@ -25177,8 +25177,9 @@ REVISE_NUMBER_WORDS = {word: value for value, word in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
     "eighteen nineteen".split())} | {word: 10 * value for value, word in enumerate(
         "twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2)} | {"hundred": 100, "thousand": 1000}
+# A number ends with its line: "hall two", then "ten racks" on the next, are 2 and 10.
 REVISE_WORDED_NUMBER_RE = re.compile(
-    r"\b(?:{0})(?:(?:\s+and\s+|[\s-]+)(?:{0}))*\b".format("|".join(REVISE_NUMBER_WORDS)), re.IGNORECASE)
+    r"\b(?:{0})(?:(?:[^\S\n]+and[^\S\n]+|(?:[^\S\n]|-)+)(?:{0}))*\b".format("|".join(REVISE_NUMBER_WORDS)), re.IGNORECASE)
 
 
 def revise_unit_at(words: str) -> tuple[str, int]:
@@ -25604,7 +25605,7 @@ REVISE_QUOTE_MAX_CHARS = 40
 def revise_words_not_understood(payload: dict[str, Any]) -> list[str]:
     """Each number of the message with the word on either side of it, as staff typed them, to ask what they meant: "do 12
     by 5 Jan". Every number, as a refusal does not say which one is wrong. None where the message is no riddle ("make it
-    12"), an earlier one gave a number too, or the words are too many or cannot stand between quotes."""
+    12"), an earlier one gave a number too, or the words are too many, not found or cannot stand between quotes."""
     message, *earlier = revise_operator_messages(payload)
     if any(revise_line_numbers(text) or revise_worded_numbers(text) for text in earlier):
         return []
@@ -25621,8 +25622,10 @@ def revise_words_not_understood(payload: dict[str, Any]) -> list[str]:
     for mark in REVISE_QUOTE_END_RE.finditer(message):
         words = [word.span() for word in re.compile(r"\S+").finditer(message, opens, mark.start())]
         for start, end in (span for span in numbers if opens <= span[0] < mark.start()):
-            first = next(at for at, word in enumerate(words) if word[1] > start)
-            last = next(at for at, word in enumerate(words) if word[1] >= end)
+            held = [at for at, word in enumerate(words) if word[0] < end and word[1] > start]
+            if max((words[at][1] for at in held), default=0) < end:
+                return []  # The number does not end in this clause, so there are no words to point at.
+            first, last = held[0], held[-1]
             beside = not message[end:end + 1].isalpha()
             piece = (words[max(first - beside, 0)][0], words[min(last + beside, len(words) - 1)][1])
             if pieces and piece[0] - pieces[-1][1] <= 1 and "\n" not in message[pieces[-1][1]:piece[0]]:
