@@ -59,6 +59,10 @@ class LongQuote:
         status, raw = RouteBudget().call(self.fixture, method, path, body, **options)
         return status, json.loads(raw)
 
+    def fetch(self, link):
+        """A file link's status and bytes."""
+        return RouteBudget().call(self.fixture, "GET", link)
+
     def call(self, method, path, body=None):
         status, answer = self.ask(method, path, body)
         if status not in (200, 202):
@@ -174,10 +178,10 @@ class StepWorkTest(OneListCases, unittest.TestCase):
                         meter.settled(), meter.reset(), reads.clear()
                         quote.call("POST", path, body)
                         work[name, rows] = (meter.settled()["statements"], len(reads)), 0
-        # A row to price later reads the live list once more, on purpose. A pick: once for its checks, once under the quote's lock, and once more as the save looks whether a finished file may stay linked.
+        # A row to price later reads the live list once more, on purpose. A pick: once for its checks and once under the quote's lock.
         self.assertEqual({key: counts for key, (counts, _compared) in work.items()},
-                         {("check", 60): (2, 1), ("check", 240): (2, 1), ("pick", 60): (11, 3), ("pick", 240): (11, 3),
-                          ("check, a row to price later", 60): (3, 2), ("pick, a row to price later", 60): (12, 4),
+                         {("check", 60): (2, 1), ("check", 240): (2, 1), ("pick", 60): (7, 2), ("pick", 240): (7, 2),
+                          ("check, a row to price later", 60): (3, 2), ("pick, a row to price later", 60): (8, 3),
                           ("check of a quote not saved yet", 60): (1, 1)})
         for name in ("check", "pick"):
             self.assertLess(work[name, 240][1], 2 * 240 * 240, work)
@@ -258,7 +262,7 @@ class PostgresPickAtTheWorstMomentTest(PostgresCases, PickAtTheWorstMoment, unit
 
 
 class RunAtTheWorstMomentTest(OneListCases, unittest.TestCase):
-    def test_a_file_its_rows_and_its_proof_name_one_list_and_a_changed_list_offers_no_file(self):
+    def test_a_file_its_rows_and_its_proof_name_one_list_and_a_run_whose_list_changed_gives_its_file(self):
         for moment in ("right before the rows are made", "while the file is built"):
             with self.subTest(moment), self.quote() as quote:
                 quote.keep(quote.call("POST", SELECT, quote.pick(4))["quote_session"])
@@ -309,7 +313,8 @@ class RunAtTheWorstMomentTest(OneListCases, unittest.TestCase):
                 asked = next(text for text in texts.values() if text.get("schema") == "swooshz.sqag.generation-request-evidence.v2")
                 self.assertEqual((asked["pricing_reference_source"], asked["pricing_reference_digest"], asked["catalogue_row_count"]), ("", "", 0))
                 exports = quote.call("GET", f"{SAVE}/{quote.session}")["quote_session"]["exports"]["xlsx"]
-                self.assertEqual((exports["url"], exports["verified"]), (None, False))
+                self.assertEqual((exports["verified"], quote.fetch(exports["url"])), (True, (200, b"PK-synthetic-workbook")))
+                self.assertEqual(quote.fetch(exports["url"] + "&only=as-made-now"), (204, b""), "never given as new")
 
 
 class ListChangedAfterItWasReadTest(OneListCases, unittest.TestCase):

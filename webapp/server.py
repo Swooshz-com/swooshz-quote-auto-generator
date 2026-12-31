@@ -153,7 +153,8 @@ from webapp.quote_api_auth import (
 from webapp import error_codes
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
-from webapp import model_intake, trade_know_how
+from webapp import design_converter, model_intake, trade_know_how
+from webapp.model_readings import DesignFile, ModelReadings
 from webapp.draft_input_budget import (
     DRAFT_ADDED_TEXT_CHARS,
     DRAFT_CHARS_PER_TOKEN,
@@ -717,6 +718,7 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
         """The standard server's own loop calls this about twice a second, with or without requests."""
         super().service_actions()
         CONTENT_FACTS.drop_unused()
+        MODEL_READINGS.drop_unused()
 
     def server_close(self):
         super().server_close()
@@ -738,6 +740,7 @@ ALLOWED_LOG_EVENTS = {
     "basis_chat_worker_failed",
     "client_error",
     "deepseek_basis_chat_model_retry",
+    "design_file_read",
     "draft_blocked",
     "draft_failed",
     "draft_worker_failed",
@@ -858,7 +861,7 @@ QUOTE_SESSION_RETIRED_MESSAGE = "This quote session is no longer available. Plea
 TOO_MANY_REQUESTS_MESSAGE = "Too many requests in a short time. Wait a minute, then try again."
 # A saved Excel or PDF that cannot be given, said in plain words where the browser shows the answer itself (a View PDF
 # tab). The staff page says the same in its popup (app.js downloadSavedFile).
-SAVED_FILE_GONE_MESSAGE = "This file is no longer available: a newer file replaced it, its pricing reference changed, or the quote was deleted. Open the quote again to get a current file."
+SAVED_FILE_GONE_MESSAGE = "This file is no longer available: a newer file replaced it, the quote was changed, or the quote was deleted. Open the quote again to get a current file."
 SAVED_FILE_FAILED_MESSAGE = "The file could not be downloaded. Please try again. Contact support if this keeps happening."
 DEEPSEEK_API_KEY_ENV_NAME = "DEEPSEEK_API_KEY"
 DEFAULT_BOOTH_WIDTH_METRES = 6.0
@@ -1793,6 +1796,8 @@ def log_meaning(event: str, details: dict[str, Any], context: str) -> str:
         meaning = "The quote template preview could not be made. Match the browser-visible error reference to this log entry; details.exit_code is the preview process exit code when it ran to the end."
     elif event == "basis_chat_blocked":
         meaning = "A Re message was refused before any AI call or spend. details.rule names the rule: selected_line_missing, message_empty, message_too_long, selected_line_stale, or for a reply to the AI's question continuation_missing (unknown, foreign or other quote), continuation_row_changed, continuation_expired or continuation_limit."
+    elif event == "design_file_read":
+        meaning = "The 3D file of a quote was read for its analysis. details.how: converted (the 3D converter worked on it), kept (its earlier answer was used), read (no converter needed) or refused, with details.code, details.cause and the reference staff saw."
     elif event == "draft_blocked":
         meaning = "AI draft analysis was blocked before provider calls, usually because images or required quote details were missing."
     elif event in {
@@ -13181,7 +13186,7 @@ class LocalSqagStorage:
         return pricing_reference_export_xlsx(reference_id, source=source)
 
     def create_or_update_quote_session(self, payload: dict[str, Any], result: dict[str, Any] | None = None, output_dir: Path | None = None, session_id: str | None = None, *, committed_metadata: dict[str, Any] | None = None, draft_precondition: QuoteDraftPrecondition | None = None) -> dict[str, Any]:
-        return create_or_update_quote_session(payload, result=result, output_dir=output_dir, session_id=session_id, storage=self, committed_metadata=committed_metadata, draft_precondition=draft_precondition)
+        return with_readings_of_held_files(self, create_or_update_quote_session(payload, result=result, output_dir=output_dir, session_id=session_id, storage=self, committed_metadata=committed_metadata, draft_precondition=draft_precondition))
 
     def generation_admissions(self) -> LocalGenerationAdmissions:
         return LocalGenerationAdmissions()
@@ -13206,12 +13211,25 @@ class LocalSqagStorage:
     def quote_session_file_with_contents(self, session_id: str, record: dict[str, Any]) -> dict[str, Any]:
         return checked_inline_file(record)
 
+    def quote_session_file_bytes(self, session_id: str, record: dict[str, Any]) -> bytes:
+        return checked_inline_bytes(record)
+
     def quote_session_pricing_scope(self, session_id: str) -> str:
         """The scope a saved quote's pricing receipts are signed in, or "" when there is no such quote."""
         return pricing_ledger_scope_for_storage(self) if read_quote_session_metadata(session_id) else ""
 
     def delete_quote_session(self, session_id: str) -> bool:
-        return delete_quote_session(session_id)
+        deleted = delete_quote_session(session_id)
+        if deleted:
+            MODEL_READINGS.forget(quote_workspace_id(self), safe_quote_session_id(session_id, ""))
+        return deleted
+
+    def _current_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
+        """The quote's published proof, while its files are the ones it was issued with."""
+        return quote_session_issued_publication_proof(
+            metadata, quote_session_proof_patch(metadata), workspace_id="local-workspace", owner_id="local-user",
+            named=quote_session_authority_payload(metadata),
+        )
 
     def quote_session_export_artifact(
         self, session_id: str, kind: str, *, require_current_proof: bool | None = None,
@@ -13224,11 +13242,7 @@ class LocalSqagStorage:
         if not safe_id or not expected_filename:
             return None
         metadata = read_quote_session_metadata(safe_id)
-        authority = local_current_publication_authority(quote_session_authority_payload(metadata))
-        proof = quote_session_current_v2_publication_proof(
-            metadata, metadata, workspace_id="local-workspace", owner_id="local-user",
-            authority=authority,
-        )
+        proof = self._current_publication_proof(metadata)
         if proof is None:
             return None
         identity = quote_publication_projection_identity(metadata, self, safe_kind)
@@ -16601,51 +16615,35 @@ class DatabaseSqagStorage:
             )
         return True, pending_artifacts, object_plan
 
-    def _quote_rendering_authority(self, metadata):
-        """Read only the saved quote's exact profile version for file delivery.
-
-        The caller retains quote admission; the temporary owner reader never
-        leaves this method. Only proof-matching hashes leave, never profile data.
-        """
+    def _names_the_issued_profile(self, metadata: dict[str, Any]) -> bool:
+        """For files whose run recorded no company profile: whether the stored quote and its proof name the same quote,
+        owner and profile. What that profile holds now is never read: saved again, it makes no issued file another one."""
         session_id = safe_quote_session_id(metadata.get("session_id"), "")
         persisted, _ = self._read_quote_session_metadata(session_id)
         if not persisted or persisted != metadata:
-            return {}
+            return False
         owner = persisted.get("owner") if isinstance(persisted.get("owner"), dict) else {}
         owner_id = publication_subject_id(owner.get("user_id"))
         publication = persisted.get("publication") if isinstance(persisted.get("publication"), dict) else {}
         proof = publication.get("proof") if isinstance(publication.get("proof"), dict) else {}
         subject = proof.get("subject") if isinstance(proof.get("subject"), dict) else {}
-        expected_profile = proof.get("profile") if isinstance(proof.get("profile"), dict) else {}
+        issued = proof.get("profile") if isinstance(proof.get("profile"), dict) else {}
         payload = quote_session_authority_payload(persisted)
         profile = persisted.get("quote_company_profile") if isinstance(persisted.get("quote_company_profile"), dict) else {}
-        profile_source, _ = profile_identity_parts(payload.get("profile_id"), profile.get("source") or "company")
-        profile_id = profile_identity_value(payload.get("profile_id"), profile_source)
-        if (
-            not owner_id or subject.get("owner_id") != owner_id
-            or subject.get("workspace_id") != self.workspace_id
-            or subject.get("session_id") != session_id
-            or not payload or expected_profile.get("id") != profile_id
-            or expected_profile.get("source") != profile_source
-        ):
-            return {}
-        payload.update(profile_id=profile_id, profile_source=profile_source,
-                       quote_company_profile={"id": profile_id, "source": profile_source})
-        authority = self._live_authority_as_owner(owner_id, payload)
-        return authority if quote_session_publication_authority_matches(persisted, authority) else {}
-
-    def _live_authority_as_owner(self, owner_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        # Viewer policy grants reads only; do not change the caller's identity.
-        owner_reader = copy.copy(self)
-        owner_reader.user_id = owner_id
-        owner_reader.role = "viewer"
-        return database_current_publication_authority(owner_reader, payload)
+        source, _ = profile_identity_parts(payload.get("profile_id"), profile.get("source") or "company")
+        return bool(
+            owner_id and subject.get("owner_id") == owner_id
+            and subject.get("workspace_id") == self.workspace_id
+            and subject.get("session_id") == session_id
+            and payload and issued.get("source") == source
+            and issued.get("id") == profile_identity_value(payload.get("profile_id"), source)
+        )
 
     def historical_publication_profile(self, metadata):
         """Verify run-bound historical authority without opening the live library.
 
-        Quote-reader admission and every publication/artifact/pricing check stay
-        at their existing boundaries. Missing evidence uses the quote-only check.
+        Quote-reader admission and every publication and artifact check stay at
+        their existing boundaries. Missing evidence uses `_names_the_issued_profile`.
         """
         publication = metadata.get("publication", {})
         run_id = safe_reference(publication.get("run_id"), "run-")
@@ -16921,14 +16919,20 @@ class DatabaseSqagStorage:
         }
 
     def _current_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
-        """The quote's published proof, when it holds now: against the quote's own text, the profile its files were
-        made with and its pricing reference as saved."""
-        return quote_session_current_v2_publication_proof(
-            metadata,
-            quote_session_proof_patch(metadata),
-            workspace_id=self.workspace_id,
-            owner_id=self._quote_session_owner_id(metadata),
-            authority=database_current_publication_authority_for_metadata(self, metadata),
+        """The quote's published proof, while its files are the ones it was issued with: by the quote's own text and
+        the company profile its run recorded."""
+        proof = self._own_publication_proof(metadata)
+        if proof is None:
+            return None
+        recorded = self.historical_publication_profile(metadata)
+        issued = recorded == proof["profile"] if recorded else self._names_the_issued_profile(metadata)
+        return proof if issued else None
+
+    def _own_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
+        """What the quote's own text says of its proof."""
+        return quote_session_issued_publication_proof(
+            metadata, quote_session_proof_patch(metadata), workspace_id=self.workspace_id,
+            owner_id=self._quote_session_owner_id(metadata), named=quote_session_authority_payload(metadata),
         )
 
     def known_publication_identities(self, metadata: dict[str, Any]) -> dict[str, tuple[Any, ...] | None] | None:
@@ -17364,11 +17368,8 @@ class DatabaseSqagStorage:
             "remaining": remaining,
         }
 
-    def _hydrate_object_draft_files(
-        self,
-        session_id: str,
-        records: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
+    def _checked_object_draft_files(self, session_id: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Each recorded file's stored artifact, once its name, type, size and bytes were found to be the recorded ones."""
         if any(clean_text(item.get("data_url")) for item in records):
             raise SqagStorageAccessError(
                 QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE,
@@ -17386,7 +17387,6 @@ class DatabaseSqagStorage:
             artifacts = self._read_object_file_artifacts("uploaded_reference", session_id, kinds) if kinds else {}
         except Exception as exc:
             raise self._storage_unavailable_error(exc) from exc
-        hydrated: list[dict[str, Any]] = []
         for record, artifact_kind in zip(records, kinds):
             artifact = artifacts.get(artifact_kind)
             if (
@@ -17404,6 +17404,15 @@ class DatabaseSqagStorage:
                     status=503,
                     reason="object_artifact_storage_unavailable",
                 )
+        return [artifacts[kind] for kind in kinds]
+
+    def _hydrate_object_draft_files(
+        self,
+        session_id: str,
+        records: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        hydrated: list[dict[str, Any]] = []
+        for record, artifact in zip(records, self._checked_object_draft_files(session_id, records)):
             restored = {
                 key: copy.deepcopy(value)
                 for key, value in record.items()
@@ -17856,6 +17865,13 @@ class DatabaseSqagStorage:
         expected_unchanged_drafts: list[dict[str, Any]] | None = None,
         draft_precondition: QuoteDraftPrecondition | None = None,
     ) -> dict[str, Any]:
+        # Decoded and hashed here, before the transaction locks the quote: a large file takes seconds.
+        sent_files = (
+            quote_session_draft_object_artifacts(quote_session_draft_files(patch))
+            if isinstance(patch.get("draft_files"), list)
+            else None
+        )
+
         def prepare_object_quote(connection: Any):
             existing, _draft_files = (
                 self._read_quote_session_metadata_for_workspace_on_connection(
@@ -17929,15 +17945,10 @@ class DatabaseSqagStorage:
                 output_dir,
                 connection=connection,
             )
-            draft_files = (
-                quote_session_draft_files(patch)
-                if isinstance(patch.get("draft_files"), list)
-                else _draft_files
-            )
-            draft_metadata = draft_files
+            draft_metadata = _draft_files
             draft_plan = None
-            if isinstance(patch.get("draft_files"), list):
-                draft_metadata, draft_items, draft_kinds = quote_session_draft_object_artifacts(draft_files)
+            if sent_files is not None:
+                draft_metadata, draft_items, draft_kinds = sent_files
                 prior_draft_kinds = {
                     clean_text(row["artifact_kind"])
                     for row in self._active_object_artifact_rows(
@@ -18043,7 +18054,7 @@ class DatabaseSqagStorage:
                         state["existing_metadata"],
                         patch,
                         storage=self,
-                        authority=database_current_publication_authority(self, payload),
+                        payload=payload,
                     ),
                 )
             normalized = normalized_quote_session_metadata(metadata)
@@ -18136,7 +18147,8 @@ class DatabaseSqagStorage:
             return self._create_or_update_quote_session(payload, result, output_dir, session_id, publish=publish, generation_run_id=generation_run_id, generation_job_id=generation_job_id)
         # Saves and pricing selections for one quote apply its ledger one at a time.
         with pricing_ledger_mutation(self, requested_session_id):
-            return self._create_or_update_quote_session(payload, result, output_dir, session_id, publish=publish, generation_run_id=generation_run_id, generation_job_id=generation_job_id, draft_precondition=draft_precondition)
+            saved = self._create_or_update_quote_session(payload, result, output_dir, session_id, publish=publish, generation_run_id=generation_run_id, generation_job_id=generation_job_id, draft_precondition=draft_precondition)
+        return with_readings_of_held_files(self, saved)
 
     def generation_admissions(self) -> DatabaseGenerationAdmissions:
         return DatabaseGenerationAdmissions(self)
@@ -18293,7 +18305,7 @@ class DatabaseSqagStorage:
                         existing,
                         patch,
                         storage=self,
-                        authority=database_current_publication_authority(self, payload),
+                        payload=payload,
                     ),
                 )
             normalized = normalized_quote_session_metadata(metadata)
@@ -18690,6 +18702,12 @@ class DatabaseSqagStorage:
             return self._hydrate_object_draft_files(session_id, [record])[0]
         return checked_inline_file(record)
 
+    def quote_session_file_bytes(self, session_id: str, record: dict[str, Any]) -> bytes:
+        """One recorded file's bytes, once they were found to be the recorded ones."""
+        if configured_artifact_storage_mode() == "object":
+            return self._checked_object_draft_files(session_id, [record])[0]["content"]
+        return checked_inline_bytes(record)
+
     def quote_session_pricing_scope(self, session_id: str) -> str:
         """The scope a saved quote's pricing receipts are signed in: its owner's, whoever opens it. "" when this
         user cannot open the quote or it names no owner."""
@@ -19071,6 +19089,7 @@ class DatabaseSqagStorage:
         )
         if deleted:
             CONTENT_FACTS.forget_quote(self.workspace_id, safe_id)
+            MODEL_READINGS.forget(self.workspace_id, safe_id)
         return deleted
 
     def quote_publication_version_is_current(
@@ -19237,6 +19256,7 @@ class DatabaseSqagStorage:
         )
         if deleted:
             CONTENT_FACTS.forget_quote(self.workspace_id, safe_id)
+            MODEL_READINGS.forget(self.workspace_id, safe_id)
         return deleted
 
     def quote_session_export_file_path(self, session_id: str, kind: str) -> Path | None:
@@ -19295,22 +19315,30 @@ def publication_version_rule_text(raw: Any) -> str:
     return json.dumps(kept, ensure_ascii=True, separators=(",", ":"))
 
 
-def stored_pricing_reference_digest(raw: Any, reference_id: str) -> str:
-    reference = read_stored_pricing_reference(raw, reference_id)
-    reference.setdefault("id", reference_id)
-    return pricing_reference_detail_digest(DatabaseSqagStorage._company_pricing_reference_detail(reference))
-
-
 # What saved quotes' stored texts work out to, kept while this process runs. Nothing about who may see what.
 CONTENT_FACTS = ContentFacts()
+# Reads the 3D file of a quote for its analysis and keeps the converter's answers for a while. `main` gives it the converter.
+MODEL_READINGS = ModelReadings(design_converter.NoConverter())
+
+
+def quote_workspace_id(storage: LocalSqagStorage | DatabaseSqagStorage) -> str:
+    return storage.workspace_id if isinstance(storage, DatabaseSqagStorage) else "local-workspace"
+
+
+def with_readings_of_held_files(storage: LocalSqagStorage | DatabaseSqagStorage, saved: dict[str, Any]) -> dict[str, Any]:
+    """The answer of a save, once nothing read of a 3D file is kept that this save took off the quote."""
+    workspace, quote = quote_workspace_id(storage), safe_quote_session_id((saved or {}).get("session_id"), "")
+    if quote and MODEL_READINGS.uses(workspace, quote):
+        MODEL_READINGS.forget(workspace, quote, storage.quote_session_file_checksums(quote))
+    return saved
 
 
 class OneAnswerQuoteStorage(DatabaseSqagStorage):
     """The database storage for one answer about saved quotes: every rule is the storage's own, and each stored row
     and each proof is read once for all of them (#429).
 
-    Made for one answer and dropped with it. Who may see a quote, whether its proof holds against the profile and
-    pricing reference of now, and every PDF's bytes are decided or read anew each time. A row this answer never
+    Made for one answer and dropped with it. Who may see a quote, whether its proof holds against the profile its run
+    recorded, and every PDF's bytes are decided or read anew each time. A row this answer never
     asked for in a group is read by the storage itself, as before. Files are delivered by the plain storage.
     """
 
@@ -19324,7 +19352,7 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
             workspace_id=self.workspace_id, database_family=self.database_family, read_block=self.read_connection,
             memory=CONTENT_FACTS, older_files=configured_artifact_storage_mode() == "object",
             rules=QuoteReadRules(
-                quote=self._listed_quote, version=publication_version_rule_text, price_list=stored_pricing_reference_digest,
+                quote=self._listed_quote, version=publication_version_rule_text,
                 profile=lambda rows, run_id, job_id: recorded_profile_authority(
                     rows, run_id=run_id, job_id=job_id, workspace_id=self.workspace_id),
             ),
@@ -19334,8 +19362,6 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
         self._publications_to_read: list[dict[str, Any]] = []
         self._proofs: dict[str, tuple[dict[str, Any], dict[str, Any] | None]] = {}
         self._profile_rows: dict[str, dict[str, Any] | None] = {}
-        self._profile_files: dict[tuple[str, str], dict[str, Any] | None] = {}
-        self._live_authorities: dict[tuple[str, str], dict[str, Any]] = {}
         self._files_ahead: FilesAhead | None = None
         self._older_files_to_check: list[tuple[str, str, Any]] | None = None
 
@@ -19381,10 +19407,7 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
             if readable:
                 quote["identities"] = {kind: identity for kind in QUOTE_SESSION_EXPORT_KINDS
                                        if (identity := quote_publication_projection_identity(metadata, self, kind)) is not None}
-                quote["own_proof"] = quote_session_current_v2_publication_proof(
-                    metadata, quote_session_proof_patch(metadata), workspace_id=self.workspace_id,
-                    owner_id=self._quote_session_owner_id(metadata), authority=None, require_authority=False,
-                ) is not None
+                quote["own_proof"] = super()._own_publication_proof(metadata) is not None
         except Exception as exc:
             quote["failure"] = exc  # fails the answers that show this quote, and no one else's
             return quote, False
@@ -19460,10 +19483,7 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
             run_id = safe_reference(publication.get("run_id"), "run-")
             if not run_id:
                 continue
-            selection = explicit_pricing_reference_selection(quote_session_authority_payload(metadata))
-            wanted.append(PublicationWanted(
-                session_id=safe_quote_session_id(metadata.get("session_id"), ""), run_id=run_id,
-                price_list_id=selection["id"] if selection["ok"] and selection["source"] == "company" else ""))
+            wanted.append(PublicationWanted(session_id=safe_quote_session_id(metadata.get("session_id"), ""), run_id=run_id))
         self._publications_to_read.clear()
         self._stored.read_publications(wanted)
 
@@ -19503,28 +19523,12 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
         self._stored.read_files_again([("generated_quote", session_id)])
         return super()._object_quote_artifact_row_is_current(session_id, kind, row)
 
-    def pricing_reference_digest(self, reference_id: str, source: str = "") -> str | None:
-        if clean_text(source).lower() in {"", "company"}:
-            self._read_publications()
-            digest = self._stored.price_list_digest(reference_id)
-            if digest is not NOT_READ:
-                return digest
-        return super().pricing_reference_digest(reference_id, source)
-
     def _read_payload(self, table: str, id_column: str, item_id: str) -> dict[str, Any] | None:
         if table != "sqag_profiles":
             return super()._read_payload(table, id_column, item_id)
         if item_id not in self._profile_rows:
             self._profile_rows[item_id] = super()._read_payload(table, id_column, item_id)
         return copy.deepcopy(self._profile_rows[item_id])  # as stored: who may read it is decided by the caller each time
-
-    def _read_object_file_artifact(self, owner_type: str, owner_id: str, artifact_kind: str) -> dict[str, Any] | None:
-        if owner_type != "profile":
-            return super()._read_object_file_artifact(owner_type, owner_id, artifact_kind)
-        key = (owner_id, artifact_kind)
-        if key not in self._profile_files:
-            self._profile_files[key] = super()._read_object_file_artifact(owner_type, owner_id, artifact_kind)
-        return self._profile_files[key]
 
     def _retrieve_object(self, object_metadata: ObjectArtifactMetadata) -> bytes:
         ahead = self._files_ahead
@@ -19545,21 +19549,14 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
         session_id = clean_text(metadata.get("session_id"))
         known = self._proofs.get(session_id)
         if known is None or known[0] != metadata:
-            quote = self._listed_quote_of(metadata)
-            if quote is None:
-                proof = super()._current_publication_proof(metadata)
-            else:
-                # The quote's own text was judged when it was read; what is left is the profile and pricing reference of now.
-                proof = metadata["publication"]["proof"] if quote["own_proof"] and quote_session_publication_authority_matches(
-                    metadata, database_current_publication_authority_for_metadata(self, metadata)) else None
-            self._proofs[session_id] = known = (metadata, proof)
+            self._proofs[session_id] = known = (metadata, super()._current_publication_proof(metadata))
         return known[1]
 
-    def _live_authority_as_owner(self, owner_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        key = (owner_id, json.dumps(payload, sort_keys=True))
-        if key not in self._live_authorities:
-            self._live_authorities[key] = super()._live_authority_as_owner(owner_id, payload)
-        return self._live_authorities[key]
+    def _own_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
+        quote = self._listed_quote_of(metadata)
+        if quote is None:
+            return super()._own_publication_proof(metadata)
+        return metadata["publication"]["proof"] if quote["own_proof"] else None  # judged when its text was read
 
 
 def artifact_storage_for_auth_session(session: dict[str, Any] | None) -> DatabaseSqagStorage | None:
@@ -22048,15 +22045,32 @@ def design_without_contents(record: dict[str, Any]) -> dict[str, Any] | None:
     return {**{key: value for key, value in record.items() if key not in {"data_url", "artifact_kind", "sha256"}}, "held": True}
 
 
-def checked_inline_file(record: dict[str, Any]) -> dict[str, Any]:
-    """A record that holds its file's contents itself, once they are found to be the ones it was saved with."""
+def checked_inline_bytes(record: dict[str, Any]) -> bytes:
+    """The contents a record holds itself, once they are found to be the ones it was saved with."""
     try:
         content = decode_reference_data_url_bytes(record, reference_file_max_bytes(reference_file_mime_type(record)))
     except ValueError:
         content = b""
     if not content or artifact_checksum(content) != clean_text(record.get("sha256")).lower():
         raise SavedReferenceFiles._unreadable()
+    return content
+
+
+def checked_inline_file(record: dict[str, Any]) -> dict[str, Any]:
+    checked_inline_bytes(record)
     return record
+
+
+class SentDesign:
+    """The bytes of a 3D file a page sent with its analysis, for the one reading that takes them: an analysis runs for minutes
+    after that and must not hold them."""
+
+    def __init__(self, content: bytes) -> None:
+        self._content = content
+
+    def take(self) -> bytes:
+        content, self._content = self._content, b""
+        return content
 
 
 class HeldDesignFiles:
@@ -22163,9 +22177,23 @@ class SavedReferenceFiles:
             raise self._unreadable()
         return {record["session_file_key"]: record for record in unique}
 
+    def design_bytes(self, entry: dict[str, Any], sha256: str) -> bytes:
+        """The bytes of the 3D file an entry names, while the quote still holds the one with this checksum."""
+        record = self.of(entry)
+        if record is None or clean_text(record.get("sha256") or sha256).lower() != sha256:
+            raise model_intake.IntakeRefused("staff_model_not_held")
+        return self._storage.quote_session_file_bytes(self._session_id, record)
+
     @staticmethod
     def _unreadable() -> SqagStorageAccessError:
         return SqagStorageAccessError(QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE, status=503, reason="object_artifact_storage_unavailable")
+
+
+def named_files(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """The request's files that came without contents, whatever the page calls them: each names one saved with the quote."""
+    images = payload.get("images")
+    return [image for image in (images if isinstance(images, list) else [])
+            if isinstance(image, dict) and clean_text(image.get("name")) and not has_contents(image) and stored_picture(image) is None]
 
 
 def payload_with_saved_pictures(
@@ -22173,41 +22201,47 @@ def payload_with_saved_pictures(
     job_type: str,
     auth_session: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """The payload with every picture that came without contents taken from the quote it names; None when one is not there.
+    """The payload with every file that came without contents taken from the quote it names; None when one is not there.
 
-    A picture that brings its contents stays as it was sent, and a request with nothing else asks storage nothing. An Excel
-    or PDF needs only what was recorded of a picture; an analysis needs its bytes, and gets them here, before any AI money
-    is claimed. A Re asks about a line's words and sends the AI no file: its page gives only the name and type of each, a page
-    left open over an update still sends contents or keys, and either way its pictures stay as they came, whatever became of the
-    files. Only a second 3D file stops it, when its contents or its key came with it."""
-    if job_type == "draft" and design_entries(payload):
-        raise refused_design("staff_model_not_read")
-    payload = payload_with_design_facts(payload)
-    named = [image for image in reference_entries(payload) if not clean_text(image.get("data_url")) and stored_picture(image) is None]
-    if job_type == "basis_chat" and not design_entries(payload):
-        return payload
-    if not named or image_limit_error(payload):
+    What such a file is, the quote's own record says, never the page's label. A picture that brings its contents stays as it
+    was sent, and a request with nothing else asks storage nothing. An Excel or PDF needs only what was recorded of a
+    picture; an analysis needs its bytes, and gets them here, before any AI money is claimed. The bytes of a 3D file are read
+    by the analysis's own job. A Re asks about a line's words and sends the AI no file: its page gives only the name and type of
+    each, a page left open over an update still sends contents or keys, and either way its pictures stay as they came,
+    whatever became of the files. Only a second 3D file stops it."""
+    payload = payload_with_design_facts(payload, keep_contents=job_type == "draft")
+    named, known = named_files(payload), {id(image) for image in reference_entries(payload)}
+    if not named or (job_type == "basis_chat" and not design_entries(payload) and all(id(image) in known for image in named)):
         return payload
     saved = SavedReferenceFiles(payload, auth_session)
-    records = [saved.of(image) for image in named]
-    sent = [image for image in reference_entries(payload) if not any(image is one for one in named)]
-    if sum(is_design_type(reference_file_mime_type(file)) for file in (*sent, *filter(None, records))) > 1:
-        raise refused_design("staff_one_model")  # the record says what a file is, whatever the page calls it
-    if job_type == "basis_chat":
+    records = {id(image): record for image in named if (record := saved.of(image)) is not None}
+
+    def as_recorded(image: dict[str, Any]) -> dict[str, Any]:
+        record = records[id(image)]
+        recorded = {**image, "name": record.get("name"), "type": reference_file_mime_type(record), "size": record.get("size")}
+        records[id(recorded)] = record
+        return recorded
+
+    recorded = {id(image): as_recorded(image) for image in named if id(image) in records}
+    named = [recorded.get(id(image), image) for image in named]
+    payload = {**payload, "images": [recorded.get(id(image), image) for image in payload["images"]]}
+    if len(design_entries(payload)) > 1:
+        raise refused_design("staff_one_model")
+    if job_type == "basis_chat" or image_limit_error(payload):
         return payload
-    if any(record is None and is_design_type(reference_file_mime_type(image)) for image, record in zip(named, records)):
+    lost = [image for image in named if id(image) not in records]
+    if any(is_design_type(reference_file_mime_type(image)) for image in lost):
         raise refused_design("staff_model_not_held")
-    if not all(records):
+    if lost:
         return None
-    if job_type == "draft" and any(is_design_type(reference_file_mime_type(record)) for record in records):
-        raise refused_design("staff_model_not_read")
     if job_type in {"generate", "generate_pdf"}:
-        pictures = [saved.facts(record) for record in records]
+        files = {id(image): saved.facts(records[id(image)]) for image in named}
     else:
-        contents = saved.with_contents(records)
-        pictures = [contents[record["session_file_key"]] for record in records]
-    of_image = {id(image): picture for image, picture in zip(named, pictures)}
-    return {**payload, "images": [of_image.get(id(image), image) for image in payload["images"]]}
+        designs = {id(image) for image in design_entries(payload)}
+        contents = saved.with_contents([records[id(image)] for image in named if id(image) not in designs])
+        files = {id(image): {**saved.facts(records[id(image)]), "session_file_key": image["session_file_key"]} if id(image) in designs
+                 else contents[records[id(image)]["session_file_key"]] for image in named}
+    return {**payload, "images": [files.get(id(image), image) for image in payload["images"]]}
 
 
 def payload_to_start_with(
@@ -22225,16 +22259,17 @@ def payload_to_start_with(
     return with_files, None
 
 
-def payload_with_design_facts(payload: dict[str, Any]) -> dict[str, Any]:
-    """The payload with a 3D file it brought whole as its size and checksum: no job that starts here reads its bytes, so none
-    waits with them. Facts a browser sends for a file are never its own."""
+def payload_with_design_facts(payload: dict[str, Any], *, keep_contents: bool) -> dict[str, Any]:
+    """The payload with a 3D file it brought whole as its size and checksum, so no job waits with the text of its contents.
+    `keep_contents`: an analysis reads the file, so its bytes go along once. Facts a browser sends for a file are never its own."""
     def facts(image: dict[str, Any]) -> dict[str, Any]:
         mime_type = reference_file_mime_type(image)
         try:
             content = decode_reference_data_url_bytes(image, reference_file_max_bytes(mime_type))
         except ValueError:
             raise refused_design("model_unreadable") from None
-        return {"name": image.get("name"), "type": mime_type, "size": len(content), "_stored_picture": StoredPicture(len(content), artifact_checksum(content))}
+        return {"name": image.get("name"), "type": mime_type, "size": len(content), "_stored_picture": StoredPicture(len(content), artifact_checksum(content)),
+                **({"_design_contents": SentDesign(content)} if keep_contents else {})}
 
     whole = {id(image) for image in design_entries(payload) if has_contents(image)}
     if not whole:
@@ -22283,7 +22318,9 @@ def type_from_contents(entry: dict[str, Any]) -> str | None:
     head = entry["data_url"][:256].partition(",")
     encoded = entry["data_url"][len(head[0]) + 1:][:REFERENCE_SNIFF_CHARS] if head[1] and ";base64" in head[0].lower() else ""
     try:
-        kind = model_intake.sniff(base64.b64decode(encoded, validate=True))
+        content = base64.b64decode(encoded, validate=True)
+        # A PDF may begin with a line break, as its reader allows (looks_like_complete_pdf).
+        kind = model_intake.sniff(content) or ("pdf" if content.lstrip().startswith(b"%PDF-") else None)
     except (binascii.Error, ValueError):
         kind = None
     named = model_intake.staff_kind_of_name(entry.get("name"))
@@ -24940,7 +24977,7 @@ def build_quote_draft_prompt(
         },
         "current_quote_basis_sections": sections,
         "legacy_quote_basis": quote_basis_from_sections(sections),
-        "analysis_findings": normalize_analysis_findings(payload.get("analysis_findings")),
+        "analysis_findings": normalize_analysis_findings(without_design_record(payload.get("analysis_findings"))),
         "clarification_answers": normalize_blocking_clarification_questions(payload.get("blocking_clarification_questions")),
         "pricing_reference_sections": pricing_reference_sections,
         "pricing_catalog": prompt_catalog.rows,
@@ -29123,6 +29160,8 @@ class PricingSelectionDraft(QuoteDraftPrecondition):
 # Where a page is, how it shows the rows and what it says of them (outputErrors), not what its quote says.
 QUOTE_DRAFT_PAGE_FIELDS = frozenset({"savedAt", "activeAppView", "activeSidePanel", "firstUnfinishedStep", "workflowStage", "outputSortMode",
                                      "outputErrors"})
+# The page's links to the files that a run gave it. A change of staff's that ends a file shows in another field as well.
+QUOTE_DRAFT_FILE_LINKS = frozenset({"downloadFile", "pdfFile", "downloadFileRevision", "pdfFileRevision"})
 # How a page, an earlier release's too, writes a field that holds nothing; one it leaves out is None here.
 QUOTE_DRAFT_EMPTY_VALUES = ("", None, [], {})
 QUOTE_DRAFT_ROW_LISTS = frozenset({"lineItems", "outputRows", "originalOutputRows", "pricingMatches", "rows", "confirmedRows"})
@@ -29154,15 +29193,17 @@ def quote_rows_by_place(rows: list[Any]) -> list[Any]:
     return sorted(rows, key=place)
 
 
-def quote_draft_as_staff_left_it(draft: Any, saved: Any, *, in_review: bool) -> bool:
+def quote_draft_as_staff_left_it(draft: Any, saved: Any, *, in_review: bool, links_count: bool = True) -> bool:
     """Whether a page's draft says what the saved one says, apart from what a page works out by itself: where it is, how it
     writes an empty field and, in a pricing review, the review and the prices that the review ends. Every other field
-    counts, also one added later: a field wrongly left out here is a change by staff that would be lost."""
+    counts, also one added later: a field wrongly left out here is a change by staff that would be lost. links_count:
+    whether the page's links to its files count too."""
     if not isinstance(draft, dict) or not isinstance(saved, dict):
         return draft == saved
     # A page writes pricingMatches as a copy of the rows on Output, or leaves it empty when there are any.
     copies = {"pricingMatches"} if draft.get("outputRows") and saved.get("outputRows") else set()
-    for key in (draft.keys() | saved.keys()) - QUOTE_DRAFT_PAGE_FIELDS - copies:
+    links = frozenset() if links_count else QUOTE_DRAFT_FILE_LINKS
+    for key in (draft.keys() | saved.keys()) - QUOTE_DRAFT_PAGE_FIELDS - copies - links:
         value, kept = draft.get(key), saved.get(key)
         if value in QUOTE_DRAFT_EMPTY_VALUES and kept in QUOTE_DRAFT_EMPTY_VALUES:
             same = True
@@ -29199,7 +29240,10 @@ def save_would_only_take_away(existing: dict[str, Any], payload: dict[str, Any],
         # this once no page from before that update (30 December 2026's release is the last one without it) can be open:
         # row 110 of #209.
         saved = draft_with_lines_of(draft, saved)
-    if not quote_draft_as_staff_left_it(draft, saved, in_review=in_review):
+    # When the price list or the company profile went while a run made its files, the page has their links and the stored
+    # draft has none: its save of them was refused, or is this one. An ordinary save after a run is there to add them.
+    names_the_profile = quote_session_profile_summary(payload, patch)["id"] == (existing.get("quote_company_profile") or {}).get("id")
+    if not quote_draft_as_staff_left_it(draft, saved, in_review=in_review, links_count=names_the_profile and not in_review):
         return False
     # The names the Dashboard lists are saved beside the draft, cut to a length and then trimmed.
     listed = existing.get("customer_summary") or {}
@@ -30168,6 +30212,14 @@ def normalize_basis_chat_result(parsed: Any, payload: dict[str, Any], source: st
             "quote_basis_sections": sections,
         },
     }
+
+
+def without_design_record(findings: Any) -> list[Any]:
+    """The findings without the page's own record of what the 3D file said: it is about that file as it was then, so no later
+    analysis reads it."""
+    return [finding for finding in findings if not (
+        isinstance(finding, dict) and safe_section_id(finding.get("id"), "") == model_intake.DESIGN_RECORD_ID
+    )] if isinstance(findings, list) else []
 
 
 def normalize_analysis_findings(value: Any) -> list[dict[str, Any]]:
@@ -33332,7 +33384,7 @@ def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, 
             # The AI saw the booth, so a request for booth renders would be the wrong reason (#250).
             raise OpenAIAnalysisError("AI analysis saw a booth and drafted no line.",
                                       diagnostics={"normalization_rule": "booth_shown_without_lines"})
-        return model_intake.with_basis_checks(draft, parsed, payload)
+        return model_intake.with_basis_checks(draft, parsed, payload, line_id=basis_line_id_of)
     except OpenAIAnalysisError as exc:
         raise type(exc)(
             str(exc),
@@ -33901,6 +33953,13 @@ def completed_draft_with_pricing_reference_snapshot(
     return completed
 
 
+def with_design_model(result: dict[str, Any], payload: dict[str, Any], ai_basis: dict[str, Any]) -> dict[str, Any]:
+    """A staff draft with what its page needs of the 3D file, by the ids and units its lines have now; unchanged without one."""
+    model = model_intake.design_model(payload, ai_basis.get(model_intake.PARTS_OF_LINES_KEY) or {}, [
+        (basis_line_id_of(line), line.get("unit")) for line in basis_lines_of(result)])
+    return result if model is None else {**result, "design_model": model}
+
+
 @DraftImageCopies.scope()
 @scoped_ai_transport_operation("draft_quote_basis")
 def draft_quote_basis(
@@ -34028,6 +34087,8 @@ def draft_quote_basis(
             )
             if result.get("status") == "blocked":
                 return result
+            if not for_api_quote:
+                result = with_design_model(result, payload, ai_basis)
             log_ai_call_attempt(
                 feature="draft_quote_basis",
                 provider=AI_PROVIDER_OPENROUTER,
@@ -35707,8 +35768,6 @@ def quote_session_publication_freshness_proof_matches(
         patch,
         workspace_id=safe_resource_id(subject.get("workspace_id"), ""),
         owner_id=publication_subject_id(subject.get("owner_id")),
-        authority=None,
-        require_authority=False,
     ) is not None
 
 
@@ -35810,8 +35869,6 @@ def quote_session_current_v2_publication_proof(
     *,
     workspace_id: str,
     owner_id: str,
-    authority: dict[str, Any] | None,
-    require_authority: bool = True,
 ) -> dict[str, Any] | None:
     status = patch.get("status") if isinstance(patch.get("status"), dict) else {}
     publication = metadata.get("publication") if isinstance(metadata.get("publication"), dict) else {}
@@ -35911,12 +35968,30 @@ def quote_session_current_v2_publication_proof(
         return None
     if proof.get("artifacts") != expected_artifacts:
         return None
-    if require_authority:
-        if not isinstance(authority, dict) or not authority:
-            return None
-        if not quote_session_publication_authority_matches(metadata, authority):
-            return None
     return proof
+
+
+def quote_session_issued_publication_proof(
+    metadata: dict[str, Any],
+    patch: dict[str, Any],
+    *,
+    workspace_id: str,
+    owner_id: str,
+    named: dict[str, Any],
+) -> dict[str, Any] | None:
+    """The proof, while the quote's files are the ones it was issued with: `patch` still says what they were made from,
+    and `named` still names the pricing reference and company profile they were made with.
+
+    What those two hold now is not asked: a file stays as issued when Settings changes (#167 row 12). Whether a run now
+    would make the same file is `quote_files_are_as_made_now`.
+    """
+    proof = quote_session_current_v2_publication_proof(metadata, patch, workspace_id=workspace_id, owner_id=owner_id)
+    if proof is None:
+        return None
+    reference = explicit_pricing_reference_selection(named)
+    same_reference = reference["ok"] and all(proof["pricing_reference"][key] == reference[key] for key in ("id", "source"))
+    same_profile = profile_identity_parts(proof["profile"]["id"])[1] == explicit_profile_id_from_payload(named)
+    return proof if same_reference and same_profile else None
 
 
 def quote_session_proof_patch(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -35940,10 +36015,7 @@ def quote_publication_projection_identity(
         return known.get(kind)
     workspace_id = storage.workspace_id if database else "local-workspace"
     owner_id = storage._quote_session_owner_id(metadata) if database else "local-user"
-    proof = quote_session_current_v2_publication_proof(
-        metadata, metadata, workspace_id=workspace_id, owner_id=owner_id,
-        authority=None, require_authority=False,
-    )
+    proof = quote_session_current_v2_publication_proof(metadata, metadata, workspace_id=workspace_id, owner_id=owner_id)
     if proof is None:
         return None
     publication = proof["publication"]
@@ -36338,27 +36410,6 @@ def quote_session_authority_payload(metadata: dict[str, Any]) -> dict[str, Any]:
         "pricing_reference_source": pricing_source,
         "pricing_reference": {"id": pricing_id, "source": pricing_source},
     }
-
-
-def database_current_publication_authority_for_metadata(
-    storage: "DatabaseSqagStorage",
-    metadata: dict[str, Any],
-) -> dict[str, Any]:
-    payload = quote_session_authority_payload(metadata)
-    if not payload:
-        return {}
-    historical_profile = storage.historical_publication_profile(metadata)
-    if not historical_profile:
-        return storage._quote_rendering_authority(metadata)
-    selection = explicit_pricing_reference_selection(payload)
-    if not selection.get("ok"):
-        return {}
-    pricing_digest = storage.pricing_reference_digest(selection["id"], source=selection["source"])
-    if pricing_digest is None:
-        return {}
-    return {"profile": historical_profile, "pricing_reference": {
-        "id": selection["id"], "source": selection["source"], "digest": pricing_digest,
-    }}
 
 
 class EmptyReferenceFileError(ValueError):
@@ -36834,8 +36885,9 @@ def quote_session_authoritative_current_export_kinds(
     patch: dict[str, Any],
     *,
     storage: LocalSqagStorage | DatabaseSqagStorage | None,
-    authority: dict[str, Any] | None = None,
+    payload: dict[str, Any],
 ) -> set[str]:
+    """The files that stay current through this save. It says which pricing reference and company profile the quote has."""
     status = patch.get("status") if isinstance(patch.get("status"), dict) else {}
     if status.get("quote_generated") is not True:
         return set()
@@ -36849,12 +36901,12 @@ def quote_session_authoritative_current_export_kinds(
         if isinstance(storage, DatabaseSqagStorage)
         else "local-user"
     )
-    proof = quote_session_current_v2_publication_proof(
+    proof = quote_session_issued_publication_proof(
         metadata,
         patch,
         workspace_id=workspace_id,
         owner_id=owner_id,
-        authority=authority,
+        named=payload,
     )
     if proof is None:
         return set()
@@ -36912,29 +36964,8 @@ def quote_session_has_current_v2_publication(
     metadata: dict[str, Any],
     *,
     storage: LocalSqagStorage | DatabaseSqagStorage | None = None,
-    authority: dict[str, Any] | None = None,
 ) -> bool:
-    if not quote_session_is_published(metadata):
-        return False
-    if isinstance(storage, DatabaseSqagStorage):
-        if not authority:
-            return storage._current_publication_proof(metadata) is not None
-        workspace_id = storage.workspace_id
-        owner_id = storage._quote_session_owner_id(metadata)
-        current_authority = authority
-    else:
-        workspace_id = "local-workspace"
-        owner_id = "local-user"
-        current_authority = authority or local_current_publication_authority(
-            quote_session_authority_payload(metadata)
-        )
-    return quote_session_current_v2_publication_proof(
-        metadata,
-        quote_session_proof_patch(metadata),
-        workspace_id=workspace_id,
-        owner_id=owner_id,
-        authority=current_authority,
-    ) is not None
+    return quote_session_is_published(metadata) and (storage or LocalSqagStorage())._current_publication_proof(metadata) is not None
 
 
 def mark_quote_session_exports_stale(metadata: dict[str, Any], preserve_kinds: set[str] | None = None) -> None:
@@ -37395,7 +37426,7 @@ def create_or_update_quote_session(
                         existing,
                         patch,
                         storage=storage,
-                        authority=local_current_publication_authority(payload),
+                        payload=payload,
                     ),
                 )
                 committed = write_quote_session_metadata(metadata)
@@ -37517,12 +37548,9 @@ class QuotePublicationReadView:
         self.facts: dict[str, dict[str, Any]] = {}
         self.resolved = False
         self.publication_current: bool | None = None  # _publication_is_current's answer, once it was asked
-        # The quote and a stored file of it are as they were generated; only what Settings holds changed since. That is
-        # its pricing reference, as a rule. Its files are not offered, but it is still a finished quote (project_saved).
-        self.as_generated = False
 
     def _publication_is_current(self) -> bool:
-        """Read once for all of the quote's files: the check reads its profile and pricing reference."""
+        """Asked once for all of the quote's files: the check reads the run's records."""
         if self.publication_current is None:
             self.publication_current = quote_session_has_current_v2_publication(self.metadata or {}, storage=self.storage)
         return self.publication_current
@@ -37561,7 +37589,7 @@ class QuotePublicationReadView:
             self.facts[kind] = fact
             if identity is None or (self.job is not None and (not isinstance(expected, dict) or expected.get(kind) != identity)):
                 continue
-            stored = artifact = None
+            artifact = None
             if kind != "pdf":
                 stored = self._stored_file(kind, identity)
                 artifact = stored if stored and self._publication_is_current() else None
@@ -37571,8 +37599,6 @@ class QuotePublicationReadView:
                     expected_projection_identity=identity,
                 )
             if artifact is None:
-                if self.job is None and not self.as_generated and not quote_session_export_is_stale(metadata, raw) and not self._publication_is_current():
-                    self.as_generated = bool(stored or (kind == "pdf" and self._stored_file(kind, identity)))
                 continue
             # Body bytes never enter the public facts.
             fact.update({
@@ -37624,7 +37650,7 @@ class QuotePublicationReadView:
             has_stale = has_stale or stale
             has_available = has_available or eligible
         public["status"]["draft_modified"] = bool(has_stale and not has_available)
-        public["status"]["quote_generated"] = has_available or self.as_generated
+        public["status"]["quote_generated"] = has_available
         return public
 
     def project_job(self) -> dict[str, Any]:
@@ -37975,7 +38001,11 @@ def generic_referenced_errors(error_reference: str = "") -> list[str]:
 
 def failed_result_payload(error_reference: str, *, exception: BaseException | None = None) -> dict[str, Any]:
     diagnostics = safe_ai_output_diagnostics(getattr(exception, "diagnostics", {}))
-    unreadable = exception.staff_message if isinstance(exception, UnreadableFileError) else ""
+    unreadable, code = "", ""
+    if isinstance(exception, UnreadableFileError):
+        unreadable, code = exception.staff_message, "FILE_UNREADABLE"
+    elif isinstance(exception, model_intake.IntakeRefused):
+        unreadable, code = exception.message, error_codes.reason_code(exception.code)
     message = unreadable or draft_failure_message(diagnostics)
     payload = {
         "status": "failed",
@@ -37986,8 +38016,8 @@ def failed_result_payload(error_reference: str, *, exception: BaseException | No
     if message:
         # A fixed reference-limit message or an unreadable picture's: the page shows it instead of the generic failure.
         payload["limit_message"] = message
-    if unreadable:
-        payload["error_code"] = "FILE_UNREADABLE"
+    if code:
+        payload["error_code"] = code
     return payload
 
 
@@ -38202,6 +38232,8 @@ def public_job(job: dict[str, Any]) -> dict[str, Any]:
         payload["result"] = copy.deepcopy(job["result"])
     if isinstance(job.get("errors"), list) and job["errors"]:
         payload["errors"] = job["errors"]
+    if job.get("stage"):
+        payload["stage"] = job["stage"]
     if clean_text(job.get("error_reference")):
         payload["error_reference"] = clean_text(job.get("error_reference"))
     return payload
@@ -38353,10 +38385,61 @@ def set_job_state(job_id: str, **updates: Any) -> None:
         job["updated_at"] = utc_timestamp()
 
 
+# What a running analysis says while the 3D converter has its file.
+READING_DESIGN_STAGE = "reading_3d_file"
+
+
+@contextlib.contextmanager
+def reading_design_stage(job_id: str) -> Iterable[None]:
+    set_job_state(job_id, stage=READING_DESIGN_STAGE)
+    try:
+        yield
+    finally:
+        set_job_state(job_id, stage="")
+
+
+def payload_with_design_read(
+    payload: dict[str, Any], job_id: str, auth_session: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The payload with what its 3D file holds in place of the file, and the failed result when the file cannot be used: the
+    analysis never goes on without it. Only for the analysis's own job, as it can take minutes, and before any AI call."""
+    designs = design_entries(payload)
+    if not designs:
+        return payload, None
+    (design,), facts = designs, stored_picture(designs[0])
+    payload = {**payload, "images": [image for image in payload["images"] if image is not design]}
+    quote = payload.get("quote_session") if isinstance(payload.get("quote_session"), dict) else {}
+    sent = design.get("_design_contents")
+
+    def contents() -> bytes:
+        return sent.take() if isinstance(sent, SentDesign) else SavedReferenceFiles(payload, auth_session).design_bytes(design, facts.sha256)
+
+    file = DesignFile(quote_workspace_id(quote_session_storage_for_auth_session(auth_session)), safe_quote_session_id(quote.get("session_id"), ""),
+                      model_intake.staff_kind_of_type(reference_file_mime_type(design)), facts.sha256, contents)
+    has_pictures, started = bool(image_entries(payload)), time.monotonic()
+
+    def log(how: str, **details: Any) -> None:
+        write_local_log("design_file_read", {"kind": file.kind, "how": how, "seconds": round(time.monotonic() - started, 1), **details})
+
+    try:
+        reading = MODEL_READINGS.read(file, draw_glb=not has_pictures, waiting=lambda: reading_design_stage(job_id))
+        if not (has_pictures or reading.evidence.views):
+            raise model_intake.IntakeRefused("staff_model_no_pictures")
+    except model_intake.IntakeRefused as refused:
+        error_reference = new_error_reference()
+        log("refused", code=refused.code, cause=refused.cause or "", error_reference=error_reference)
+        return payload, failed_result_payload(error_reference, exception=refused)
+    log(reading.how)
+    room = MAX_DRAFT_SOURCE_BYTES - sum(data_url_byte_count(image["data_url"]) for image in payload["images"] if has_contents(image))
+    return model_intake.apply_design_evidence(payload, reading.evidence, max_images=MAX_REFERENCE_IMAGES, max_bytes=max(room, 0)), None
+
+
 def finish_draft_job(job_id: str, payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> None:
     refusal = None
     try:
-        result = draft_quote_basis(payload, auth_session=auth_session)
+        payload, result = payload_with_design_read(payload, job_id, auth_session)
+        if result is None:
+            result = draft_quote_basis(payload, auth_session=auth_session)
     except OpenAIAnalysisError as exc:
         error_reference = new_error_reference()
         result = failed_result_payload(error_reference, exception=exc)
@@ -40176,6 +40259,7 @@ def create_job(
     payload.pop("_pricing_reference_snapshot", None)
     payload.pop(PAGE_SAVES.PAYLOAD_KEY, None)
     payload.pop(REVISE_CONVERSATION_KEY, None)
+    payload.pop(model_intake.EVIDENCE_KEY, None)
     if normalized_type not in {"draft", "generate", "generate_pdf", "basis_chat"}:
         return {"status": "blocked", "errors": ["Job type must be draft, basis_chat, generate, or generate_pdf."]}
     expected_draft_version = None
@@ -42555,6 +42639,17 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                     return
                 if self.refuse_files_of(payload):
                     return
+                try:
+                    payload, refusal = payload_to_start_with(payload, "draft", auth_session)
+                except SqagStorageAccessError as exc:
+                    self.send_json(storage_access_error_payload(exc), status=exc.status)
+                    return
+                if refusal is None and design_entries(payload):  # the page called it a picture; the quote's record does not
+                    refusal = refused_request_answer(refused_design("staff_model_page_only"))
+                if refusal is not None:
+                    write_local_log("draft_blocked", {"errors": refusal["errors"]})
+                    self.send_json(refusal, status=400)
+                    return
                 if not image_entries(payload):
                     errors = safe_error_messages([MISSING_IMAGES_MESSAGE])
                     write_local_log("draft_blocked", {"errors": errors})
@@ -42662,11 +42757,10 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if self.refuse_files_of(payload):
                 return
             try:
-                if design_entries(payload):
-                    payload, refusal = payload_to_start_with(payload, "generate", self.current_auth_session())
-                    if refusal is not None:
-                        self.send_json(refusal, status=400)
-                        return
+                payload, refusal = payload_to_start_with(payload, "generate", self.current_auth_session())
+                if refusal is not None:
+                    self.send_json(refusal, status=400)
+                    return
                 result = run_quote_job(payload, job_id=requested_job_id or None, auth_session=self.current_auth_session())
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
@@ -44558,6 +44652,13 @@ def main() -> int:
             "Refusing non-loopback host binding for the local quote runner. "
             "Use 127.0.0.1 or localhost, and put production deployments behind real authentication.\n"
         )
+        return 2
+    global MODEL_READINGS
+    try:
+        MODEL_READINGS = ModelReadings(design_converter.converter_from_environ(
+            {name: read_dotenv_value(name) for name in (design_converter.URL_SETTING, design_converter.KEY_SETTING)}))
+    except ValueError as exc:  # names the settings, never a value
+        safe_stderr(f"Refusing to start because the 3D converter is not set up completely. {exc}\n")
         return 2
     configured_output_root().mkdir(parents=True, exist_ok=True)
     configured_tmp_root().mkdir(parents=True, exist_ok=True)

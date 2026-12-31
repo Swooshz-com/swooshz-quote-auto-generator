@@ -10386,7 +10386,7 @@ function renderPricingReferenceDeleteConfirm() {
     elements.pricingReferenceDeleteConfirmTitle.textContent = `Delete ${label}?`;
   }
   if (elements.pricingReferenceDeleteConfirmText) {
-    elements.pricingReferenceDeleteConfirmText.textContent = "This removes the saved pricing reference from this workspace. Existing quotes already generated from it are not changed.";
+    elements.pricingReferenceDeleteConfirmText.textContent = "This removes the saved pricing reference from this workspace. The Excel and PDF of finished quotes stay as issued and can still be downloaded. To change such a quote, choose another pricing reference in it first.";
   }
   if (elements.pricingReferenceDeleteError) {
     const message = String(state.pricingReferenceDeleteError || "").trim();
@@ -14071,7 +14071,7 @@ async function downloadSavedFile(url, fallbackName) {
   if (!ok) {
     // The same words as a View PDF tab reads (server.py SAVED_FILE_GONE_MESSAGE and SAVED_FILE_FAILED_MESSAGE).
     const message = errorCodeFrom(data) === "NOT_FOUND"
-      ? failureMessage("This file is no longer available: a newer file replaced it, its pricing reference changed, or the quote was deleted. Open the quote again to get a current file.", data)
+      ? failureMessage("This file is no longer available: a newer file replaced it, the quote was changed, or the quote was deleted. Open the quote again to get a current file.", data)
       : failureMessage("The file could not be downloaded. Please try again. Contact support if this keeps happening.", data);
     renderMessages([message], "error", { source: "download", anyView: true });
     return true;
@@ -23703,7 +23703,7 @@ function dashboardExportAvailabilityItem(session = {}, kind = "xlsx", label = "X
     if (exportInfo.stale) {
       return { kind, label, exportInfo, available: true, statusText: `${label} stale - needs regeneration`, className: "is-stale" };
     }
-    return { kind, label, exportInfo, available: true, statusText: `${label} ready`, className: "is-available" };
+    return { kind, label, exportInfo, available: true, statusText: `${label} ready, as issued. Later changes in Settings do not change this file.`, className: "is-available" };
   }
   if (exportInfo.stale) {
     return { kind, label, exportInfo, available: false, statusText: `${label} needs regeneration`, className: "is-unavailable" };

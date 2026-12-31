@@ -23,7 +23,7 @@ class ContentFacts:
 
     Bounded by size, least recently used out first. A result that can hold a customer's words is also dropped
     when it was not used for a while (the server's own loop calls `drop_unused`), and with the quote it names when
-    this process deletes that. A `lasting` result holds none (a digest, the short names and digests of a profile)
+    this process deletes that. A `lasting` result holds none (the short names and digests of a profile)
     and stays until the size limit. Results are held as JSON text: every caller gets a copy of its own.
     """
 

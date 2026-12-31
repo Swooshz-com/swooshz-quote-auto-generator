@@ -36,10 +36,10 @@ refused where it was before; a pick takes it inside the quote's lock, after the 
 read. A file, its rows and its proof name one pricing reference, except rows to price
 later, which read the live one once more on purpose (`project_deferred_pricing`). The copy is the
 server's own object, never one from a request, and is dropped before a run's record, a
-save and publishing, which read the live one (`payload_without_price_list`). The save of
-a pick reads it to see whether a finished file may stay linked, not to check prices. A
+save and publishing, which read the live one (`payload_without_price_list`). A
 reference changed while a step is at work is found by the step after it: the next price
-check, or the run after its start; a run that finishes on the older one offers no file.
+check, or the run after its start. A run already past that check gives its file, made with
+the reference its proof names, and no later press is given that file as new.
 Its tax alone does not count as such a change. The start of a Re, which pays for an AI
 answer right after its checks, has no copy: each check reads the live reference.
 
@@ -103,7 +103,9 @@ a design package or a `.glb` directly, a `.blend`, `.fbx`, `.3ds` or `.obj` thro
 helper (`blender_helper/`, signed with its own `client.py`, one deadline for the whole
 call), checks the answer again and reads its `.glb` like any other; `NoConverter`
 refuses in plain words. A conversion can take minutes, so only a background job may
-pass a converter; no app path does yet.
+pass a converter: the staff analysis job does. `main()` makes the converter once from
+`SQAG_BLENDER_HELPER_URL` and `SQAG_BLENDER_HELPER_SIGNING_KEY`; with one of the two missing or
+unusable the app does not start and names the settings.
 
 A staff quote can hold one such file beside its pictures and PDFs. `STAFF_DESIGN_FORMATS` in
 `model_intake.py` lists the kinds, with the media type and largest size of each, and
@@ -115,8 +117,25 @@ file is sent to the server once. Every answer lists it without its contents and 
 (`design_without_contents`), and a save names it by its key: `HeldDesignFiles` looks the key up in
 the quote, or in the quote it is a copy of when this person may open that one, checks the stored
 bytes against their recorded checksum and saves them again. A key that names no such file refuses
-the whole save. An Excel, a PDF and a Re take only its size and checksum. An analysis of a quote
-with a 3D file is refused until the app reads these files, and the page does not take them yet.
+the whole save. An Excel and a PDF take only its size and checksum. A Re needs nothing of it: its
+page names each file by name and type alone. The page does not take 3D files yet.
+
+A file a request names by its key is what the quote recorded, not what the page calls it
+(`payload_with_saved_pictures`): a PDF saved without a type is read as the PDF it is. The analysis job
+reads the 3D file before the draft (`payload_with_design_read`, called by `finish_draft_job`), with no
+database connection open, and never goes on without it: a refusal ends the job before any AI call.
+`ModelReadings` in `webapp/model_readings.py` owns the reading. It converts a file once for everyone in a
+workspace who asks at the same time, lets as many files in as the helper has places (three) and tells the
+next one busy before its bytes are read. It keeps what the helper answered in memory only (64 MiB in all,
+two hours unused, gone with a restart), until a quote that used it is deleted or no longer holds the file.
+A design package, and a `.glb` with a picture or PDF beside it, need no helper and are read each time. A
+`.glb` on its own gets its pictures from the helper; its sizes stay unconfirmed, and its pictures name no
+side, because the file does not say which way is up. The model's pictures come after the pictures staff
+added, within the same limits (8 pictures, 128 MiB). While the helper works on a file or the job waits for
+it, the job's status has `stage: "reading_3d_file"`. The answer has `design_model`
+(`model_intake.design_model`): what the file says about the booth and each quote line, by the line's id. The
+page keeps it as one finding with the id `design-model`, which no later analysis reads. Each reading writes
+one `design_file_read` log event with its kind, time and outcome, and nothing of the file.
 
 ## Quote Basis confirmation
 
@@ -413,8 +432,8 @@ Results that can hold a customer's words are also dropped after 30 minutes
 unused, by the server's own loop also when no request comes, and with their quote
 when this process deletes it; what another request still had in hand of a quote
 is then not kept either. A quote deleted by another process, such as the
-retention script, leaves by the 30 minutes. Digests and the short
-profile values of a run stay until the size limit. Files are delivered (download and
+retention script, leaves by the 30 minutes. The short profile
+values of a run stay until the size limit. Files are delivered (download and
 view) by the plain storage, with fresh reads.
 
 What each read protects, and what does it now:
@@ -422,11 +441,11 @@ What each read protects, and what does it now:
 | Rule | What proves it |
 | --- | --- |
 | Who may see a quote, open it or change it | Decided for every quote in every request, from its owner and progress. Never kept. |
-| A quote, version, evidence or price list text is the stored one | The database works out its SHA-256 in this request. Another fingerprint means the text is read and judged again. A quote with no creation date is never kept, because its answer uses the time of now. |
+| A quote, version or evidence text is the stored one | The database works out its SHA-256 in this request. Another fingerprint means the text is read and judged again. A quote with no creation date is never kept, because its answer uses the time of now. |
 | A quote's own proof matches its text | Judged once when its text is read, for the workspace and quote it is stored under; one changed letter judges it again. |
 | The version is published, active and of this quote; the run is completed, active and of this job | These columns are read in this request for every quote. |
-| An evidence text is the recorded one | The database's fingerprint of the text now is compared with the recorded one in this request. A mismatch proves nothing, and the profile and pricing reference of now decide, as the owner would see them. |
-| The pricing reference and profile are those of the proof | The reference's digest comes from the text of now. Without a saved profile, the live profile's text and layout file are read once per answer, and each quote is judged with its own owner's rights. |
+| An evidence text is the recorded one | The database's fingerprint of the text now is compared with the recorded one in this request. A mismatch proves nothing, and the profile that the quote and its proof name decides. |
+| A finished quote's files are the ones it was issued with | `quote_session_issued_publication_proof` (`webapp/server.py`) for the list, an opened quote, a job's answer, a download, View PDF and a save: the quote's own proof, for the pricing reference (id and source) and the company profile that the quote still names. The profile is the one the run saved, or, for a run that saved none, the one the quote and its proof both name. What the pricing reference or the profile holds now is never read, so changing or deleting either in Settings takes no file away. Whether a run now would make the same file is another question, asked only by Download Excel on Output (`quote_files_are_as_made_now`). |
 | Every PDF shown in the list is whole | Read and checked (size and SHA-256) in every list before its link shows, at most eight at once and together at most 16 MB by their recorded sizes; a larger file is held alone. That it was checked is never kept. |
 | A version text is damaged | A `publication` that is not an object is refused as the storage refuses it: the list and that quote do not open. A text that is no object at all proves nothing, and that quote alone has no link. |
 | A file is still the quote's after its bytes came | A version's file never changes. For a file in the older place, one more question after the files; a changed record answers that quote again with its own check. |
