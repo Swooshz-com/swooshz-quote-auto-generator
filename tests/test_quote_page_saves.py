@@ -226,6 +226,57 @@ class QuotePageSavesTest(unittest.TestCase):
                         self.assertEqual((status, body.get("reason_code"), body.get("quote_gone")), (409, "quote_draft_stale", True), body)
                     self.assertEqual(backend.call("GET", f"{SAVE}/{session_id}")[0], 404, "a refused save brought the quote back")
 
+    def told_as_a_save_lands(self, backend, session_id, sender):
+        """What this page is told when `sender` saves the quote right after the server first read it for that page's answer,
+        and whether the quote it gets is the newer one."""
+        payload, opened = self.create(backend, session_id)
+        owner, name = (s, "_read_local_quote_session_state") if backend.name == "local" else (
+            s.DatabaseSqagStorage, "_read_quote_session_metadata_for_workspace")
+        read, landed = getattr(owner, name), []
+
+        def then_a_save(*args, **kwargs):
+            record = read(*args, **kwargs)
+            if not landed:
+                landed.append("")  # the save reads the quote too
+                landed[0] = self.saved(self.save(backend, payload, opened, "Synthetic save meanwhile", f"{sender}:1-1"))
+            return record
+
+        with mock.patch.object(owner, name, then_a_save):
+            status, body = backend.call("GET", f"{SAVE}/{session_id}", extra={HEADER: f"{PAGE}:1-1"})
+        self.assertEqual(status, 200, body)
+        self.assertIn(body["quote_session"]["draft_version"], (opened, *landed))
+        self.assertNotEqual(landed, [], "no save landed during the read")
+        self.assertNotEqual(landed[0], opened)
+        return body["page_saves"], body["quote_session"]["draft_version"] == landed[0]
+
+    @on_each_storage
+    def test_a_save_that_lands_as_the_quote_is_read_is_told_with_the_quote_it_made(self, backend):
+        # Row 124: the newer quote came with "not yours", so a page refreshed as its file was made let go of the run.
+        told, newer = self.told_as_a_save_lands(backend, "quote-own-meanwhile", PAGE)
+        self.assertEqual(told, {"arrived": newer, "wrote_last": newer}, "told of another quote than the one sent")
+        self.assertEqual(self.told(backend, "quote-own-meanwhile", f"{PAGE}:1-1"), {"arrived": True, "wrote_last": True})
+        for told in (self.told_as_a_save_lands(backend, "quote-other-meanwhile", OTHER)[0],
+                     self.told(backend, "quote-other-meanwhile", f"{PAGE}:1-1")):
+            self.assertEqual(told, {"arrived": False, "wrote_last": False}, "another tab's save counts as this page's")
+
+    @on_each_storage
+    def test_a_page_that_names_saves_gets_the_same_quote(self, backend):
+        payload, opened = self.create(backend, "quote-own-same")
+        self.saved(self.save(backend, payload, opened, "Synthetic own save", f"{PAGE}:1-1"))
+        plain = backend.call("GET", f"{SAVE}/quote-own-same")
+        named = backend.call("GET", f"{SAVE}/quote-own-same", extra={HEADER: f"{PAGE}:1-1"})
+        self.assertEqual(plain, (200, {"quote_session": plain[1]["quote_session"]}))
+        self.assertEqual(named, (200, {**plain[1], "page_saves": {"arrived": True, "wrote_last": True}}))
+        # A quote this sign-in may not read, one that is gone and one that never was say nothing of saves.
+        never = backend.call("GET", f"{SAVE}/quote-never-saved")
+        self.assertEqual(never[0], 404)
+        if backend.name == "database":  # local files have no signed-in user
+            with mock.patch.object(s.DatabaseSqagStorage, "_quote_session_visible_to_current_user", return_value=False):
+                self.assertEqual(backend.call("GET", f"{SAVE}/quote-own-same", extra={HEADER: f"{PAGE}:1-1"}), never)
+        self.delete(backend, "quote-own-same")
+        for session_id in ("quote-own-same", "quote-never-saved"):
+            self.assertEqual(backend.call("GET", f"{SAVE}/{session_id}", extra={HEADER: f"{PAGE}:1-1"}), never)
+
     @on_each_storage
     def test_a_header_that_is_not_a_list_of_saves_counts_as_none(self, backend):
         payload, opened = self.create(backend, "quote-own-bad")

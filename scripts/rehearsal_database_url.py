@@ -151,6 +151,15 @@ def rehearsal_service_names(rehearsal_map: Mapping[str, Any]) -> set[str]:
     } if isinstance(resources, list) else set()
 
 
+def require_rehearsal_service(coolify: Any, uuid: str, allowed: set[str]) -> str:
+    """The name of the Coolify service with this uuid, refused unless it is one of these rehearsal services."""
+    service = coolify.call("GET", f"/services/{uuid}")
+    name = str(service.get("name") or "") if isinstance(service, dict) else ""
+    if name not in allowed:
+        raise guard.GuardRefusal("the Coolify service is not a rehearsal service in the map")
+    return name
+
+
 def set_service(args: argparse.Namespace, env: Mapping[str, str], coolify_factory: Callable, record: dict) -> int:
     rehearsal_map = guard.load_map(args.map)
     allowed = rehearsal_service_names(rehearsal_map)
@@ -164,10 +173,7 @@ def set_service(args: argparse.Namespace, env: Mapping[str, str], coolify_factor
     record.update(host=checked["host"], endpoint_id=checked["endpoint_id"], branch_id=checked["branch_id"],
                   branch_name=checked["branch_name"], neon_api=checked["neon_api"], checked_at=checked["checked_at"])
     coolify = coolify_factory(env)
-    name = coolify.call("GET", f"/services/{args.service_uuid}")
-    name = str(name.get("name") or "") if isinstance(name, dict) else ""
-    if name not in allowed:
-        raise guard.GuardRefusal("the Coolify service is not a rehearsal service in the map")
+    name = require_rehearsal_service(coolify, args.service_uuid, allowed)
     record["service_name"] = name
     body = {"key": SERVICE_KEY, "value": value}
     try:

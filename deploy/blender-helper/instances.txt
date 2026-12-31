@@ -1,0 +1,11 @@
+# The Blender helpers a server may run: one for each app, each on a network of its own (docs/blender-helper.md).
+# Read by scripts/blender_helper_host.sh. The network and the Compose project are both named sqag-blender-helper-<name>.
+#
+# "closed" is the only address Docker may hand out by itself on that network, and it is reserved, so nothing gets an
+# address without naming one: a proxy that joins every network cannot join this one. The app's compose file names the
+# app's address. "service" is the app's service name in its own compose file: how a check knows the app.
+#
+# name          subnet             closed         helper         app            service
+rehearsal       10.213.47.0/29     10.213.47.1    10.213.47.2    10.213.47.3    quote-rehearsal
+rehearsal-copy  10.213.47.8/29     10.213.47.9    10.213.47.10   10.213.47.11   quote-rehearsal-copy
+live            10.213.47.16/29    10.213.47.17   10.213.47.18   10.213.47.19   quote-internal
