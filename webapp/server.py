@@ -25137,8 +25137,7 @@ class ReviseNumber:
     @staticmethod
     def all_in(text: Any) -> list["ReviseNumber"]:
         cleaned = REVISE_SIDE_LETTER_RE.sub(r"\1 \2", clean_multiline(text).lower())
-        cut_short = {match.end(1) for match in REVISE_CUT_SHORT_RE.finditer(cleaned) if match[1] == "no" or not (
-            revise_word_is_little(match[1]) or revise_unit_at(match[1])[0])}
+        cut_short = {match.end(1) for match in REVISE_CUT_SHORT_RE.finditer(cleaned)}
         ends = [0, *(end for match in REVISE_CLAUSE_END_RE.finditer(cleaned) if match.start() not in cut_short for end in match.span()), len(cleaned)]
         spans = [(Decimal(match.group().replace(",", "")), *match.span()) for match in REVISE_LINE_NUMBER_RE.finditer(cleaned)]
         spans = sorted(spans + revise_worded_number_spans(cleaned), key=lambda span: span[1])
@@ -25159,9 +25158,9 @@ class ReviseNumber:
             told = before[:-1] if before[-1:] in (["no"], ["number"]) else before  # "booth no. 12"
             labels = [at for at, word in enumerate(told) if not revise_word_is_little(word) and word != "x" and (
                 # A lot or a unit has a number too: "unit 12", "lot no. 9".
-                at == len(told) - 1 and not counts and word not in REVISE_ASKING_WORDS and word in {"lot", "unit"} or not revise_unit_at(word)[0])]
+                word in {"lot", "unit"} or not revise_unit_at(word)[0])]
             label = told[labels[-1]] if labels else ""
-            told_to = cleaned[:start]
+            so_far = cleaned[:start]
             # "13A" keeps its letter, whatever word that would be on its own.
             joined = not (ordinal or counts) and re.match(r"(?!x\b)[a-z]{1,2}\b", cleaned[end:closes])
             thing = (*after[:bool(joined)], *itertools.takewhile(lambda word: not revise_word_is_little(word) and word != "x", after[bool(joined):]))
@@ -25170,14 +25169,14 @@ class ReviseNumber:
                 value, counts, label, bool(before) and before[-1] in {"the", "this", "these", "those"}, thing,
                 frozenset(revise_word_key(word) for word in (*before, *after)
                           if word != "x" and not revise_word_is_little(word) and not revise_unit_at(word)[0]),
-                not counts and bool(REVISE_HOUR_BEFORE_RE.search(told_to) or REVISE_HOUR_AFTER_RE.match(cleaned[end:])),
+                not counts and bool(REVISE_HOUR_BEFORE_RE.search(so_far) or REVISE_HOUR_AFTER_RE.match(cleaned[end:])),
                 ordinal=bool(ordinal), compound=not counts and bool(re.match(r"-[^\W\d_]", cleaned[end:])),
                 measures=side or bool(thing and REVISE_SMALL_LENGTH_RE.fullmatch(thing[0]) or joined and len(thing) > 1),
                 side=side, across=across.get(start),
                 located=revise_word_key(label) not in REVISE_ASKING_WORDS and bool(
-                    re.search(rf"\b(?:{PLACE_RELATIONS})\s+(?:the\s+)?$" if ordinal else r"\bat\s*$", told_to)),
+                    re.search(rf"\b(?:{PLACE_RELATIONS})\s+(?:the\s+)?$" if ordinal else r"\bat\s*$", so_far)),
                 named=bool(labels) and labels[-1] == len(told) - 1,
-                placed=bool(label) and bool(re.search(rf"{RELATIONS.pattern}\s+(?:the\s+)?{re.escape(label)}\W+(?:(?:no|number)\W+)?$", told_to)),
+                placed=bool(label) and bool(re.search(rf"{RELATIONS.pattern}\s+(?:the\s+)?{re.escape(label)}\W+(?:(?:no|number)\W+)?$", so_far)),
                 follows=bool(label) and clear[clear.rfind(label, opens, start):start] == cleaned[clear.rfind(label, opens, start):start]))
         return ReviseNumber.with_the_name_of_their_list(found, [cleaned[one[2]:two[1]].strip() for one, two in itertools.pairwise(spans)])
 
@@ -25188,7 +25187,7 @@ class ReviseNumber:
         for number, words in zip(numbers[1:], between):
             joined.append(bool(REVISE_LIST_RE.fullmatch(words)) and not (number.counts or number.label))
         for at, number in enumerate(numbers):
-            if at and joined[at - 1] and name and not (numbers[at - 1].counts or numbers[at - 1].thing):
+            if at and joined[at - 1] and name:
                 # A comma alone joins only where the list goes on to its "and".
                 last = next(end for end in range(at, len(numbers)) if end == len(numbers) - 1 or not joined[end])
                 if any(words != "," for words in between[at - 1:last]) and (not number.thing or revise_word_key(name.label) != name.label):
@@ -25322,7 +25321,7 @@ def revise_words_leave_a_size_out(
         if same_thing(asked, place) and (place.compound or place.ordinal and asked.ordinal or place.counts == asked.counts and (
                 asked.measures or place.measures and len(asked.thing) > 1)):
             return True
-        if place.across == asked.across is not None and not own(asked.clause):
+        if place.across == asked.across is not None:
             return True
         # "The height is 2.4m" as "2.4m high", "hang it at 4.5m" as "hung at 4.5m".
         if place.counts == asked.counts != "" and (asked.side and place.side or asked.located and (place.located or place.side)):

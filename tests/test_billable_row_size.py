@@ -789,6 +789,9 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 (panels, "13A socket next to it", "Access panels next to 13A socket, to be reviewed"),
                 (doors, "60 kg closers", "60kg closer glass doors, client to confirm"),
                 (panels, "each has 2 locks", "Access panels with 2 locks each, to be reviewed"),
+                (panels, "13A socket next to it", "Access panels with 13 amp socket next to them, to be reviewed"),
+                (panels, "to be reviewed on 12 March", "Access panels to be reviewed on March 12"),
+                (panels, "mention that 2 are spare", "Access panels to be reviewed (2 spare)"),
                 (doors, "the width is 900mm", "900mm wide glass doors, client to confirm"),
                 ("Access panels with 2 locks each", "2 locks in black each", "Access panels with 2 black locks each"),
                 (hall, "hall 6 instead of 5", "Hall 6: 36 sqm carpet to be confirmed"),
@@ -815,6 +818,7 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 ("6 panels between grid 4 and 6", "Access panels between grids 4 and 6, to be reviewed")):
             with self.subTest(message=message, words=words):
                 self.assert_refused(self.drafted(panels, **count), message, words)
+        self.assert_refused(self.drafted("Ten spotlights to be confirmed"), "add a 10th one, in white", "White ten spotlights to be confirmed")
         # The size of the words or the size to bill: the message does not say.
         self.assert_refused(self.drafted("Hall 5: 36 sqm carpet to be confirmed", **count), "it should be 40 sqm", "Hall 5: 40 sqm carpet to be confirmed")
 
@@ -834,12 +838,12 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                             self.assertEqual((line["text"], line["quantity"], line["unit"]), (words, 10, "nos"))
         for asked, wrong in (("it's 10 for hall 2", 2), ("20 white ones, order from supplier 3", 3), ("for zone 7 or 8 and 20 white ones", 8),
                              ("level 5, 7x", 5), ("3 units, 900 x 2100mm", 900), ("qty 12, 240V lock", 240), ("on the 5th floor and 20 white ones", 5),
-                             ("6 units, 3 coats of varnish", 3), ("make it 8 m, 48 hours notice", 48), ("we need 10 by 2 January", 2)):
+                             ("8 panels, see dwg 14", 14), ("\u6539\u621012\u4e2a, notice of 24 hours", 24), ("6 units, 3 coats of varnish", 3), ("make it 8 m, 48 hours notice", 48), ("we need 10 by 2 January", 2)):
             with self.subTest(message=asked):
                 self.assert_refused(self.drafted(panels, quantity=4, unit="nos"), asked, panels, quantity=wrong, unit="nos")
         # The size is the one staff ask for, whatever else they give a number.
         for message, right in (("should be 5 not 3, 2 m high", 5), ("by 5 January quantity 2", 2), ("notice of 24 hours, 10 pcs", 10), ("supply 10, unit no. 12", 10),
-                               ("8 white ones, should be 2.4m tall", 8), ("total is 10, height 2.4m", 10), ("2 white ones, on the 5th floor", 2),
+                               ("8 white ones, should be 2.4m tall", 8), ("total is 10, height 2.4m", 10), ("2 white ones, on the 5th floor", 2), ("mount at 1.2m, 10 white ones", 10),
                                ("for zones 7 or 8 and 6 instead of 3", 6), ("quote for the booth 36 pcs, 2 coats", 36),
                                ("6 white ones, lot no. 9", 6), ("mount at 1.2m, qty 2", 2), ("make the panels 4, each 10 kg", 4), ("add a 4th panel, 10 hinges", 4)):
             with self.subTest(message=message):
