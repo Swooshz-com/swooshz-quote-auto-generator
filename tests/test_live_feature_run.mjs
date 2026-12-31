@@ -1181,6 +1181,24 @@ test("every step says what it saw, and a step with two lines says which of them 
   }
 });
 
+test("the wrong sign-ins use the form that is open: with a form opened for each, the run's third sign-in goes over the app's ten forms a minute", async () => {
+  const did = [];
+  const on = (name) => ({ count: async () => 1, fill: async () => {}, waitFor: async () => {}, click: async () => { did.push(name); } });
+  const page = { goto: async () => { did.push("opens the form"); }, getByLabel: on, getByText: on, getByRole: (role, { name }) => on(name) };
+  const app = { page, window: { baseUrl: BASE, seat: { email: mail("owner") } }, text: async () => `Could not sign in. The email or password is not right. Check both, then press Try again. If this keeps happening, contact support with reference ${did.length}.` };
+  const wrong = SIGNED_OUT_STEPS.find(({ lines }) => lines.includes("SI-02"));
+  assert.deepEqual(await wrong.run({}, app), { said_twice: "Could not sign in", back: "Try again" });
+  assert.deepEqual(did, ["Sign in", "Try again", "Sign in", "Try again"]);
+});
+
+test("open lines are ticked one after another, with one wait for the save that takes them all", async () => {
+  const did = [];
+  const open = [["a", 0], ["a", 1], ["b", 0]];
+  const app = Object.assign(Object.create(AppPage.prototype), { findLine: async () => open[0] ?? null, decide: async (line, yes) => { did.push([...open.shift(), yes]); }, idle: async () => { did.push("saved"); } });
+  await app.tickAll();
+  assert.deepEqual(did, [["a", 0, true], ["a", 1, true], ["b", 0, true], "saved"]);
+});
+
 test("a Duplicate refused by the request limit is tried again against the quote it copies, not the refused copy left on the page", async () => {
   const priced = [{ description: "Made up", shown: 12.5 }];
   let made = 0;

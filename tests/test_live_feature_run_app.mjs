@@ -91,9 +91,9 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   const printed = [];
   const usedFiles = watchFiles(t);
   const started = performance.now();
-  const timed = [];
+  const [timed, waited] = [[], []];
   const note = (line) => timed.push(`${((performance.now() - started) / 1000).toFixed(1)} s  ${line}`);
-  const code = await drive(settings, (line) => { printed.push(line); note(line); }, { wait: (ms) => { note(`waits ${ms} ms`); return new Promise((resolve) => setTimeout(resolve, ms)); } });
+  const code = await drive(settings, (line) => { printed.push(line); note(line); }, { wait: (ms) => { waited.push(ms); note(`waits ${ms} ms`); return new Promise((resolve) => setTimeout(resolve, ms)); } });
   const used = usedFiles();
   const { out, result, row } = outputOf(settings);
   assert.equal(code, 1, "a run with a failed line is not a pass");
@@ -116,6 +116,8 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   assert.deepEqual(row("DB-06", "A").steps[0].saw, { said: "the app made no PDF", soon: true });
   assert.deepEqual(row("DB-05", "A").steps[0].saw, { maker: "the Dashboard does not say who made the quote", list: "an admin's Dashboard does not list every quote" });
   assert.deepEqual(result.waited_out, [], "the run went over the request limit by its own saves");
+  // A whole minute is waited only after the app refused something. The wait before a step that saves is shorter.
+  assert.deepEqual(waited.filter((ms) => ms >= 61000), [], "the run went over a request limit, such as that of the sign-in form");
   // The quote had every kind of line a real one has. Of its ten, the booth's size needs no decision; the last row was deleted.
   const { saw } = row("AN-03", "A").steps[0];
   const { prices_typed: typed } = row("OUT-03", "A").steps[0].saw;

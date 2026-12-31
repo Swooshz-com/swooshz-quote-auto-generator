@@ -398,19 +398,22 @@ export const SIGNED_OUT_STEPS = [
   step("each", "SI-02", "A wrong password, then an email that is not allowed: the same answer", async (kit, app) => {
     const { page } = app;
     const answers = [];
+    const password = page.getByLabel("Password", { exact: true });
+    // SI-01 leaves the form open, and so does Try again. The app gives one address ten forms a minute, for both sign-ins.
+    if (!(await password.count())) await page.goto(app.window.baseUrl + "/login", { waitUntil: "domcontentloaded" });
     for (const email of [app.window.seat.email, "not-allowed@example.com"]) {
-      await page.goto(app.window.baseUrl + "/login", { waitUntil: "domcontentloaded" });
       await page.getByLabel("Email", { exact: true }).fill(email);
-      await page.getByLabel("Password", { exact: true }).fill("TEST-not-the-password");
+      await password.fill("TEST-not-the-password");
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
       await page.getByText("Could not sign in").waitFor();
       answers.push((await app.text("body")).replace(/reference \S+/, "reference"));
-      must(await page.getByText("Try again", { exact: true }).count() === 1, "there is no way back to the form");
+      const back = page.getByText("Try again", { exact: true });
+      must(await back.count() === 1, "there is no way back to the form");
+      await back.click();
+      await password.waitFor();
     }
     must(answers[0] === answers[1], "the two answers differ");
     must(answers[0].includes("The email or password is not right. Check both, then press Try again. If this keeps happening, contact support with reference"), "the answer has other words");
-    await page.getByText("Try again", { exact: true }).click();
-    await page.getByLabel("Password", { exact: true }).waitFor();
     return { said_twice: "Could not sign in", back: "Try again" };
   }),
 ];
