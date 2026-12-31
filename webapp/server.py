@@ -25557,7 +25557,7 @@ def revise_note_size(
             return keep_size()
     elif not in_new_words and (named or "" in typed):
         own_size = leading_quantity_prefix(old_text)
-        missing = asked - {current_quantity, wanted, *revise_line_numbers(new_words), *revise_worded_numbers(new_words)}
+        missing = asked - {current_quantity, wanted, *revise_line_numbers(new_words)}
         if (sized or new_text in {old_text, own_size["text"] if own_size else old_text}) and not revise_size_is_a_place(
                 messages, wanted, missing, old_text):
             return wanted, unit

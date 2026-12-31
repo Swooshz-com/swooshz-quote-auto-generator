@@ -851,6 +851,38 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
             with self.subTest(message=message):
                 self.assertEqual(self.revise(self.drafted(panels, quantity=3, unit="nos"), message, panels, quantity=right, unit="nos")["quantity"], right)
 
+    def test_each_small_rule_for_numbers_changes_an_answer(self):
+        """One request for each small part of the rules: without that part the answer turns (#334 row 80)."""
+        panels, shelves = "Access panels to be reviewed", "Shelves for product display, to be confirmed"
+        chairs, lighting = "Two rows of chairs to be confirmed", "Lighting to be confirmed"
+        carpet = "Hall 5: 36 sqm carpet to be confirmed"
+        refused = "refused"
+        cases = {
+            # name: (note, message, reply words, reply quantity, quantity after Re)
+            "10x is a count, not a letter of the 10": (carpet, "10x by 5 January", carpet, 5, refused),
+            "the words of a clause lose a plural s": (
+                panels, "mention that 2 are spare", "Access panels to be reviewed, including 2 spares", None, 4),
+            "digits on the line are not missing": (
+                shelves, "final 12, 2 days notice", "Shelves for product display, to be confirmed, 2 days notice", 12, 12),
+            "order asks for a size": (chairs, "order 12, level 2", chairs, 2, refused),
+            "want asks for a size": (shelves, "we want 6 not 4, for hall 2", shelves, 2, refused),
+            "instead names nothing": (shelves, "3 instead on 20 Jan", shelves, 20, refused),
+            "degree and degrees are one word": (
+                panels, "30 degree slope", "Access panels at 30 degrees, to be reviewed", None, 4),
+            "lights and lighting are two words": (lighting, "add 6 lights", "6 lighting items to be confirmed", None, refused),
+            # A number the line writes in words is not the size the reply left out.
+            "a size the line has in words is missing": (chairs, "level 10, increase to 2", chairs, 10, refused),
+        }
+        for name, (note, message, words, asked, after) in cases.items():
+            with self.subTest(case=name):
+                before = self.drafted(note, quantity=4, unit="nos")
+                size = {} if asked is None else {"quantity": asked, "unit": "nos"}
+                if after == refused:
+                    self.assert_refused(before, message, words, **size)
+                else:
+                    line = self.revise(before, message, words, **size)
+                    self.assertEqual((line["text"], line["quantity"], line["unit"]), (words, after, "nos"))
+
     def test_words_after_a_tag_word_are_kept(self):
         """"; note:" would start a line of its own, on the page too, so the words stay behind a comma."""
         door = {"id": "n1", "tag": "Include", "text": "Synthetic door", "quantity": 1, "unit": "nos", "confidence": 60}
