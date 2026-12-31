@@ -149,6 +149,11 @@ class OldPriceWordsTest(unittest.TestCase):
             ("one of each, both long", [*[clash("y" * 400)] * 3, *[{"text": "z" * 400}] * 3],
              f"""{named('"wooden" does not fit "' + "y" * 153 + '..."', 1, 2)}{many} {could.format(named('"' + "z" * 175 + '..."', 1, 2))}"""),
             ("one of each, the second long", [clash(), {"text": "z" * 400}], f"""{wood}{one} {could.format('"' + "z" * 321 + '..."')}"""),
+            # An emoji of one sign or of several is given whole or left out, never in part; the last one just has room.
+            *((f"cut at {name}", [{"text": "x" * before + sign + "y" * 200}], could.format('"' + "x" * before + kept + '..."')) for name, before, sign, kept in (
+                ("a thumb", 354, "\U0001F44D", ""), ("a thumb with a skin tone", 353, "\U0001F44D\U0001F3FD", ""), ("a flag", 352, "\U0001F1F8\U0001F1EC", ""),
+                ("a family", 350, "\U0001F468\u200D\U0001F469\u200D\U0001F467", ""),
+                ("a family with room", 347, "\U0001F468\u200D\U0001F469\u200D\U0001F467", "\U0001F468\u200D\U0001F469\u200D\U0001F467"))),
             ("two X'd since", [*[plain] * 6, out, out], could.format(named(arch, 5, 1))),
             ("down to five", [*[plain] * 5, out], could.format(named(arch, 5))),
             ("all X'd", [out] * 9, ""),

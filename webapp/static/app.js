@@ -25958,10 +25958,11 @@ function refusedLinesNamed(clashing, others) {
     if (first >= second) first -= 1;
     else second -= 1;
   }
-  // Each may take what the other leaves, and half at least.
+  // Each may take what the other leaves, and half at least. An emoji of several parts is one character to staff.
   const cut = (names, beside) => {
     const most = Math.max(REFUSED_NAMES_LONGEST - lettersOf(beside), REFUSED_NAMES_LONGEST / 2);
-    return names.map((name) => (name.length > most ? `${name.slice(0, most - 4).trim()}..."` : name));
+    const beforeCharacterAt = (name, place) => name.slice(0, new Intl.Segmenter().segment(name).containing(place).index);
+    return names.map((name) => (name.length > most ? `${beforeCharacterAt(name, most - 4).trim()}..."` : name));
   };
   const [words, plain] = [clashing.slice(0, first), others.slice(0, second)];
   return tooLong() ? [cut(words, plain), cut(plain, words)] : [words, plain];
