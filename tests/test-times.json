@@ -4,9 +4,10 @@
   "each file has the higher of its times in the two runs listed here, with every leg passed; no margin added",
   "run 52953971655 at 5802f85, PR 837",
   "run 52954351072 at cade84d, PR 831",
-  "test_leaving_the_page_browser, test_signed_out_elsewhere_browser: those runs' times plus what their new parts took on a PC, until the next refresh",
+  "test_leaving_the_page_browser: its time in those runs, plus what its new parts took on a PC",
   "test_long_quote_browser: added up from the times of its tests in those runs, when one file held them otherwise",
-  "test_long_quote_kept_browser: added up from the times of its tests in those runs, when one file held them otherwise"
+  "test_long_quote_kept_browser: added up from the times of its tests in those runs, when one file held them otherwise",
+  "test_signed_out_elsewhere_browser: its time in those runs, plus what its new cases took on a PC"
  ],
  "leg_budget_seconds": 900,
  "file_budget_seconds": 300,
