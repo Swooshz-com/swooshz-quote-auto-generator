@@ -20,25 +20,37 @@ export const OUTPUT_EDITS = {
   quantityPriced: [["quantity", "9"], ["unit_price_override", "41.5"]],
   everything: [["section", "Front Counter"], ["description", "Brushed steel finish"], ["unit", "days"], ["quantity", "11"], ["unit_price_override", "41.5"]],
 };
-// "hand" is a Custom line staff priced by hand before the edit, "later" one the catalogue does not have whose price is
-// left for later. The first catalogue line says more than its catalogue item, as an analysis may write it.
+// "hand" is a Custom line staff priced by hand before the edit, "typed" a catalogue line they typed a price for before it,
+// "later" one the catalogue does not have whose price is left for later. The first catalogue line says more than its
+// catalogue item, as an analysis may write it.
 const CATALOGUE_ITEMS = [["Synthetic Rentals", "nos. synthetic round table"], ["Synthetic Rentals", "nos. synthetic cafe chair"],
   ["Synthetic Rentals", "nos. synthetic storage cabinet"], ["Synthetic Rentals", "lot synthetic plant set"],
   ["Synthetic Structures", "nos. synthetic rigging point"], ["Synthetic Structures", "m length synthetic wall rail"],
   ["Synthetic Graphics", "sqm synthetic hanging banner"], ["Synthetic Graphics", "nos. synthetic counter decal"],
   ["Synthetic Lighting And AV", "nos. synthetic spotlight 6 inch"], ["Synthetic Lighting And AV", "nos. synthetic socket point"],
   ["Synthetic Floors", "sqm synthetic carpet tile"], ["Synthetic Floors", "sqm synthetic raised deck panel"]];
+const TYPED_ITEMS = { words: ["Synthetic Floors", "sqm synthetic vinyl floor finish"], countedWords: ["Synthetic Graphics", "sqm synthetic printed wall graphic"],
+  section: ["Synthetic Graphics", "nos. synthetic printed system panel"], unit: ["Synthetic Lighting And AV", "nos. synthetic spotlight 3 inch"] };
 const OWN_WORDS = ["Curved lounge edging", "Hand painted mural", "Scented hedge arch", "Woven rope ceiling", "Cork message wall", "Mirrored plinth",
   "Velvet backdrop drape", "Bamboo archway", "Neon slogan", "Pebble garden", "Origami mobile", "Copper rain curtain"];
-export const editedLines = Object.keys(OUTPUT_EDITS).flatMap((edit, index) => {
-  const [section, text] = CATALOGUE_ITEMS[index];
+const catalogueLine = (id, edit, [section, text], quantity) => {
   const [, unit, item] = text.match(/^(sqm|nos\.|lot|m length) (.+)$/);
+  return { id, edit, section, text, quantity, unit: unit.replace(".", ""), keyword: slug(section) + "-" + slug(item) };
+};
+export const editedLines = Object.keys(OUTPUT_EDITS).flatMap((edit, index) => {
+  const line = catalogueLine("catalogue-" + edit, edit, CATALOGUE_ITEMS[index], 4 + index);
   return [
-    { id: "catalogue-" + edit, edit, section, text: index ? text : text + ", white top", quantity: 4 + index, unit: unit.replace(".", ""), keyword: slug(section) + "-" + slug(item) },
+    index ? line : { ...line, text: line.text + ", white top" },
+    ...(TYPED_ITEMS[edit] ? [{ ...catalogueLine("typed-" + edit, edit, TYPED_ITEMS[edit], 5 + index), hand: true }] : []),
     ...["hand", "later"].map((kind, at) => ({ id: kind + "-" + edit, edit, hand: kind === "hand", section: "Bespoke Works",
       text: OWN_WORDS[index] + (at ? " with inlay" : " with trim"), quantity: 3 + index, unit: "nos", keyword: "" })),
   ];
 });
+// The price typed first stays at new words and in a new section; at a new unit its row asks again (#430 row 8).
+export const PRICE_TYPED_FIRST = "30";
+export const priceAfterEdit = (output) => Object.fromEntries(editedLines.filter((line) => line.hand && ["words", "countedWords", "section", "unit"].includes(line.edit))
+  .map(({ id, edit }) => [id, edit === "unit" ? null : Number(PRICE_TYPED_FIRST)]).filter(([id, price]) => output[id]?.[2] !== price)
+  .map(([id, price]) => [id, { expected: price, row: output[id] }]));
 export const editedRows = { raw: {
   analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
   quote_basis_sections: [...new Set(editedLines.map((line) => line.section))].map((title) => ({ id: slug(title), title,
@@ -89,7 +101,7 @@ export class OutputStaff {
   // after another without waiting for each to be saved, as staff tick. The ticks are saved together.
   decideAll = async (page) => {
     const ticks = "#basisReviewSurface .basis-line-tag-button:is([data-basis-tag='Include'], [data-basis-tag='Custom'])";
-    for (let round = 0; round < 40 && (await page.evaluate(() => unresolvedConfirmLines().length)) > 0; round += 1) {
+    for (let round = 0; round < 60 && (await page.evaluate(() => unresolvedConfirmLines().length)) > 0; round += 1) {
       const index = await page.evaluate((selector) => [...document.querySelectorAll(selector)].findIndex((button) => {
         const line = state.quoteBasisSections.find((section) => section.id === button.dataset.basisSection)?.lines?.[Number(button.dataset.basisLineIndex)];
         return line && (normalizeBasisTag(line.tag) === "Confirm" || isPendingAiProposalLine(line));

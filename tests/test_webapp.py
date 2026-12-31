@@ -21495,6 +21495,9 @@ eval(extractFunction("normalizeUnit"));
 eval(extractFunction("cleanCustomerQuoteLineText"));
 eval(extractFunction("pricingReferenceLineText"));
 eval(extractFunction("bracketedCatalogReferenceParts"));
+const PRICING_AUTHORITY_WHITESPACE_RE = /[\u0009-\u000D\u001C-\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/gu;
+eval(extractFunction("canonicalPricingAuthorityText"));
+eval(extractFunction("pricingAuthorityWords"));
 eval(extractFunction("outputCatalogDescription"));
 function outputCellDisplayValue(row, field) {
   if (field === "amount") return row.amount === "" || row.amount === undefined || row.amount === null ? "???" : String(row.amount);
@@ -26408,7 +26411,7 @@ eval([
   "dedupeOutputRows",
   "outputRowBasisMatchRank",
   "basisLineRowText",
-  "canonicalPricingAuthorityText", "canonicalPricingAuthorityUnit", "pricingAuthorityContext", "buildPricingAuthority", "pricingReferenceCatalogItem", "pricingAuthorityPrice", "pricingAuthorityContextMatches", "pricingAuthorityVersionIsValid", "normalizePricingAuthority", "normalizeOutputPricingAuthority",
+  "canonicalPricingAuthorityText", "pricingAuthorityWords", "canonicalPricingAuthorityUnit", "pricingAuthorityContext", "buildPricingAuthority", "pricingReferenceCatalogItem", "pricingAuthorityPrice", "pricingAuthorityContextMatches", "pricingAuthorityVersionIsValid", "normalizePricingAuthority", "normalizeOutputPricingAuthority",
   "outputRowFromBasisEntry",
   "outputRowsAlignedToBasis",
   "includedBasisOutputRows",
@@ -26877,6 +26880,9 @@ let activeOutputEditor=null;
 function normalizeOutputPricingAuthority(raw){return raw || null;}
 function pricingAuthorityPrice(a){return a && ["included","manual","catalog"].includes(a.variant)?a.price:null;}
 function buildPricingAuthority(variant,row,options={}){return {variant,price:variant==="included"?0:options.price};}
+function canonicalPricingAuthorityUnit(value){return value;}
+function pricingAuthorityContext(){return {};}
+function typedPriceInOtherCurrency(){return null;}
 function selectedPricingReferenceCurrency(){return "SGD";}
 function collectQuoteCurrency(){return "SGD";}
 function queueQuoteSessionDraftStateSave(){}
@@ -26933,7 +26939,7 @@ eval([
   "outputEditorPlaceholder",
   "outputEditorHtml",
   "renderOutputEditCell",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "heldPriceAuthority", "typedPriceAuthority", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "appIsBusy", "applyOutputIncludedAction",
   "handleOutputEditorCommit", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
@@ -27106,6 +27112,9 @@ let activeOutputEditor=null;
 function normalizeOutputPricingAuthority(raw){return raw || null;}
 function pricingAuthorityPrice(a){return a && ["included","manual","catalog"].includes(a.variant)?a.price:null;}
 function buildPricingAuthority(variant,row,options={}){return {variant,price:variant==="included"?0:options.price};}
+function canonicalPricingAuthorityUnit(value){return value;}
+function pricingAuthorityContext(){return {};}
+function typedPriceInOtherCurrency(){return null;}
 function selectedPricingReferenceCurrency(){return "SGD";}
 function collectQuoteCurrency(){return "SGD";}
 function queueQuoteSessionDraftStateSave(){}
@@ -27157,7 +27166,7 @@ eval([
   "pdfFileIsFresh",
   "pricedFromOldReference", "pricesWaitForConfirm", "downloadButtonBlockReason", "pdfRowsValid",
   "updateDownloadButton",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "unusedCurrencyReason", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "unusedCurrencyReason", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "heldPriceAuthority", "typedPriceAuthority", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
   "hideOutputDeleteModal",
   "confirmOutputRowDelete", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
@@ -32486,6 +32495,7 @@ eval([
   "analysisPricingReference",
   "basisAnalysisReferenceIsCurrent",
   "canonicalPricingAuthorityText",
+  "pricingAuthorityWords",
   "originalBasisLineForPricing",
   "sameWordsButTheirSize",
   "basisUnmatchedOffer", "basisRowSizeIsForLater", "outputPricingIsDeferred",
@@ -33978,6 +33988,9 @@ let activeOutputEditor=null;
 function normalizeOutputPricingAuthority(raw){return raw || null;}
 function pricingAuthorityPrice(a){return a && ["included","manual","catalog"].includes(a.variant)?a.price:null;}
 function buildPricingAuthority(variant,row,options={}){return {variant,price:variant==="included"?0:options.price};}
+function canonicalPricingAuthorityUnit(value){return value;}
+function pricingAuthorityContext(){return {};}
+function typedPriceInOtherCurrency(){return null;}
 function queueQuoteSessionDraftStateSave(){}
 const refusedQuoteSave = { say() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
@@ -34018,8 +34031,11 @@ function escapeHtml(value = "") {
 function normalizeCategoryTitle(value = "") {
   return String(value || "").trim();
 }
+const PRICING_AUTHORITY_WHITESPACE_RE = /[\u0009-\u000D\u001C-\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/gu;
 eval([
   "normalizeUnit",
+  "canonicalPricingAuthorityText",
+  "pricingAuthorityWords",
   "cleanCustomerQuoteLineText",
   "pricingReferenceLineText",
   "bracketedCatalogReferenceParts",
@@ -34047,7 +34063,7 @@ eval([
   "outputPricingIsDeferred",
   "outputRowsToLineItems",
   "pricingSelectionReviewMessage", "outputRowsValid",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "heldPriceAuthority", "typedPriceAuthority", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 function selectedPricingReferenceCurrency() { return "SGD"; }
@@ -34216,6 +34232,7 @@ function extractFunction(name) {
   throw new Error(`Unclosed function ${name}`);
 }
 
+const PRICING_AUTHORITY_WHITESPACE_RE = /[\u0009-\u000D\u001C-\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/gu;
 const state = {};
 function escapeHtml(value = "") {
   return String(value).replace(/[&<>"']/g, (char) => ({
@@ -34244,6 +34261,8 @@ eval([
   "startsWithQuantityUnit",
   "stripLeadingQuantityCountFromLineText",
   "normalizedLineTextQuantityParts",
+  "canonicalPricingAuthorityText",
+  "pricingAuthorityWords",
   "normalizeLineItem",
   "numberOrNull",
   "pricingAuthorityNumber",
@@ -48416,6 +48435,7 @@ eval([
   "cleanCustomerQuoteLineText",
   "bracketedCatalogReferenceParts",
   "canonicalPricingAuthorityText",
+  "pricingAuthorityWords",
   "canonicalPricingAuthorityUnit",
   "pricingAuthorityVersionIsValid",
   "pricingAuthorityContext",
@@ -48624,6 +48644,7 @@ eval([
   "cleanCustomerQuoteLineText",
   "bracketedCatalogReferenceParts",
   "canonicalPricingAuthorityText",
+  "pricingAuthorityWords",
   "canonicalPricingAuthorityUnit",
   "pricingAuthorityVersionIsValid",
   "pricingAuthorityContext",
