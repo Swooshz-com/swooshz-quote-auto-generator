@@ -838,12 +838,13 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                             self.assertEqual((line["text"], line["quantity"], line["unit"]), (words, 10, "nos"))
         for asked, wrong in (("it's 10 for hall 2", 2), ("20 white ones, order from supplier 3", 3), ("for zone 7 or 8 and 20 white ones", 8),
                              ("level 5, 7x", 5), ("3 units, 900 x 2100mm", 900), ("qty 12, 240V lock", 240), ("on the 5th floor and 20 white ones", 5),
-                             ("8 panels, see dwg 14", 14), ("\u6539\u621012\u4e2a, notice of 24 hours", 24), ("6 units, 3 coats of varnish", 3), ("make it 8 m, 48 hours notice", 48), ("we need 10 by 2 January", 2)):
+                             ("8 panels, see dwg 14", 14), ("8 panels, 90 degree opening", 90), ("revision 3, 20 white ones", 3), ("qty 12 level 2 lobby", 2),
+                             ("20 white ones, rooms 3, 5 and 7", 5), ("it's 1, level 7", 7), ("it\u2019s 36 by 22 January", 22), ("\u6539\u621012\u4e2a, notice of 24 hours", 24), ("6 units, 3 coats of varnish", 3), ("make it 8 m, 48 hours notice", 48), ("we need 10 by 2 January", 2)):
             with self.subTest(message=asked):
                 self.assert_refused(self.drafted(panels, quantity=4, unit="nos"), asked, panels, quantity=wrong, unit="nos")
         # The size is the one staff ask for, whatever else they give a number.
         for message, right in (("should be 5 not 3, 2 m high", 5), ("by 5 January quantity 2", 2), ("notice of 24 hours, 10 pcs", 10), ("supply 10, unit no. 12", 10),
-                               ("8 white ones, should be 2.4m tall", 8), ("total is 10, height 2.4m", 10), ("2 white ones, on the 5th floor", 2), ("mount at 1.2m, 10 white ones", 10),
+                               ("8 white ones, should be 2.4m tall", 8), ("total is 10, height 2.4m", 10), ("2 white ones, on the 5th floor", 2), ("mount at 1.2m, 10 white ones", 10), ("make the screens 6, 2 coats each", 6),
                                ("for zones 7 or 8 and 6 instead of 3", 6), ("quote for the booth 36 pcs, 2 coats", 36),
                                ("6 white ones, lot no. 9", 6), ("mount at 1.2m, qty 2", 2), ("make the panels 4, each 10 kg", 4), ("add a 4th panel, 10 hinges", 4)):
             with self.subTest(message=message):

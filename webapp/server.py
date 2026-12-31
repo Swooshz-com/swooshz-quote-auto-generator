@@ -25082,6 +25082,8 @@ REVISE_HOUR_AFTER_RE = re.compile(r"\s*(?:(?:-|\u2013|to|and|till|until)\s*[\d;]
 REVISE_SIDE_LETTER_RE = re.compile(r"(?<=\d)(\s*[mc]?m)([whdl])\b")
 # The stop of a word cut short before a number, which ends no clause: "no. 12", "rev. 3".
 REVISE_CUT_SHORT_RE = re.compile(r"\b([^\W\d_]{1,4})\.\s*(?=\d)")
+# The end of "it's" and "we'll", which names nothing.
+REVISE_WORD_END_RE = re.compile(r"(?<=[^\W\d_])['\u2019][^\W\d_]{1,2}\b")
 REVISE_SMALL_LENGTH_RE = re.compile(r"(?:mm|cm|millimet(?:re|er)s?|centimet(?:re|er)s?)")
 # "600 x 900": the two sides of one thing. "10x 600mm" is ten of them.
 REVISE_SIDES_RE = re.compile(r"\d(?:\s*[mc]?m)?(\s*)[x\u00d7]\1(?=\d)")
@@ -25131,12 +25133,11 @@ class ReviseNumber:
     side: bool = False  # how high, wide, long or deep, in metres: "2.4m high", "the height is 2.4m"
     located: bool = False  # where a thing is: "hung at 4.5m", "on the 5th floor"
     named: bool = False  # it comes right after its label: "hall 2", and not "hall quantity 2"
-    placed: bool = False  # and that follows a word of place or purpose: "for hall 2"
     follows: bool = False  # no other number stands between its label and it
 
     @staticmethod
     def all_in(text: Any) -> list["ReviseNumber"]:
-        cleaned = REVISE_SIDE_LETTER_RE.sub(r"\1 \2", clean_multiline(text).lower())
+        cleaned = REVISE_WORD_END_RE.sub("", REVISE_SIDE_LETTER_RE.sub(r"\1 \2", clean_multiline(text).lower()))
         cut_short = {match.end(1) for match in REVISE_CUT_SHORT_RE.finditer(cleaned)}
         ends = [0, *(end for match in REVISE_CLAUSE_END_RE.finditer(cleaned) if match.start() not in cut_short for end in match.span()), len(cleaned)]
         spans = [(Decimal(match.group().replace(",", "")), *match.span()) for match in REVISE_LINE_NUMBER_RE.finditer(cleaned)]
@@ -25176,7 +25177,6 @@ class ReviseNumber:
                 located=revise_word_key(label) not in REVISE_ASKING_WORDS and bool(
                     re.search(rf"\b(?:{PLACE_RELATIONS})\s+(?:the\s+)?$" if ordinal else r"\bat\s*$", so_far)),
                 named=bool(labels) and labels[-1] == len(told) - 1,
-                placed=bool(label) and bool(re.search(rf"{RELATIONS.pattern}\s+(?:the\s+)?{re.escape(label)}\W+(?:(?:no|number)\W+)?$", so_far)),
                 follows=bool(label) and clear[clear.rfind(label, opens, start):start] == cleaned[clear.rfind(label, opens, start):start]))
         return ReviseNumber.with_the_name_of_their_list(found, [cleaned[one[2]:two[1]].strip() for one, two in itertools.pairwise(spans)])
 
@@ -25191,7 +25191,7 @@ class ReviseNumber:
                 # A comma alone joins only where the list goes on to its "and".
                 last = next(end for end in range(at, len(numbers)) if end == len(numbers) - 1 or not joined[end])
                 if any(words != "," for words in between[at - 1:last]) and (not number.thing or revise_word_key(name.label) != name.label):
-                    found[at] = replace(number, label=name.label, named=name.named, placed=name.placed)
+                    found[at] = replace(number, label=name.label, named=name.named)
                     continue
             name = number if number.label else None
         return found
@@ -25260,12 +25260,16 @@ def revise_size_is_a_place(messages: list[str], wanted: Decimal, others: set[Dec
             return 0
         # A word in another script is not read, so it settles nothing.
         if number.follows and label in REVISE_ASKING_WORDS or counts_the_note or not label.isascii():
-            return 2
-        if number.ordinal or number.placed and not number.counts:
+            return 3
+        if number.ordinal:
             return 0
-        return 1 if not number.counts and (number.named or number.thing) else 2
+        # "Revision 3" and "rooms 3 and 5" are names; "the screens 6" may be a count.
+        if number.named and not number.counts and (label == number.label or named_so[number.label] > 1):
+            return 1
+        return 2 if not number.counts and number.thing else 3
 
     numbers = [number for message in messages for number in ReviseNumber.all_in(message)]
+    named_so = Counter(number.label for number in numbers if number.named)
     return max((like_a_size(number) for number in numbers if number.value == wanted), default=2) < max(
         (like_a_size(number) for number in numbers if number.value in others), default=0)
 
