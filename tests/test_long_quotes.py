@@ -8,9 +8,11 @@ import copy
 import functools
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -508,6 +510,38 @@ process.stdout.write(JSON.stringify(dialogs));
 """
 
 
+class LongAnalysisTest(FixtureCase):
+    def answer(self, count):
+        """An AI answer of this many lines, a fifth of them in another group than their row, which come in any order."""
+        payload = {"pricing_reference_id": "synthetic-exhibition-fixture-pricing", "pricing_reference_source": "local"}
+        items = list(webapp.pricing_catalog_runtime_lookup_for_payload(payload, webapp.profile_id_from_payload(payload)).values())
+        groups, rows = {}, []
+        for number, row_id in enumerate(row_ids(count)):
+            item = items[number % len(items)]
+            said = {"pricing_keyword": item["id"], "quantity": number + 1, "unit": item["unit_hint"]}
+            groups.setdefault(item["section"] if number % 5 else "Quote Basis", []).append(
+                {"id": row_id, "tag": "Confirm", "text": item["description"], "confidence_pct": 80, **said})
+            rows.append({"source_basis_line_id": row_id, "section": item["section"], "description": item["description"], **said})
+        random.Random(4).shuffle(rows)
+        return payload, {"project": {}, "line_items": rows, "quote_basis_sections": [
+            {"id": f"group-{number}", "title": title, "lines": lines} for number, (title, lines) in enumerate(groups.items())]}
+
+    def test_twice_the_lines_need_about_twice_the_row_checks(self):
+        """Every row was held against every line: 400 lines asked 3.2 times as much as 200 (#445)."""
+        asked, resource_id = {}, webapp.safe_resource_id
+        for count in (200, 400):
+            payload, answer = self.answer(count)
+            with mock.patch.object(webapp, "safe_resource_id", side_effect=resource_id) as compared:
+                draft = webapp.finalized_remote_draft_result(payload, copy.deepcopy(answer), "openai", "OpenAI", {"booth_width": 6, "booth_depth": 3}, [])
+            asked[count] = compared.call_count
+            sent = {row["source_basis_line_id"]: (row["pricing_keyword"], row["quantity"]) for row in answer["line_items"]}
+            lines = [line for section in draft["quote_basis_sections"] for line in section["lines"] if not line.get("booth_profile")]
+            for found in ([(line["id"], line["pricing_keyword"], float(line["quantity"])) for line in lines if line["id"] in sent],
+                          [(row["source_basis_line_id"], row["pricing_keyword"], row["quantity"]) for row in draft["line_items"]]):
+                self.assertEqual(sorted(found), sorted((row_id, *said) for row_id, said in sent.items()))
+        self.assertLess(asked[400] / asked[200], 2.3, asked)
+
+
 class LongQuoteFilesTest(FixtureCase):
     """The customer's files of a long quote, made by the real generator from the reopened quote and its copy."""
 
@@ -537,13 +571,13 @@ class LongQuoteFilesTest(FixtureCase):
         cookie = f"{webapp.SESSION_COOKIE_NAME}={webapp.signed_cookie_value(cls.owner)}"
         cls.headers = {"Cookie": cookie, webapp.configured_csrf_header_name(): webapp.csrf_token_for_cookie_header(cookie)}
 
-    def request(self, session_id, words):
+    def request(self, session_id, words, count=ROWS):
         base = existing.valid_payload()
         base.update(profile_id="long-profile", profile_source="company", pricing_reference_id="long-pricing",
                     pricing_reference_source="company", pricing_reference={"id": "long-pricing", "source": "company", "currency": "SGD"})
         request, _ = FIXTURE._ledger_analysis(
             [(row_id, "Floors", words(number), number, "sqm", FIXTURE.LEDGER_CARPET)
-             for number, row_id in enumerate(row_ids(ROWS), 1)], session_id=session_id, auth_session=self.owner, payload=base)
+             for number, row_id in enumerate(row_ids(count), 1)], session_id=session_id, auth_session=self.owner, payload=base)
         details = existing.recovered_convergence_payload(exchange_rate=1)["quote_session"]["draft_state"]["quoteDetails"]
         details["currency"] = "SGD"
         details["company"].pop("logo_data_url", None)
@@ -630,6 +664,51 @@ class LongQuoteFilesTest(FixtureCase):
         kept = self.evidence("quote-long-refused")
         self.assertLess(len(kept["request_manifest"]), 4096)
         self.assertEqual(ids(json.loads(kept["request_rows"])["output_rows"]), row_ids(ROWS))
+
+    def test_an_excel_that_takes_long_is_never_stopped_and_one_that_fails_says_so_as_before(self):
+        """The maker was ended after 90 seconds, and staff read "Failed. Please try again" (#445). The owner: let it finish."""
+        folder = self.root / "slow-maker"
+        folder.mkdir()
+        starts, go = folder / "starts.txt", folder / "go.txt"
+        self.addCleanup(go.touch)  # a maker still waiting ends with the test
+        real_run = subprocess.run
+
+        def limits_pass_sooner(command, **named):
+            return real_run(command, **{**named, **({"timeout": named["timeout"] / 90} if named.get("timeout") else {})})
+
+        with mock.patch.object(webapp.subprocess, "run", limits_pass_sooner), existing.LocalRunnerServer() as runner:
+            ask = lambda method, path, body=None: FIXTURE.http_json(runner, method, path, body=body, headers=self.headers, timeout=60)["body"]  # noqa: E731
+            for name, then in (("made", f"sys.path.insert(0, {str(webapp.GENERATOR_PATH.parent)!r}); runpy.run_path({str(webapp.GENERATOR_PATH)!r}, run_name='__main__')"),
+                               ("failed", "sys.exit(1)")):
+                with self.subTest(maker=name):
+                    maker = folder / f"{name}.py"
+                    maker.write_text(f"import pathlib, runpy, sys, time\nopen({str(starts)!r}, 'a').write('started ')\n"
+                                     f"while not pathlib.Path({str(go)!r}).exists(): time.sleep(0.05)\n{then}\n", encoding="utf-8")
+                    starts.write_text("", encoding="utf-8")
+                    go.unlink(missing_ok=True)
+                    request = self.saved_and_reopened(self.request(f"quote-slow-{name}", lambda number: f"Synthetic carpet tile flooring, part {number}", count=3))
+                    job = {"type": "generate", "job_id": f"job-slow-maker-{name}", "payload": request}
+                    with mock.patch.object(webapp, "GENERATOR_PATH", maker):
+                        self.assertEqual(ask("POST", "/api/jobs", job)["status"], "running")
+                        until = time.monotonic() + 60
+                        while not starts.read_text(encoding="utf-8") and time.monotonic() < until:
+                            time.sleep(0.05)
+                        time.sleep(1.5)  # the old limit, 1 second here, has passed
+                        self.assertEqual(ask("GET", f"/api/jobs/{job['job_id']}")["status"], "running")
+                        # Asked for again meanwhile, it is the same run.
+                        self.assertEqual(ask("POST", "/api/jobs", job)["status"], "running")
+                        go.touch()
+                        while (ended := ask("GET", f"/api/jobs/{job['job_id']}"))["status"] == "running" and time.monotonic() < until:
+                            time.sleep(0.1)
+                    self.assertEqual(starts.read_text(encoding="utf-8"), "started ")
+                    result = ended["result"]
+                    if name == "failed":
+                        self.assertEqual((ended["status"], result["errors"]), ("failed", [f"{webapp.GENERIC_REFERENCED_FAILURE_MESSAGE} Reference: {result['error_reference']}."]))
+                        continue
+                    self.assertEqual((ended["status"], result["errors"]), ("completed", []))
+                    [excel] = [each for each in result["files"] if each["name"] == "quotation.xlsx"]
+                    status, content = existing.local_http_get_bytes(runner, excel["url"], headers=self.headers)
+                    self.assertEqual((status, content[:2]), (200, b"PK"))
 
     @NEEDS_LIBREOFFICE
     def test_the_pdf_has_every_row_and_the_right_total(self):

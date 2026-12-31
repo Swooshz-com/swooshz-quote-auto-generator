@@ -93,6 +93,7 @@ from webapp.forensics import (
     TelemetryUnavailableError,
     apply_telemetry_attempt_semantics_migration,
     classify_sqlite_telemetry_schema,
+    digest_json,
     iso_timestamp,
     project_generation_input_binding,
     safe_telemetry_label,
@@ -26455,6 +26456,24 @@ def quote_basis_sections_with_catalog_exact_lines(
             moved_line = source_lines.pop(line_index)
             target_section.setdefault("lines", []).append(moved_line)
 
+    # A row of an AI answer that names its line can only be that line's: asked of every line, a long analysis asked four
+    # times as much for twice the lines (#445). A line keeps its ids here, whichever group a row moves it to.
+    lines_with_row_id: dict[str, list[dict[str, Any]]] = {}
+    for section in next_sections:
+        for line in section.get("lines") or []:
+            if isinstance(line, dict):
+                for line_id in {safe_resource_id(line.get(key), "") for key in ("id", "source_line_item_id")} - {""}:
+                    lines_with_row_id.setdefault(line_id, []).append(line)
+
+    def lines_to_ask(lines: list[Any], item: dict[str, Any]) -> list[tuple[int, dict[str, Any]]]:
+        """The lines, each with its place, that a row can be one of."""
+        source_id = safe_resource_id(item.get("source_basis_line_id"), "") if provider_result else ""
+        named = lines_with_row_id.get(source_id, []) if source_id else lines
+        if not named:
+            return []
+        return [(place, line) for place, line in enumerate(lines)
+                if isinstance(line, dict) and (named is lines or any(line is each for each in named))]
+
     for item in line_items:
         description = clean_text(item.get("description"))
         if not description:
@@ -26478,9 +26497,8 @@ def quote_basis_sections_with_catalog_exact_lines(
         target_lines = section.setdefault("lines", [])
         existing_target = next(
             (
-                line for line in target_lines
-                if isinstance(line, dict)
-                and line_matches_item(line, item)
+                line for _place, line in lines_to_ask(target_lines, item)
+                if line_matches_item(line, item)
                 and not is_default_dimension_basis_line(line)
             ),
             None,
@@ -26505,9 +26523,7 @@ def quote_basis_sections_with_catalog_exact_lines(
             if source_section is section:
                 continue
             source_lines = source_section.get("lines") if isinstance(source_section.get("lines"), list) else []
-            for line_index, line in enumerate(source_lines):
-                if not isinstance(line, dict):
-                    continue
+            for line_index, line in lines_to_ask(source_lines, item):
                 if not line_matches_item(line, item):
                     continue
                 moved_line = source_lines.pop(line_index)
@@ -38565,16 +38581,9 @@ FORENSIC_MANIFEST_ENVELOPE_RESERVE_BYTES = 4096
 
 
 def forensic_json_fingerprint(value: Any) -> tuple[int, str]:
-    encoder = json.JSONEncoder(
-        ensure_ascii=True, separators=(",", ":"), sort_keys=True
-    )
-    digest = hashlib.sha256()
-    size_bytes = 0
-    for chunk in encoder.iterencode(value):
-        encoded = chunk.encode("utf-8")
-        size_bytes += len(encoded)
-        digest.update(encoded)
-    return size_bytes, digest.hexdigest()
+    # Written in one go: piece by piece, this took a seventh of the server's work on a quote of 1,000 lines (#445).
+    body, digest = digest_json(value)
+    return len(body), digest  # The body is ASCII, a byte a character.
 
 
 def forensic_compacted_value(value: Any) -> dict[str, Any]:
@@ -40495,12 +40504,13 @@ def render_quote_files(
     # No database connection stays open while the generator runs; publication is a new stage.
     RequestWork.end_stage()
     try:
+        # No time limit (owner, 31 Dec 2026): a slow file is finished, never stopped. The generator waits for nobody, and
+        # the PDF converters it starts, which can hang, have a limit of their own.
         completed = subprocess.run(
-        command,
-        cwd=str(PROJECT_ROOT),
-        text=True,
-        capture_output=True,
-            timeout=90,
+            command,
+            cwd=str(PROJECT_ROOT),
+            text=True,
+            capture_output=True,
         )
     except Exception as exc:
         error_reference = new_error_reference()
