@@ -135,9 +135,10 @@ class ReleaseNotes:
 
     def ever_had_notes(self, what: str, commit: str) -> bool:
         # --full-history also follows the side of a merge whose notes file the merge dropped. ":/" reads the path from
-        # the top of the repository, whichever of its folders --repository names.
+        # the top of the repository, whichever of its folders --repository names. --no-show-signature, here and for the
+        # release day: with log.showSignature in someone's Git settings, a signed commit prints its signature check first.
         return bool(self._git(what, f"Run: git fetch origin {commit}",
-                              "log", "-1", "--full-history", "--format=%H", commit, "--", f":/{NOTES}"))
+                              "log", "-1", "--no-show-signature", "--full-history", "--format=%H", commit, "--", f":/{NOTES}"))
 
     def entries(self, commit: str) -> tuple[WhatsNewEntry, ...]:
         raw = self._git(f"{NOTES} in the candidate", "Put the file back before building.", "show", f"{commit}:{NOTES}")
@@ -170,13 +171,16 @@ class ReleaseNotes:
         return sources[0]
 
     def release_day(self, commit: str) -> dt.date:
-        seconds = self._git("the commit live runs", f"Run: git fetch origin {commit}", "show", "-s", "--format=%ct", commit)
+        seconds = self._git("the commit live runs", f"Run: git fetch origin {commit}",
+                            "show", "-s", "--no-show-signature", "--format=%ct", commit)
         return dt.datetime.fromtimestamp(int(seconds), SINGAPORE).date()
 
     def _git(self, what: str, advice: str, *args: str) -> bytes:
         environment = {name: value for name, value in os.environ.items() if name not in GIT_PATH_SETTINGS}
         try:
-            code, output = run_within(["git", "-C", str(self._repository), *args], GIT_LIMIT_SECONDS, environment)
+            # The history as it was committed: a replace ref in the clone can show a commit without what came before it.
+            code, output = run_within(["git", "--no-replace-objects", "-C", str(self._repository), *args], GIT_LIMIT_SECONDS,
+                                      environment)
         except (OSError, subprocess.TimeoutExpired):
             code, output = 1, b""
         if code:

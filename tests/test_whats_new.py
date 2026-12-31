@@ -621,6 +621,52 @@ class ReleaseEntryTest(unittest.TestCase):
             with self.subTest(" and ".join(settings) or "none"):
                 self.assertEqual(self.check(commit, self.repo / "docs", **settings), answers[commit])
 
+    def test_replace_refs_do_not_hide_the_history(self):
+        # Live's own release has no panel, so a candidate whose history seems never to have had the notes needs none.
+        old = self.release_without_the_panel("2026-11-26T00:00:00+00:00")
+        self.pin(old)
+        self.git("checkout", "-q", "-f", "-b", "deleted", self.live)
+        self.git("rm", "-q", "webapp/whats_new.json")
+        deleted = self.commit("2026-12-05T00:00:00+00:00")
+        refusal = (1, "Release notes refused: webapp/whats_new.json in the candidate could not be read. "
+                      "Put the file back before building.")
+        self.assertEqual(self.check(deleted), refusal)
+        self.git("replace", "--graft", deleted)  # Git now shows it without its parents
+        self.assertEqual(self.git("log", "--format=%H", deleted), deleted)
+        with self.subTest("a replace ref in the clone"):
+            self.assertEqual(self.check(deleted), refusal)
+        self.git("update-ref", f"refs/elsewhere/{deleted}", f"refs/replace/{deleted}")
+        self.git("update-ref", "-d", f"refs/replace/{deleted}")
+        with self.subTest("replace refs kept under another name"):
+            self.assertEqual(self.check(deleted, GIT_REPLACE_REF_BASE="refs/elsewhere/"), refusal)
+
+    def signed(self, commit):
+        """The same commit with a signature, as GitHub's merge commits have one."""
+        raw = subprocess.run(["git", "-C", str(self.repo), "cat-file", "commit", commit], check=True, capture_output=True,
+                             timeout=60).stdout
+        head, message = raw.split(b"\n\n", 1)
+        signature = b"\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n c3ludGhldGlj\n -----END PGP SIGNATURE-----\n\n"
+        return subprocess.run(["git", "-C", str(self.repo), "hash-object", "-t", "commit", "-w", "--stdin"], check=True,
+                              input=head + signature + message, capture_output=True, timeout=60).stdout.decode("ascii").strip()
+
+    def test_a_signed_commit_is_read_without_its_signature(self):
+        # log.showSignature has Git run the signing program and print its lines before its own answer.
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        program, asked = folder / "signing-program.sh", folder / "asked.txt"
+        program.write_text(f"#!/bin/sh\necho asked >> '{asked.as_posix()}'\necho 'gpg: Signature made some day' >&2\n",
+                           encoding="ascii", newline="\n")
+        program.chmod(0o755)
+        self.git("config", "log.showSignature", "true")
+        self.git("config", "gpg.program", program.as_posix())
+        live = self.signed(self.live)
+        self.assertIn("gpg: Signature made some day", self.git("show", "-s", "--format=%ct", live))
+        asked.unlink()
+        self.pin(live)
+        candidate = self.signed(self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-03"), entry("2026-11-20")]))
+        self.assertEqual(self.check(candidate), (
+            0, "Release notes OK: 2 entries, the newest (2026-12-03) after the release live runs (2026-12-02)."))
+        self.assertFalse(asked.exists(), "the check had the signing program run")
+
     def listen(self):
         server = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(server.close)

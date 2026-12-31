@@ -418,6 +418,7 @@ class SqliteSqagMigrationTest(unittest.TestCase):
             "010_telemetry_attempt_semantics_postgres.sql",
             "011_quote_ai_spend_postgres.sql",
             "019_quote_generation_admission_postgres.sql",
+            "022_telemetry_gateway_provider_postgres.sql",
         ]
 
         with mock.patch(

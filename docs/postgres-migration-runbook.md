@@ -32,6 +32,7 @@ chat, logs, screenshots, and command history.
 18. `019_quote_generation_admission_postgres.sql`
 19. `020_quote_api_cleanup_grants_postgres.sql`
 20. `021_quote_api_record_guards_postgres.sql`
+21. `022_telemetry_gateway_provider_postgres.sql`
 
 Successful applications are recorded in `public.sqag_schema_migrations` with
 the sequence number, migration ID, SHA-256 source checksum, and database
@@ -221,6 +222,31 @@ these tables; its Quotation API would refuse to start, and its strict preflight
 reports the extra ledger entry, so inspect with current tooling. The live apply
 waits for the owner's approval of the named target and checksum, like every
 migration.
+
+Migration 022 lets the record of an AI call name the gateway the call went
+through. The check on `sqag_telemetry_events.provider` allowed no provider,
+`openai` or `deepseek`; it now also allows `openrouter`. Like 010, it finds the
+earlier check by its exact definition, refuses a missing, second, unvalidated or
+different one, and adds a named, validated successor. It changes no row and no
+grant, and nothing is filled in afterwards: a record stored before it keeps the
+provider it has. The provider is the gateway, never the company behind it.
+
+Apply 022 before the release that needs it is deployed. PostgreSQL locks the
+table and checks its rows once, so an activity record made at that moment waits
+for the apply to finish. The earlier release works on before and after it. The
+new release on a database without 022 starts, but refuses every AI step before
+anything is sent, because each step first checks that its record can be stored;
+the log entry says `telemetry_persistence_failed` with `CheckViolation`. The
+database still inspects clean, with 022 pending.
+
+Rollback of 022: a failed apply undoes the check and the ledger row together and
+leaves the database at 021. After commit there is no down script: keep the schema
+and the ledger row and restore the previous image. The previous release runs on
+the new schema: it starts, stores its records with no provider and reads the
+feed, records that name `openrouter` included. Its strict preflight reports the
+extra ledger entry, so inspect with current tooling. A local SQLite file is
+different: once this release has upgraded it, the previous release refuses it, as
+with 010.
 
 The runner accepts only an exact ordered prefix of the repository manifest.
 It fails closed for checksum drift, unknown or out-of-order rows, a complete
