@@ -164,6 +164,15 @@ class WayBackTests(unittest.TestCase):
         # Where the script sends a person whose rollback stopped at the same lines.
         self.assertIn("step 8.5, 'A rollback by hand'", live_rollback.BY_HAND)
 
+    def test_a_failed_deployment_sends_the_reader_there(self) -> None:
+        deployed = flat(between("- Deploy in Coolify.", "- Ask live.", between("**8.3 Switch live**", "**8.4 Pass B")))
+        self.assertIn("If it failed, open live. When it does not answer, go back at once (8.5): "
+                      f"{self.PASSAGE.removesuffix('.**')}** when the deployment's log says so, else **A rollback by hand**.", deployed)
+
+    def test_the_stay_of_the_helper_names_its_one_exception(self) -> None:
+        stays = flat(between("**The 3D helper stays through a rollback:**", "- **3D files off without a rollback**"))
+        self.assertIn(f"The one exception is the point {self.PASSAGE.removesuffix('.**')}** below.", stays)
+
 
 class NightStepTests(unittest.TestCase):
     SECTION = between("### 3D files are refused on live", "### No site on the server answers")
@@ -189,13 +198,15 @@ class NightStepTests(unittest.TestCase):
 
     def test_every_word_of_check_has_its_line(self) -> None:
         # What "check" can say, from the script itself, up to its first name or value.
+        # A fault that names something in its middle ("the network $NETWORK is missing") has the words on both sides in one saying.
         table = [line.split("|")[1] for line in self.SECTION.splitlines() if line.startswith("| ")]
-        said = " ".join(table)
-        words = re.findall(r'\bfault "([^"$]+)', HOST_SCRIPT)
-        self.assertGreater(len(words), 12)
-        for word in words:
-            with self.subTest(word):
-                self.assertIn(word.strip().rstrip(":").removesuffix(" for").removesuffix(" are not those of"), said)
+        sayings = re.findall(r'"([^"]+)"', " ".join(table))
+        faults = re.findall(r'\bfault "([^"\n]+)', HOST_SCRIPT)
+        self.assertGreater(len(faults), 12)
+        for fault in faults:
+            with self.subTest(fault):
+                words = [part.strip().rstrip(":").removesuffix(" for") for part in re.split(r"\$(?:\(.*|\{[^}]*\}|\w+)", fault) if part.strip()]
+                self.assertTrue(any(re.search(".*".join(map(re.escape, words)), saying) for saying in sayings), words)
 
     def test_a_new_key_at_night_has_a_folder_for_its_record(self) -> None:
         self.assertIn("$out = ", self.SECTION)

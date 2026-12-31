@@ -1387,7 +1387,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
    - **The 3D helper stays through a rollback:** its network, both settings and
      the network lines in live's compose file too. The version before starts beside
-     them. The one exception is the next point.
+     them. The one exception is the point **Live is down because of the 3D
+     helper's network lines** below.
      Only when this release changed a helper that live already had, the version
      before needs its own helper back: give live that image and folder with a new
      key (8.3, part 3), then run the rollback, whose deploy brings the key to the
