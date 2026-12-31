@@ -25440,14 +25440,13 @@ def raw_basis_chat_target(
     return sections, section_index, line_index, admitted
 
 
-def possible_pricing_match_from_item(item: dict[str, Any], score: int, catalog_evidence: CatalogEvidence) -> dict[str, Any]:
-    """A price list item as one of the matches a line offers staff, with its price where the list has its name twice."""
+def possible_pricing_match_from_item(item: dict[str, Any], score: int) -> dict[str, Any]:
+    """A price list item as one of the matches a line offers staff. The page reads its price from the price list in use."""
     match = {
         "pricing_keyword": clean_text(item.get("id")),
         "description": clean_customer_quote_line_text(item.get("pricing_reference_description") or item.get("catalog_description") or item.get("description")),
         "section": normalize_catalog_section(item.get("section")),
         "unit": catalog_item_unit_hint(item),
-        "catalog_unit_price": item.get("sale_unit_price") if catalog_evidence.ids_of_the_same_name(item) else None,
         "score": score,
     }
     reference_section = clean_basis_section_title(item.get("reference_section"))
@@ -25764,7 +25763,7 @@ def quote_basis_sections_with_catalog_exact_lines(
                     line, item, catalog_evidence if item_id in offered else found_by_words):
                 continue
             seen.add(item_id)
-            matches.append(possible_pricing_match_from_item(item, score, catalog_evidence))
+            matches.append(possible_pricing_match_from_item(item, score))
         return matches
 
     def attach_possible_pricing_matches(sections: list[dict[str, Any]]) -> None:
@@ -27204,9 +27203,11 @@ class ItemsNamedByTheReply:
     @staticmethod
     def shown(item: dict[str, Any]) -> list[Any]:
         """What a person wrote of an item, as the AI is shown it. Search words that staff never see do not tell two apart, nor do
-        capitals, stops and commas in its name, or the unit in front of it; a sign can ("<3m", ">3m")."""
+        capitals, stops, commas, brackets and hyphens in its name, or the unit in front of it; a sign can ("<3m", ">3m", "-5").
+        Any dash is a hyphen, as `possibleMatchTexts` in app.js reads it."""
         remarks = [remark[:MAX_PROMPT_CATALOG_DESCRIPTION_CHARS] for remark in item["remarks"][:MAX_PROMPT_CATALOG_ALIASES]]
-        name = re.sub(r"[\s.,;:'\"]+", " ", clean_text(item["pricing_reference_description"]).casefold()).strip()
+        plain = re.sub("[\u2010-\u2015\u2212]", "-", clean_text(item["pricing_reference_description"]))
+        name = re.sub(r"(?:[\s.,;:'\"()\[\]]|-(?!\d)|(?<=\w)-)+", " ", plain.casefold()).strip()
         return [item["section"], catalog_item_unit_hint(item), without_leading_unit(name), remarks]
 
     def disagreement(self, each: list[list[Any]]) -> list[str]:
@@ -31232,7 +31233,7 @@ def normalize_ai_draft(
     if staff_rescale:
         result["_staff_booth_rescale"] = {
             **staff_rescale_of_final_draft(staff_rescale, sections),
-            "passed_items": [possible_pricing_match_from_item(catalog_lookup[item_id], 1, named_items.evidence) for item_id in passed_items]}
+            "passed_items": [possible_pricing_match_from_item(catalog_lookup[item_id], 1) for item_id in passed_items]}
     if staff_dimensions:
         result["_staff_booth_size"] = staff_dimensions
     elif staff_problem:

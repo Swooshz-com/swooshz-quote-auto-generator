@@ -32468,7 +32468,7 @@ eval([
             "catalogBackedBasisDisplayParts",
             "basisLineTextHtml",
             "listPriceText",
-            "possibleMatchTexts",
+            "possibleMatchPrice", "possibleMatchTexts",
             "basisPossibleMatchesHtml",
             "comparableCatalogueReferenceKey",
             "basisCatalogueQuantityItem",

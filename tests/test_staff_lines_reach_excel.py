@@ -97,10 +97,11 @@ class StaffLinesReachExcelTest(unittest.TestCase):
                                  "pricing_analysis_seal": {"reference": reference},
                                  **({"known_details_size_proposal": card} if card else {})}
 
-    def page(self, draft, *steps):
-        """The page's own code: this draft adopted as a new analysis, then these steps."""
-        reference = draft["pricing_analysis_seal"]["reference"]
-        value = {"steps": [{"adopt": draft}, *steps], "raw": True, "reference": {**reference, "digest_sha256": reference["digest"]}}
+    def page(self, draft, *steps, price_list=None):
+        """The page's own code: this draft adopted as a new analysis, then these steps. `price_list` is the pricing reference in use,
+        where a step reads its items."""
+        reference = {**draft["pricing_analysis_seal"]["reference"], **(s.pricing_reference_proof_fields(price_list) if price_list else {})}
+        value = {"steps": [{"adopt": draft}, *steps], "raw": True, "reference": {"digest_sha256": reference["digest"], **reference}}
         # Popen: the fixture stands in for subprocess.run.
         process = subprocess.Popen([existing.require_node(self), "tests/standard_service_rows_harness.cjs"], cwd=existing.ROOT,
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
