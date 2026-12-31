@@ -3,7 +3,7 @@
 import { signIn } from "../internal-password-browser-test.mjs";
 import { picturesHere } from "./basis-click-probe.mjs";
 import { SyntheticBrowserBoundary, freshBrowserRun } from "../synthetic-browser-boundary.mjs";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -15,7 +15,6 @@ const { chromium } = createRequire(path.join(sourceRoot, "package.json"))("playw
 const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
 const fixtureId = "synthetic-exhibition-fixture-pricing";
 const profileId = "synthetic-exhibition-fixture-template";
-const canonicalCatalogue = "import json,sys; sys.path.insert(0, sys.argv[1]); from webapp import server as w; p=sys.argv[2]; d=json.load(open(p, encoding='utf-8')); open(p, 'w', encoding='utf-8').write(json.dumps(w.pricing_reference_catalog_payload(d), indent=2))";
 
 export const assert = (ok, message, detail) => {
   if (!ok) throw new Error(message + (detail === undefined ? "" : ": " + JSON.stringify(detail)));
@@ -186,11 +185,9 @@ export class SyntheticQuoteRun {
       catalogue.items.push(...catalogueItems);
       await fs.writeFile(cataloguePath, JSON.stringify(catalogue, null, 2));
     }
-    const canonical = spawnSync(python, ["-c", canonicalCatalogue, sourceRoot, path.join(fixtureDir, "pricing-catalog.json")],
-      { cwd: sourceRoot, windowsHide: true, encoding: "utf8", env: { ...process.env, SQAG_DISABLE_DOTENV: "1" } });
-    if (canonical.status !== 0) throw new Error("catalogue canonicalisation failed: " + canonical.stderr);
     await fs.cp(path.join(sourceRoot, "tests/fixtures/quote-generator/profiles", profileId), path.join(this.dirs.profiles, profileId), { recursive: true });
-    await this.startServer();
+    // The server rewrites the catalogue as the app keeps one, before it serves; a later restart leaves it as it is by then.
+    await this.startServer(["--canonical-catalogue", path.join(fixtureDir, "pricing-catalog.json")]);
     this.browser = await chromium.launch({ headless: true });
   }
 
@@ -199,9 +196,9 @@ export class SyntheticQuoteRun {
     await fs.writeFile(this.scenarioPath, JSON.stringify(scenario, null, 2));
   }
 
-  async startServer() {
+  async startServer(options = []) {
     const { data, output, temp, logs, pricing, profiles } = this.dirs;
-    await this.spawnServer(python, [path.join(sourceRoot, "tests/owner_uat_mock_harness.py"), sourceRoot, data, output, temp, logs, pricing, profiles, this.scenarioPath, "--storage", this.storage]);
+    await this.spawnServer(python, [path.join(sourceRoot, "tests/owner_uat_mock_harness.py"), sourceRoot, data, output, temp, logs, pricing, profiles, this.scenarioPath, "--storage", this.storage, ...options]);
   }
 
   // Starts a test server and waits for the address it prints. One that exits, cannot start or is not ready in readyMs is
