@@ -231,8 +231,8 @@ class RefusalMappingTests(unittest.TestCase):
         self.assertEqual(transport.calls, [("http://helper:8080", KEY, "blend", len(BLEND), converter.DEADLINE_SECONDS)])
         self.assertNotIn(KEY.decode("ascii"), repr(helper(transport)))
         with self.assertRaises(intake.IntakeRefused) as caught:
-            helper(transport).convert("glb", BOOTH_GLB)
-        self.assertEqual(caught.exception.code, "model_unsupported")
+            helper(transport).convert("stl", b"solid made-up")
+        self.assertEqual((caught.exception.code, len(transport.calls)), ("model_unsupported", 1))
 
 
 class HostileAnswerTests(unittest.TestCase):

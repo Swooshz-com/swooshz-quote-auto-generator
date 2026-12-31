@@ -103,7 +103,9 @@ a design package or a `.glb` directly, a `.blend`, `.fbx`, `.3ds` or `.obj` thro
 helper (`blender_helper/`, signed with its own `client.py`, one deadline for the whole
 call), checks the answer again and reads its `.glb` like any other; `NoConverter`
 refuses in plain words. A conversion can take minutes, so only a background job may
-pass a converter; no app path does yet.
+pass a converter: the staff analysis job does. `main()` makes the converter once from
+`SQAG_BLENDER_HELPER_URL` and `SQAG_BLENDER_HELPER_SIGNING_KEY`; with one of the two missing or
+unusable the app does not start and names the settings.
 
 A staff quote can hold one such file beside its pictures and PDFs. `STAFF_DESIGN_FORMATS` in
 `model_intake.py` lists the kinds, with the media type and largest size of each, and
@@ -115,8 +117,25 @@ file is sent to the server once. Every answer lists it without its contents and 
 (`design_without_contents`), and a save names it by its key: `HeldDesignFiles` looks the key up in
 the quote, or in the quote it is a copy of when this person may open that one, checks the stored
 bytes against their recorded checksum and saves them again. A key that names no such file refuses
-the whole save. An Excel, a PDF and a Re take only its size and checksum. An analysis of a quote
-with a 3D file is refused until the app reads these files, and the page does not take them yet.
+the whole save. An Excel, a PDF and a Re take only its size and checksum. The page does not take 3D
+files yet.
+
+A file a request names by its key is what the quote recorded, not what the page calls it
+(`payload_with_saved_pictures`): a PDF saved without a type is read as the PDF it is. The analysis job
+reads the 3D file before the draft (`payload_with_design_read`, called by `finish_draft_job`), with no
+database connection open, and never goes on without it: a refusal ends the job before any AI call.
+`ModelReadings` in `webapp/model_readings.py` owns the reading. It converts a file once for everyone in a
+workspace who asks at the same time, lets as many files in as the helper has places (three) and tells the
+next one busy before its bytes are read. It keeps what the helper answered in memory only (64 MiB in all,
+two hours unused, gone with a restart), until a quote that used it is deleted or no longer holds the file.
+A design package, and a `.glb` with a picture or PDF beside it, need no helper and are read each time. A
+`.glb` on its own gets its pictures from the helper; its sizes stay unconfirmed, and its pictures name no
+side, because the file does not say which way is up. The model's pictures come after the pictures staff
+added, within the same limits (8 pictures, 128 MiB). While the helper works on a file or the job waits for
+it, the job's status has `stage: "reading_3d_file"`. The answer has `design_model`
+(`model_intake.design_model`): what the file says about the booth and each quote line, by the line's id. The
+page keeps it as one finding with the id `design-model`, which no later analysis reads. Each reading writes
+one `design_file_read` log event with its kind, time and outcome, and nothing of the file.
 
 ## Quote Basis confirmation
 
