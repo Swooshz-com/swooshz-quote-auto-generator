@@ -364,7 +364,7 @@ async function checkSaveCompletionBoundary() {
     assert.strictEqual(JSON.stringify({snapshot,references}),before);
   }
   const authorityCode = source.slice(source.indexOf('const PRICING_REFERENCE_SOURCES ='), source.indexOf('const QUOTE_COMMERCIAL_REVIEW_SCHEMA ='))
-    + ['canonicalPricingAuthorityText','canonicalPricingAuthorityUnit','pricingAuthorityVersionIsValid',
+    + ['canonicalPricingAuthorityText','pricingAuthorityWords','canonicalPricingAuthorityUnit','pricingAuthorityVersionIsValid',
       'pricingAuthorityContext','pricingAuthorityContextMatches','pricingAuthorityNumber','pricingReferenceAuthorityBasis',
       'pricingReferenceCatalogItem','pricingAuthorityCatalogDescription','normalizePricingAuthority',
       'pricingAuthorityPresentationRow','normalizeOutputPricingAuthority','bracketedCatalogReferenceParts',

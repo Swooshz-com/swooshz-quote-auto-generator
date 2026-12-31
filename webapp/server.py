@@ -6154,7 +6154,7 @@ def strip_leading_quantity_count_from_line_text(text: Any, quantity: Any, unit: 
     if not math.isfinite(text_number) or abs(text_number - quantity_number) > 0.0001:
         return cleaned
     remainder = cleaned[match.end():]
-    if not starts_with_quantity_unit(remainder, unit):
+    if re.match(r":\d", remainder) or not starts_with_quantity_unit(remainder, unit):  # A time or a scale ("1:50") is no count.
         return cleaned
     return re.sub(r"^[\s:;,\-]+", "", remainder).strip() or cleaned
 
@@ -6191,7 +6191,7 @@ def row_quantity_parts(row: dict[str, Any]) -> dict[str, Any]:
     context = authority.get("context") if isinstance(authority.get("context"), dict) else {}
     settled = (context.get("description"), row.get("pricing_reference_description"), row.get("catalog_description"))
     if words and any(isinstance(value, str)
-                     and canonical_pricing_authority_text(clean_customer_quote_line_text(value)) == words for value in settled):
+                     and pricing_authority_words(clean_customer_quote_line_text(value)) == pricing_authority_words(words) for value in settled):
         return {"text": words, "quantity": clean_text(row.get("quantity")),
                 "unit": normalize_pricing_unit(row.get("unit")), "from_text_prefix": False}
     return normalized_line_text_quantity_parts(row.get("description"), row.get("quantity"), row.get("unit"))
@@ -7078,6 +7078,12 @@ def canonical_pricing_authority_text(value: Any) -> str:
     return PRICING_AUTHORITY_WHITESPACE_RE.sub(" ", text).strip(" ")
 
 
+def pricing_authority_words(value: Any) -> str:
+    """A row's words as its price is kept for them: a colon before a number counts as a space. Quotes saved before colons
+    were kept hold "22 00" where a name or a line says "22:00"; both are the same words (app.js `pricingAuthorityWords`)."""
+    return canonical_pricing_authority_text(re.sub(r":\s*(?=[0-9])", " ", canonical_pricing_authority_text(value)))
+
+
 def canonical_pricing_authority_unit(value: Any) -> str:
     text = canonical_pricing_authority_text(value)
     lower = text.lower().strip(". ")
@@ -7106,7 +7112,7 @@ def pricing_authority_context(value: Any) -> dict[str, str]:
     return {
         "source_basis_line_id": canonical_pricing_authority_text(row.get("source_basis_line_id")),
         "section": canonical_pricing_authority_text(row.get("section")) or "General",
-        "description": canonical_pricing_authority_text(row.get("description")),
+        "description": pricing_authority_words(row.get("description")),
         "unit": canonical_pricing_authority_unit(row.get("unit")),
         "pricing_keyword": canonical_pricing_authority_text(row.get("pricing_keyword")),
     }
@@ -7122,14 +7128,7 @@ def pricing_authority_context_matches(authority: Any, row: Any) -> bool:
         return False
     if any(not isinstance(supplied.get(key), str) for key in PRICING_AUTHORITY_CONTEXT_FIELDS):
         return False
-    return {
-        key: (
-            canonical_pricing_authority_unit(supplied.get(key))
-            if key == "unit"
-            else (canonical_pricing_authority_text(supplied.get(key)) or "General" if key == "section" else canonical_pricing_authority_text(supplied.get(key)))
-        )
-        for key in PRICING_AUTHORITY_CONTEXT_FIELDS
-    } == pricing_authority_context(row)
+    return pricing_authority_context(supplied) == pricing_authority_context(row)
 
 
 def trusted_input_authority_lookup_key(row: Any) -> str:
@@ -25054,8 +25053,6 @@ def revise_worded_numbers(text: Any) -> set[Decimal]:
 REVISE_CLOCK_RE = re.compile(
     r"(?<![\w.,:])(?P<hour>\d{1,2}|" + "|".join(word for word, value in REVISE_NUMBER_WORDS.items() if 1 <= value <= 12)
     + r")(?:(?P<mark>[:.])(?P<minute>[0-5]\d))?(?P<said>\s*(?:(?P<half>[ap])\.?m\b\.?|o['\u2019]?clock\b))?(?![\d:])", re.IGNORECASE)
-# A saved line holds 22:00 as "22 00" (`clean_customer_quote_line_text`).
-REVISE_SAVED_CLOCK_RE = re.compile(r"(?<![\w.,:])(\d{1,2}) ([0-5]\d)(?![\w.,:])")
 # How many sentences the wording is to be split into. No other count of words or places is taken for wording: staff may
 # ask for that size ("put in 5 acrylic words", "add a 4th panel").
 REVISE_SENTENCES_RE = re.compile(
@@ -25119,10 +25116,9 @@ def revise_note_size(
     # from 22:00" is not met by "from 10 pm", nor "make it 10" by a time that the note had and keeps. One that is not on
     # the line may be a size typed that way ("10:50").
     times = {time[0] for message in said for time in revise_clock_times(message)}
-    timed_lines = [REVISE_SAVED_CLOCK_RE.sub(r"\1:\2", text) for text in (old_text, new_text)]
-    old_times, new_times = ({time[0] for time in revise_clock_times(text)} for text in timed_lines)
+    old_times, new_times = ({time[0] for time in revise_clock_times(text)} for text in (old_text, new_text))
     shown = times & (old_times | new_times) | old_times & new_times
-    old_words, new_words = (revise_without_times(text, shown) for text in timed_lines)
+    old_words, new_words = (revise_without_times(text, shown) for text in (old_text, new_text))
     # So is a split into sentences that the new words show. On a note about sentences a count of them is what it bills.
     any_split, split = (0, 0) if "sentence" in old_text else (math.inf, revise_sentence_count(new_text))
     messages, unmet = ([revise_size_request(message, *no_size) for message in said] for no_size in ((times, any_split), (shown, split)))
@@ -29057,7 +29053,7 @@ def same_words_but_their_size(first: Any, second: Any, unit: str) -> bool:
     takes out once staff type it, in a row before or after its line ("6 nos bar stool" at 6 nos; app.js `sameWordsButTheirSize`)."""
     def forms(text: Any) -> list[str]:
         cut = (normalized_line_text_quantity_parts(text, *size)["text"] for size in ((None, ""), (leading_number(text), unit)))
-        return [canonical_pricing_authority_text(clean_customer_quote_line_text(words)) for words in (text, *cut)]
+        return [pricing_authority_words(clean_customer_quote_line_text(words)) for words in (text, *cut)]
 
     first_forms, second_forms = forms(first), forms(second)
     return first_forms[0] in second_forms or second_forms[0] in first_forms
@@ -29289,7 +29285,7 @@ def project_deferred_pricing(
 
         def receipt(owner_scope: str, owner_session_id: str, signed_digest: str = digest,
                     signed_size: tuple[float | None, str] = size, words: str = context["description"]) -> str:
-            signed_context = {**context, "description": words, "unit": signed_size[1]}
+            signed_context = {**context, "description": pricing_authority_words(words), "unit": signed_size[1]}
             binding = [owner_scope, owner_session_id, reference["source"], reference["id"], signed_digest, signed_context, signed_size[0], basis_identity]
             claims = json.dumps(binding, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
             return hmac.new(key, PRICING_DEFERRAL_RECEIPT_PREFIX + claims.encode("utf-8"), hashlib.sha256).hexdigest()

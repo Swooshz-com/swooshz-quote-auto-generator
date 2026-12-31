@@ -235,29 +235,30 @@ def normalize_catalog_section(value: Any) -> str:
     return text or "General"
 
 
-PROVENANCE_PHRASE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\s+taken\s+from\s+quotation\s+title\s*:?\s*", re.IGNORECASE), " "),
-    (re.compile(r"\s+from\s+quotation\s+title\s*:?\s*", re.IGNORECASE), " "),
-    (re.compile(r"\s+visible\s+in\s+image(?:s)?\s*(?:at\s+)?", re.IGNORECASE), " "),
-    (re.compile(r"\s+as\s+seen\s+in\s+render\s*", re.IGNORECASE), " "),
-    (re.compile(r"\s+as\s+per\s+image\s*", re.IGNORECASE), " "),
-    (re.compile(r"\s+based\s+on\s+uploaded\s+reference\s*", re.IGNORECASE), " "),
-    (re.compile(r"\s+ai\s+detected\s*:?\s*", re.IGNORECASE), " "),
-    (re.compile(r"\s+assumed\s+from\s+image\s*", re.IGNORECASE), " "),
-    (re.compile(r"\s+suggested\s+by\s+image\s*", re.IGNORECASE), " "),
-    (re.compile(r"\s+from\s+reference\s+image\s*", re.IGNORECASE), " "),
-    (re.compile(r"\s+appears\s+to\s+be\s+", re.IGNORECASE), " "),
-    (re.compile(r"\s+likely\s+", re.IGNORECASE), " "),
-)
+# Words that say where a line's text came from. A colon left over in front of a number goes with them ("visible in image: 3");
+# any other colon is the line's own, as in a time or a scale (app.js `cleanCustomerQuoteLineText`, tests/fixtures/line-texts.json).
+PROVENANCE_PHRASES: tuple[re.Pattern[str], ...] = tuple(re.compile(rf"{phrase}(?::\s*(?=[0-9]))?", re.IGNORECASE) for phrase in (
+    r"\s+taken\s+from\s+quotation\s+title\s*:?\s*",
+    r"\s+from\s+quotation\s+title\s*:?\s*",
+    r"\s+visible\s+in\s+image(?:s)?\s*(?:at\s+)?",
+    r"\s+as\s+seen\s+in\s+render\s*",
+    r"\s+as\s+per\s+image\s*",
+    r"\s+based\s+on\s+uploaded\s+reference\s*",
+    r"\s+ai\s+detected\s*:?\s*",
+    r"\s+assumed\s+from\s+image\s*",
+    r"\s+suggested\s+by\s+image\s*",
+    r"\s+from\s+reference\s+image\s*",
+    r"\s+appears\s+to\s+be\s+",
+    r"\s+likely\s+",
+))
 
 
 @remembers_short_text
 def clean_customer_quote_line_text(value: Any) -> str:
     text = normalize_customer_unit_text(value)
-    for pattern, replacement in PROVENANCE_PHRASE_REPLACEMENTS:
-        text = pattern.sub(replacement, text)
+    for phrase in PROVENANCE_PHRASES:
+        text = phrase.sub(" ", text)
     text = re.sub(r"\s+(:|,|\.)", r"\1", text)
-    text = re.sub(r":\s*([0-9])", r" \1", text)
     text = re.sub(r"\s{2,}", " ", text).strip(" ;")
     return clean_text(text)
 

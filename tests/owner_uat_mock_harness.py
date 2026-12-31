@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -148,16 +149,19 @@ def serve(storage: str) -> int:
 
     # While this file is beside the scenario, quotes are saved as before the PDF page limit: for quotes that hold more.
     page_limit, before_page_limit = webapp.MAX_DRAFT_PDF_PAGES, scenario_path.parent / 'before-pdf-page-limit'
-    # And while one of these is, amounts are worked out as in quotes saved before a rule of scripts/commercial_amounts.py: as
-    # binary numbers, or a line at an exchange rate converted whole.
+    # And while one of these is, quotes are saved as before a later rule: amounts worked out as binary numbers, or a line at an
+    # exchange rate converted whole (scripts/commercial_amounts.py), or a line's words without a colon before a number (#334).
     def binary(value, multiplier, _saved=None):
         return webapp.round_commercial_cents(value * multiplier)
-    amounts = {name: getattr(webapp, name) for name in ('row_basis_amount', 'converted_line_amount', 'tax_cents')}
-    earlier_amounts = {
+    def without_colons(value, _clean=webapp.clean_customer_quote_line_text):
+        return _clean(re.sub(r':\s*(?=[0-9])', ' ', _clean(value)))
+    rules = {name: getattr(webapp, name) for name in ('row_basis_amount', 'converted_line_amount', 'tax_cents', 'clean_customer_quote_line_text')}
+    earlier_rules = {
         'before-exact-cents': {'row_basis_amount': binary, 'tax_cents': binary,
                                'converted_line_amount': lambda *, rate, basis_amount, **_numbers: binary(basis_amount, rate)},
         'before-converted-lines': {'converted_line_amount': lambda *, rate, basis_amount, saved=None, **_numbers:
                                    webapp.round_commercial_cents(basis_amount, rate, saved)},
+        'before-kept-colons': {'clean_customer_quote_line_text': without_colons},
     }
     # While this file is beside the scenario, every Excel run waits once its file is made, and says so by a line in it, so
     # a driver can have two runs on one quote overlap. A driver that never takes it away fails its runs after a minute.
@@ -179,8 +183,8 @@ def serve(storage: str) -> int:
         def do_POST(self):
             webapp.CLASHING_WORDS_MAX_SECONDS = -1 if words_time_is_up.exists() else 600
             webapp.MAX_DRAFT_PDF_PAGES = sys.maxsize if before_page_limit.exists() else page_limit
-            vars(webapp).update(amounts)
-            for flag, earlier in earlier_amounts.items():
+            vars(webapp).update(rules)
+            for flag, earlier in earlier_rules.items():
                 if (scenario_path.parent / flag).exists():
                     vars(webapp).update(earlier)
             super().do_POST()

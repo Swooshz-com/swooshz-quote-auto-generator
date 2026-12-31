@@ -698,6 +698,23 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 line = self.revise(note, message, later)
                 self.assertEqual((line["text"], line["quantity"]), (later, 3))
 
+    def test_two_numbers_side_by_side_are_no_time(self):
+        """"Hall 5 36 sqm" is no 5:36 (#334 row 63)."""
+        for text, message, words in (
+                ("Hall 5 36 sqm carpet to be confirmed", "blue carpet for hall 5", "Hall 5 36 sqm blue carpet to be confirmed"),
+                ("Hall 5: 36 sqm carpet to be confirmed", "blue carpet for hall 5", "Hall 5: 36 sqm blue carpet to be confirmed"),
+                ("Phase 1 20 nos chairs to be confirmed", "phase 1 chairs are white", "Phase 1 20 nos white chairs to be confirmed"),
+                ("Booth 12: 30 sqm raised floor to be confirmed", "booth 12 floor in grey", "Booth 12: 30 sqm raised floor in grey")):
+            for size in ({"quantity": 3, "unit": "nos"}, {}):
+                with self.subTest(message=message, size=size):
+                    line = self.revise(self.drafted(text, **size), message, words)
+                    self.assertEqual((line["text"], line.get("quantity")), (words, size.get("quantity")))
+        # A note saved while 22:00 became "22 00" is still changed as before.
+        for message, words in (("make it white", "White access panels, from 22 00"), ("say access after 22:00", "Access panels, access after 22:00")):
+            with self.subTest(message=message):
+                line = self.revise(self.drafted("Access panels, from 22 00", quantity=3, unit="nos"), message, words)
+                self.assertEqual((line["text"], line["quantity"]), (words, 3))
+
     def test_only_the_same_time_of_day_may_be_written_another_way(self):
         # Any line: the reply's own numbers must be stated, and 22:00 states 10 pm.
         door = {"id": "n1", "tag": "Include", "text": "Synthetic door", "quantity": 1, "unit": "nos", "confidence": 60}
