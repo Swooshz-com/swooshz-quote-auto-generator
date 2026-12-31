@@ -283,10 +283,14 @@ async function harnessSessionSecret(origin, copy) {
   assert.equal(response.status, 200, `harness session-secret switch failed: ${response.status}`);
 }
 
-// A staff edit of the quote's show name in Customer, autosaved but without pressing Next,
-// so its saved Customer checkpoint no longer matches its inputs (as in
-// scripts/playwright-older-quote-reopen.mjs step 4).
-async function changeShowNameWithoutNext(origin, sessionId) {
+// What staff change below, and where the page has it.
+// The show name: the saved Customer checkpoint no longer matches its inputs (as in scripts/playwright-older-quote-reopen.mjs step 4).
+const SHOW_NAME = { step: "customer", field: "#showName", saved: "show_name" };
+// Known details, on Upload: the one step that is open while a quote's prices need a review.
+const KNOWN_DETAILS = { step: "images", field: "#knownDetails", saved: "known_details" };
+
+// A staff edit of one field of the quote, autosaved but without pressing Next.
+async function changeWithoutNext(origin, sessionId, { step, field, saved: savedAs }) {
   const { chromium } = await import("playwright");
   const browser = await chromium.launch({ headless: true });
   try {
@@ -300,14 +304,14 @@ async function changeShowNameWithoutNext(origin, sessionId) {
     await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]').click();
     await page.locator("#panel-analysis.is-active").waitFor({ state: "visible", timeout: 30000 });
     await page.waitForFunction(() => !state.isBooting && !state.quoteSessionRestoreBusy && !appIsBusy(), null, { timeout: 30000 });
-    await page.locator('button[data-side-panel="customer"]').click();
-    await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+    await page.locator(`button[data-side-panel="${step}"]`).click();
+    await page.locator(field).waitFor({ state: "visible" });
     const value = "Changed by the test";
     const saved = page.waitForResponse((item) => {
       if (new URL(item.url()).pathname !== "/api/quote-sessions" || item.request().method() !== "POST" || item.status() !== 200) return false;
-      try { return item.request().postDataJSON()?.draft_state?.quoteDetails?.project?.show_name === value; } catch { return false; }
+      try { return item.request().postDataJSON()?.draft_state?.quoteDetails?.project?.[savedAs] === value; } catch { return false; }
     }, { timeout: 30000 });
-    await page.locator("#showName").fill(value);
+    await page.locator(field).fill(value);
     await saved;
     await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
   } finally {
@@ -583,7 +587,7 @@ async function runAllProfiles(t, storage) {
     // same; the app serialises each browser copy twice there, which must fail every click that changes
     // the quote, however small it is. Runs last: it changes the quote.
     const changed = seed.parsed.seed.excel_only_session_id;
-    await changeShowNameWithoutNext(front.origin, changed);
+    await changeWithoutNext(front.origin, changed, SHOW_NAME);
     await fs.writeFile(manifestFile, JSON.stringify({
       ...committed,
       approval: { approved: true, approved_at: "2026-11-20", record: "0000000" },
@@ -640,7 +644,7 @@ async function runAllProfiles(t, storage) {
     }, { code: 1 });
     // A copy taken when every picked quote's files were withdrawn already, as on live on 28 Dec 2026: healthy, by their records.
     const both = manifestIds.slice(0, 2);
-    await changeShowNameWithoutNext(front.origin, both[0]); // the other one was edited so above
+    await changeWithoutNext(front.origin, both[0], KNOWN_DETAILS); // the show name of the other one was changed above
     await pick(...both);
     await fs.writeFile(listFile, JSON.stringify(targetsDocument(ids.quote_ids, [], copyIdentity({ baseUrl: front.origin }), new Date().toISOString())));
     // It also takes the newest quote, but never the one that verify made here after the copy's first list.
