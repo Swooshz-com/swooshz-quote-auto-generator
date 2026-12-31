@@ -665,8 +665,15 @@ the owner-approved CI lane.
   pages per quote. PDFs over 96 pages together are refused when they are added
   (the browser reads the count from the file) and again by the quote save and the
   analysis. A PDF the browser cannot count in 2 seconds is left to the server, and
-  one the save cannot count because PDFium is busy for a second is left to the
-  analysis. A quote that already held more pages still saves and duplicates; only
+  one the save cannot count in 5 seconds is left to the analysis. The server reads
+  PDFs in a program of its own that it can end
+  ([who may take what, and what happens to each kind of PDF](ARCHITECTURE.md#reading-uploaded-pdfs)):
+  an analysis stops, before any AI call, when one PDF takes over 10 seconds to count, one page
+  over 60 seconds to draw, its PDFs over 180 seconds in all, or a page more memory than allowed. After a change to
+  `webapp/pdf_pages.py` or its limits run `python -m unittest tests.test_pdf_reference_limits`,
+  and measure on the rehearsal copy: the time of an ordinary count, a dense plan (300,000
+  strokes on one page are drawn, a million refused), a page
+  of 12 photos of 12 megapixels (drawn whole), a progressive JPEG of 112 megapixels (refused, or drawn whole), and other staff's pages while one crafted PDF is analysed. A quote that already held more pages still saves and duplicates; only
   adding a PDF to it is refused. Draft save and
   analysis carry base64 JSON, so test both requests through the deployed ingress
   with a synthetic PDF over 16 MiB before rollout. Check that a multi-batch analysis includes every source page, a failed

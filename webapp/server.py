@@ -154,7 +154,7 @@ from webapp.quote_api_auth import (
 from webapp import error_codes
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
-from webapp import design_converter, model_intake, trade_know_how
+from webapp import design_converter, model_intake, pdf_pages, trade_know_how
 from webapp.model_readings import DesignFile, ModelReadings
 from webapp.draft_input_budget import (
     DRAFT_ADDED_TEXT_CHARS,
@@ -762,6 +762,8 @@ ALLOWED_LOG_EVENTS = {
     "openai_basis_chat_model_retry",
     "openai_draft_completed",
     "openai_draft_failed",
+    "pdf_not_counted",
+    "pdf_program_not_started",
     "ai_pricing_reference_import_timing",
     "ai_pricing_reference_metadata_enrichment_completed",
     "profile_export_failed",
@@ -993,14 +995,22 @@ REFERENCE_MEDIA_TYPES = frozenset(prefix[len("data:"):-len(";base64,")] for pref
 
 def reference_media_request_fits_budget(
     path: str, payload: dict[str, Any], length: int, held_files: Callable[[], frozenset[str]] = frozenset,
+    pdfs: pdf_pages.PdfWork | None = None,
 ) -> bool:
     """Allow only admitted reference PDF and image bytes to extend the standard JSON limit.
 
     Images get the cheap header check here; their single full decode happens
     when the draft validates them. A file over a known limit, or a picture or PDF that
     cannot be read, raises RequestBodyError with its message, unless a quote save's
-    held_files (checksums) say the quote already holds it.
+    held_files (checksums) say the quote already holds it. pdfs is the request's own PDF work.
     """
+    with pdfs or pdf_pages.PdfWork(pdf_pages.FOR_A_REQUEST) as pdfs:
+        return _reference_media_fits_budget(path, payload, length, held_files, pdfs)
+
+
+def _reference_media_fits_budget(
+    path: str, payload: dict[str, Any], length: int, held_files: Callable[[], frozenset[str]], pdfs: pdf_pages.PdfWork,
+) -> bool:
     checkpoint = path == "/api/quote-sessions"
     entries = payload.get("draft_files" if checkpoint else "images")
     if not isinstance(entries, list):
@@ -1011,7 +1021,6 @@ def reference_media_request_fits_budget(
     seen_keys: set[str] = set()
     source_bytes = 0
     media_wire_bytes = 0
-    pdf_wait = PdfiumWait(PDF_COUNT_WAIT_SECONDS)
     for entry in entries[:MAX_REFERENCE_IMAGES + int(checkpoint)]:
         if not isinstance(entry, dict):
             continue
@@ -1035,7 +1044,7 @@ def reference_media_request_fits_budget(
             continue
         try:
             if not design:
-                validate_draft_media(url, header_only=prefix != "data:application/pdf;base64,", pdf_wait=pdf_wait)
+                validate_draft_media(url, header_only=prefix != "data:application/pdf;base64,", pdfs=pdfs)
         except OpenAIAnalysisError as exc:
             unreadable = unreadable_file_message(entry, exc.diagnostics)
             message = unreadable or draft_failure_message(exc.diagnostics)
@@ -1810,6 +1819,10 @@ def log_meaning(event: str, details: dict[str, Any], context: str) -> str:
         "openai_basis_chat_failed",
     }:
         meaning = "AI quote-basis drafting or revision chat failed. Check details.errors or provider_errors; retry after fixing provider/network/configuration issues."
+    elif event == "pdf_not_counted":
+        meaning = "A PDF took too long or too much memory to count, so a save or an upload went through without its page count; the analysis checks it. Many of these mean that the server is too busy to count PDFs in time."
+    elif event == "pdf_program_not_started":
+        meaning = "The server could not start the program that counts PDF pages, so a save or an upload went through without its page count; the analysis checks it. Check the server's free memory and processes: the uploaded file is not at fault."
     elif event in {"openai_draft_completed"}:
         meaning = "AI quote-basis drafting completed. Check details counts and section titles to confirm whether the model returned usable quote content."
     elif event == "ai_draft_protected_mode_blocked":
@@ -22754,16 +22767,14 @@ def prompt_image_data_url_from_pil(image: Any, orientation: int = 1, *, small_fo
     return ""
 
 
-def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
+def ai_image_data_url_from_bytes(raw: bytes) -> str:
     """Make the copy of an uploaded image that the AI receives; the uploaded file is never sent, however small.
 
     The header is checked against the pixel guards before any decode. The picture is
     then decoded once (JPEG in draft mode near the target size) and written anew in
     sRGB, so nothing but what it shows goes along: no EXIF, colour profile or comment,
     and no text in a table or behind the picture data where no program shows it.
-    verify=False skips Pillow's structural check (kept off for PDF-embedded
-    images, as before). Raises ReferenceImageError with a closed reason; never
-    returns an empty copy.
+    Raises ReferenceImageError with a closed reason; never returns an empty copy.
     """
     picture = SourcePicture(raw)
     from PIL import Image
@@ -22777,8 +22788,7 @@ def ai_image_data_url_from_bytes(raw: bytes, *, verify: bool = True) -> str:
                 size = image.size
                 if not picture.dimensions_are_allowed(size):
                     raise ReferenceImageError("media_dimension_limit")
-                if verify:
-                    image.verify()
+                image.verify()
             with picture.pillow_image() as image:
                 if image.format != picture.format or image.size != size:
                     raise ReferenceImageError("invalid_media_format")
@@ -22815,7 +22825,8 @@ DRAFT_IMAGE_COPIES_CONTEXT: contextvars.ContextVar["DraftImageCopies | None"] = 
 
 
 class DraftImageCopies:
-    """The AI copies of one draft's uploads, so checking and sending decode each upload once.
+    """The AI copies of one draft's uploads and its PDF work, so checking and sending read each upload once and all its
+    PDFs share one time limit.
 
     Held only while that draft runs, at most one copy per reference, and never shared with another
     draft or workspace. Outside a scope each copy is made afresh and nothing is kept.
@@ -22823,6 +22834,7 @@ class DraftImageCopies:
 
     def __init__(self) -> None:
         self._copies: dict[str, str] = {}
+        self.pdfs = pdf_pages.PdfWork(pdf_pages.FOR_AN_ANALYSIS)
 
     @classmethod
     def current(cls) -> "DraftImageCopies | None":
@@ -22854,251 +22866,47 @@ def ai_image_copy_for_upload(raw: bytes) -> str:
     return copies.copy_for(raw) if copies is not None else ai_image_data_url_from_bytes(raw)
 
 
-def compressed_prompt_image_data_url(raw: bytes) -> str:
-    """Best-effort AI copy for PDF-embedded images: empty on any rejection."""
+def pdf_work_of_draft() -> pdf_pages.PdfWork:
+    """The running draft's PDF work; outside a draft, work of its own."""
+    copies = DraftImageCopies.current()
+    return copies.pdfs if copies is not None else pdf_pages.PdfWork(pdf_pages.FOR_AN_ANALYSIS)
+
+
+def counted_pdf(raw: bytes, pdfs: pdf_pages.PdfWork) -> pdf_pages.PdfCount | None:
+    """The PDF's page count, or None where a save or an upload leaves it to the analysis, which checks every PDF in full."""
     try:
-        return ai_image_data_url_from_bytes(raw, verify=False)
-    except Exception:
-        return ""
+        return pdfs.count(raw, MAX_DRAFT_PDF_PAGES)
+    except pdf_pages.PdfProgramNotStarted:
+        if not pdfs.user.leaves_it_to_the_analysis:
+            raise
+        write_local_log("pdf_program_not_started", {"error_reference": new_error_reference()})
+    except (pdf_pages.PdfTooSlow, pdf_pages.PdfProgramDied):
+        if not pdfs.user.leaves_it_to_the_analysis:
+            raise
+        write_local_log("pdf_not_counted", {"error_reference": new_error_reference()})
+    return None
 
 
-def pdf_page_image_entry(source_name: str, page_number: int, data_url: str, renderer: str) -> dict[str, Any]:
-    return {
-        "name": f"{Path(source_name).stem or 'reference'}-page-{page_number}.jpg",
-        "page": page_number,
-        "data_url": data_url,
-        "source": source_name,
-        "renderer": renderer,
-    }
-
-
-def persist_pdf_page_debug_images(
-    images: list[dict[str, Any]],
-    source_name: str,
-    source_digest: str,
-) -> list[dict[str, Any]]:
-    if not images:
-        return []
-    if configured_app_mode() == "deploy":
-        return images
-    safe_source = safe_segment(Path(source_name).stem or "reference", "reference")
-    safe_digest = re.sub(r"[^a-fA-F0-9]", "", source_digest)[:12] or "unknown"
-    tmp_root = configured_tmp_root()
-    output_dir = tmp_root / "pdf-pages" / f"{safe_source}-{safe_digest}"
+def pdf_page_copies(raw: bytes, max_pages: int, pdfs: pdf_pages.PdfWork) -> list[str]:
+    """The AI copy of every page of the PDF, or a DraftBatchError that says which page failed and why."""
+    copies: list[str] = []
     try:
-        output_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return images
-    try:
-        resolved_output = output_dir.resolve()
-        resolved_tmp_root = tmp_root.resolve()
-        if resolved_tmp_root in resolved_output.parents:
-            for stale_path in output_dir.glob("page-*"):
-                if stale_path.is_file():
-                    stale_path.unlink()
-    except OSError:
-        pass
-    extension_by_mime = {
-        "image/jpeg": ".jpg",
-        "image/png": ".png",
-        "image/webp": ".webp",
-    }
-    saved: list[dict[str, Any]] = []
-    for index, image in enumerate(images, start=1):
-        data_url = clean_text(image.get("data_url"))
-        inline = data_url_inline_image(data_url)
-        if not inline:
-            saved.append(image)
-            continue
-        page_number = int(image.get("page") or index)
-        renderer = safe_segment(clean_text(image.get("renderer")) or "page", "page")
-        extension = extension_by_mime.get(inline["mime_type"], ".jpg")
-        filename = f"page-{page_number:03d}-{renderer}{extension}"
-        path = output_dir / filename
-        try:
-            path.write_bytes(base64.b64decode(inline["data"], validate=True))
-        except (OSError, binascii.Error):
-            saved.append(image)
-            continue
-        saved.append({**image, "path": str(path)})
-    return saved
-
-
-# PDFium is one library state for the whole process and is not thread safe: two threads inside it can
-# make every later PDF fail until a restart. Every use of it here holds this lock.
-PDFIUM_LOCK = threading.RLock()
-# Drawing one page can hold the lock for minutes, so a request staff wait on gives up after this long.
-PDF_COUNT_WAIT_SECONDS = 1.0
-
-
-class PdfiumBusy(RuntimeError):
-    """PDFium stayed in use for longer than this request may wait."""
-
-
-class PdfiumWait:
-    """How long one request may wait for PDFIUM_LOCK in all, however many PDFs it holds."""
-
-    def __init__(self, seconds: float) -> None:
-        self._until = time.monotonic() + seconds
-
-    @contextlib.contextmanager
-    def lock(self):
-        if not PDFIUM_LOCK.acquire(timeout=max(0.0, self._until - time.monotonic())):
-            raise PdfiumBusy()
-        try:
-            yield
-        finally:
-            PDFIUM_LOCK.release()
-
-
-def render_pdf_pages_with_pdfium(pdf_bytes: bytes, source_name: str, max_pages: int, *, complete: bool = False) -> list[dict[str, Any]]:
-    try:
-        import pypdfium2 as pdfium
-    except Exception as exc:
-        raise RuntimeError("pypdfium2 is not available.") from exc
-
-    with PDFIUM_LOCK:
-        document = pdfium.PdfDocument(io.BytesIO(pdf_bytes))
-    images: list[dict[str, Any]] = []
-    try:
-        with PDFIUM_LOCK:
-            total_pages = len(document)
-        if complete and not 1 <= total_pages <= max_pages:
-            raise DraftBatchError("pdf_page_limit", diagnostics={
-                "pdf_total_pages": total_pages, "pdf_total_bytes": len(pdf_bytes),
-                "pdf_page_count_complete": 1,
-            })
-        for page_index in range(min(max_pages, total_pages)):
-            page = bitmap = None
-            try:
-                # Locked page by page, and not while encoding, so a save that counts pages can go in between.
-                with PDFIUM_LOCK:
-                    page = document[page_index]
-                    width, height = page.get_size()
-                    if complete and any(not math.isfinite(side) or side <= 0 for side in (width, height)):
-                        raise DraftBatchError("pdf_page_render", page=page_index + 1)
-                    long_edge = max(float(width), float(height)) or 1.0
-                    scale = min(2.5, PDF_RENDER_TARGET_LONG_EDGE_PX / long_edge)
-                    bitmap = page.render(scale=scale if complete else max(1.0, scale), rotation=0)
-                data_url = prompt_image_data_url_from_pil(bitmap.to_pil())
-                if data_url:
-                    images.append(pdf_page_image_entry(source_name, page_index + 1, data_url, "pdfium"))
-                elif complete:
-                    raise DraftBatchError("pdf_page_render", page=page_index + 1)
-            except Exception:
-                if not complete:
-                    raise
-                raise DraftBatchError("pdf_page_render", page=page_index + 1) from None
-            finally:
-                close_pdfium_objects(bitmap, page)
-    finally:
-        close_pdfium_objects(document)
-    return images
-
-
-def close_pdfium_objects(*items: Any) -> None:
-    with PDFIUM_LOCK:
-        for item in items:
-            close = getattr(item, "close", None)
-            if callable(close):
-                close()
-
-
-def select_embedded_pdf_page_images(
-    page_candidates: list[list[dict[str, Any]]],
-    max_pages: int,
-) -> list[dict[str, Any]]:
-    digest_counts: dict[str, int] = {}
-    for candidates in page_candidates:
-        for candidate in candidates:
-            digest = clean_text(candidate.get("digest"))
-            if digest:
-                digest_counts[digest] = digest_counts.get(digest, 0) + 1
-
-    selected: list[dict[str, Any]] = []
-    for candidates in page_candidates[:max_pages]:
-        if not candidates:
-            continue
-
-        def candidate_rank(candidate: dict[str, Any]) -> tuple[int, int, str]:
-            digest = clean_text(candidate.get("digest"))
-            shared_count = digest_counts.get(digest, 0)
-            is_page_specific = 1 if shared_count <= 1 else 0
-            score = int(candidate.get("score") or 0)
-            return (is_page_specific, score, clean_text(candidate.get("data_url")))
-
-        best = max(candidates, key=candidate_rank)
-        selected.append({key: value for key, value in best.items() if key not in {"digest", "score"}})
-    return selected
-
-
-def extract_pdf_embedded_page_images(pdf_bytes: bytes, source_name: str, max_pages: int) -> list[dict[str, Any]]:
-    try:
-        from pypdf import PdfReader
-    except Exception as exc:
-        raise RuntimeError("pypdf is not available.") from exc
-
-    reader = PdfReader(io.BytesIO(pdf_bytes))
-    page_candidates: list[list[dict[str, Any]]] = []
-    for page_index, page in enumerate(reader.pages[:max_pages], start=1):
-        candidates: list[dict[str, Any]] = []
-        for image in getattr(page, "images", []):
-            raw = bytes(getattr(image, "data", b"") or b"")
-            data_url = compressed_prompt_image_data_url(raw)
-            if not data_url:
-                continue
-            candidates.append({
-                **pdf_page_image_entry(source_name, page_index, data_url, "embedded-image"),
-                "digest": hashlib.sha256(raw).hexdigest(),
-                "score": len(raw),
-            })
-        page_candidates.append(candidates)
-    return select_embedded_pdf_page_images(page_candidates, max_pages)
-
-
-def pdf_reference_page_images(entry: dict[str, Any], max_pages: int = MAX_RENDERED_PDF_PAGES, *, retain_debug: bool = True) -> list[dict[str, Any]]:
-    if reference_file_mime_type(entry) != "application/pdf":
-        return []
-    try:
-        page_budget = min(max(int(max_pages), 0), MAX_RENDERED_PDF_PAGES)
-    except (TypeError, ValueError):
-        page_budget = MAX_RENDERED_PDF_PAGES
-    if page_budget <= 0:
-        return []
-    source_name = safe_segment(clean_text(entry.get("name")) or "reference.pdf", "reference.pdf")
-    try:
-        pdf_bytes = decode_reference_data_url_bytes(entry, MAX_PDF_BYTES)
-    except ValueError:
-        return []
-    if not looks_like_complete_pdf(pdf_bytes):
-        return []
-
-    errors: list[str] = []
-    for renderer in (
-        render_pdf_pages_with_pdfium,
-        extract_pdf_embedded_page_images,
-    ):
-        try:
-            images = renderer(pdf_bytes, source_name, page_budget)
-        except Exception as exc:
-            errors.append(str(exc))
-            continue
-        valid_images = [
-            image
-            for image in images[:page_budget]
-            if data_url_inline_image(clean_text(image.get("data_url"))) is not None
-        ]
-        if valid_images:
-            if not retain_debug:
-                return valid_images
-            source_digest = hashlib.sha256(pdf_bytes).hexdigest()
-            return persist_pdf_page_debug_images(valid_images, source_name, source_digest)
-    if errors and retain_debug:
-        write_local_log("pdf_page_render_unavailable", {
-            "filename": source_name,
-            "errors": safe_error_messages(errors, limit=160),
-        })
-    return []
+        with pdfs.drawing(raw, max_pages, PDF_RENDER_TARGET_LONG_EDGE_PX) as drawing:
+            if not 1 <= drawing.page_count <= max_pages:
+                raise DraftBatchError("pdf_page_limit", diagnostics={
+                    "pdf_total_pages": drawing.page_count, "pdf_total_bytes": len(raw), "pdf_page_count_complete": 1})
+            while len(copies) < drawing.page_count:
+                copy = prompt_image_data_url_from_pil(drawing.next_page())
+                if not copy:
+                    raise pdf_pages.PdfUnreadable()
+                copies.append(copy)
+    except pdf_pages.PdfTooSlow:
+        raise DraftBatchError("pdf_time_limit", page=len(copies) + 1) from None
+    except pdf_pages.PdfProgramDied:
+        raise DraftBatchError("pdf_memory_limit", page=len(copies) + 1) from None
+    except pdf_pages.PdfUnreadable:
+        raise DraftBatchError("pdf_page_render", page=len(copies) + 1) from None
+    return copies
 
 
 def reject_catalog_line_item_authority(
@@ -24420,6 +24228,7 @@ SAFE_AI_FAILURE_DIAGNOSTIC_KEYS = {
     "pdf_byte_limit",
     "source_byte_limit",
     "pdf_page_count_complete",
+    "pdf_files",
     *PROMPT_CATALOG_DIAGNOSTIC_KEYS,
 }
 
@@ -24443,7 +24252,7 @@ def safe_ai_output_diagnostics(value: Any) -> dict[str, Any]:
                 diagnostics[key] = list(item)
             continue
         if key in {"pdf_total_pages", "pdf_total_bytes", "pdf_page_limit", "pdf_byte_limit",
-                   "source_byte_limit", "pdf_page_count_complete"} | PROMPT_CATALOG_DIAGNOSTIC_KEYS:
+                   "source_byte_limit", "pdf_page_count_complete", "pdf_files"} | PROMPT_CATALOG_DIAGNOSTIC_KEYS:
             # The rows' limit falls below zero when the quote's own text alone fills the input.
             lowest = -(1 << 63) if key == "catalog_prompt_char_limit" else 0
             if type(item) is int and lowest <= item <= (1 << 63) - 1:
@@ -31916,7 +31725,7 @@ def draft_request_invalid(stage: str = "request_envelope", reason: str = "invali
 def validate_draft_media(
     data_url: Any, max_bytes: int | None = None, *, stage: str = "reference_media",
     max_long_edge: int | None = None, upload: bool = False, header_only: bool = False,
-    pdf_page_counts: list[int] | None = None, pdf_wait: PdfiumWait | None = None,
+    pdf_page_counts: list[int] | None = None, pdfs: pdf_pages.PdfWork | None = None,
 ) -> str:
     """Validate in memory; never retain supplied media or parser errors.
 
@@ -31924,8 +31733,8 @@ def validate_draft_media(
     in the normaliser that makes the AI copy (kept for the running draft).
     header_only=True stops after the format and pixel-guard header checks.
     The catalog_media stage is held to the low-detail catalogue pixel limits.
-    pdf_wait bounds the wait for PDFium: a PDF not opened by then passes uncounted,
-    for the analysis to check.
+    pdfs is the PDF work of the request; without it, of the running draft. A PDF a save or an upload
+    could not count passes uncounted, for the analysis to check.
     """
     if not isinstance(data_url, str):
         draft_request_invalid(stage, "invalid_media_format")
@@ -31959,29 +31768,16 @@ def validate_draft_media(
         if mime == "application/pdf":
             if not looks_like_complete_pdf(raw):
                 draft_request_invalid(stage, "invalid_media_format")
-            import pypdfium2 as pdfium
-
-            with pdf_wait.lock() if pdf_wait is not None else PDFIUM_LOCK:
-                document = pdfium.PdfDocument(io.BytesIO(raw))
-                try:
-                    if len(document) < 1:
-                        draft_request_invalid(stage, "invalid_media_format")
-                    if len(document) > MAX_DRAFT_PDF_PAGES:
-                        raise DraftBatchError("pdf_page_limit", diagnostics={
-                            "pdf_total_pages": len(document), "pdf_total_bytes": len(raw),
-                            "pdf_page_count_complete": 1,
-                        })
-                    for index in range(len(document)):
-                        page = document[index]
-                        try:
-                            if any(not math.isfinite(dimension) or dimension <= 0 for dimension in page.get_size()):
-                                draft_request_invalid(stage, "invalid_media_format")
-                        finally:
-                            page.close()
-                    if pdf_page_counts is not None:
-                        pdf_page_counts.append(len(document))
-                finally:
-                    document.close()
+            count = counted_pdf(raw, pdfs or pdf_work_of_draft())
+            if count is None:
+                return mime
+            if count.pages > MAX_DRAFT_PDF_PAGES:
+                raise DraftBatchError("pdf_page_limit", diagnostics={
+                    "pdf_total_pages": count.pages, "pdf_total_bytes": len(raw), "pdf_page_count_complete": 1})
+            if not count.sizes_are_usable:
+                draft_request_invalid(stage, "invalid_media_format")
+            if pdf_page_counts is not None:
+                pdf_page_counts.append(count.pages)
         else:
             if image_mime_type_from_bytes(raw) != mime:
                 draft_request_invalid(stage, "invalid_media_format")
@@ -32015,10 +31811,12 @@ def validate_draft_media(
                 draft_request_invalid(stage, exc.reason)
             except (Image.DecompressionBombWarning, Image.DecompressionBombError):
                 draft_request_invalid(stage, "media_dimension_limit")
-    except OpenAIAnalysisError:
+    except (OpenAIAnalysisError, pdf_pages.PdfProgramNotStarted):
         raise
-    except PdfiumBusy:
-        return mime
+    except pdf_pages.PdfTooSlow:
+        raise DraftBatchError("pdf_time_limit") from None
+    except pdf_pages.PdfProgramDied:
+        raise DraftBatchError("pdf_memory_limit") from None
     except Exception:
         # Parser exceptions may contain supplied content. Raise outside the handler.
         pass
@@ -32028,6 +31826,11 @@ def validate_draft_media(
 
 
 def validate_draft_references(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    with pdf_work_of_draft() as pdfs:
+        return _validate_draft_references(payload, pdfs)
+
+
+def _validate_draft_references(payload: dict[str, Any], pdfs: pdf_pages.PdfWork) -> list[dict[str, Any]]:
     entries = payload.get("images")
     if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_REFERENCE_IMAGES:
         draft_request_invalid("reference_media")
@@ -32037,10 +31840,13 @@ def validate_draft_references(payload: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
             draft_request_invalid("reference_media")
         try:
-            validate_draft_media(entry.get("data_url"), upload=True, pdf_page_counts=page_counts)
+            validate_draft_media(entry.get("data_url"), upload=True, pdf_page_counts=page_counts, pdfs=pdfs)
         except OpenAIAnalysisError as exc:
+            if exc.diagnostics.get("batch_failure_reason") in PDF_TOO_MUCH_TO_READ:
+                raise DraftBatchError(exc.diagnostics["batch_failure_reason"], source=source,
+                                      diagnostics={"pdf_files": pdf_file_count(entries)}) from None
             if exc.diagnostics.get("batch_failure_reason") in {"pdf_page_limit", "pdf_byte_limit"}:
-                diagnostics = {**exc.diagnostics, **draft_pdf_limit_diagnostics(entries), "source_number": source}
+                diagnostics = {**exc.diagnostics, **draft_pdf_limit_diagnostics(entries, pdfs), "source_number": source}
                 if isinstance(exc, DraftBatchError):
                     raise DraftBatchError(diagnostics["batch_failure_reason"], source=source,
                                           diagnostics=diagnostics) from None
@@ -32053,10 +31859,10 @@ def validate_draft_references(payload: dict[str, Any]) -> list[dict[str, Any]]:
         total_bytes += len(encoded) // 4 * 3 - (2 if encoded.endswith("==") else int(encoded.endswith("=")))
         if total_bytes > MAX_DRAFT_SOURCE_BYTES:
             raise DraftBatchError("source_byte_limit", source=source,
-                                  diagnostics=draft_pdf_limit_diagnostics(entries))
+                                  diagnostics=draft_pdf_limit_diagnostics(entries, pdfs))
         if sum(page_counts) > MAX_DRAFT_PDF_PAGES:
             raise DraftBatchError("pdf_page_limit", source=source,
-                                  diagnostics=draft_pdf_limit_diagnostics(entries))
+                                  diagnostics=draft_pdf_limit_diagnostics(entries, pdfs))
     return entries
 
 
@@ -32165,12 +31971,30 @@ def validate_draft_responses_envelope(
     return encoded, fingerprint
 
 
-def draft_limit_message(reason: str) -> str:
+# One PDF or all together took too long to count or draw, or a program ended in the middle of one: it needed more memory
+# than allowed, or PDFium crashed on it. Another try ends the same way.
+PDF_TOO_MUCH_TO_READ = frozenset({"pdf_time_limit", "pdf_memory_limit"})
+
+
+def pdf_file_count(references: list[Any]) -> int:
+    return sum(isinstance(entry, dict) and reference_file_mime_type(entry) == "application/pdf" for entry in references)
+
+
+def draft_limit_message(reason: str, pdf_files: int = 1) -> str:
+    """pdf_files: how many PDFs were sent. Of several, nobody can say which one is at fault."""
+    if reason in PDF_TOO_MUCH_TO_READ:
+        return (f"{'A' if pdf_files > 1 else 'The'} PDF is too large or too detailed to read here. "
+                "Save the pages you need as pictures (JPG or PNG) and upload those instead.")
     return {
         "pdf_page_limit": f"PDF references can have up to {MAX_DRAFT_PDF_PAGES} pages in total across PDFs.",
         "pdf_byte_limit": f"PDF references can be up to {MAX_PDF_BYTES // (1024 * 1024)} MiB each.",
         "source_byte_limit": f"Reference files can be up to {MAX_DRAFT_SOURCE_BYTES // (1024 * 1024)} MiB in total.",
     }.get(reason, "")
+
+
+def is_draft_limit(exc: Exception) -> bool:
+    """Whether the analysis stopped, before any AI call, at a limit its files are over."""
+    return bool(draft_limit_message(getattr(exc, "diagnostics", {}).get("batch_failure_reason", "")))
 
 
 REFERENCE_IMAGE_DIMENSION_MESSAGE = (
@@ -32217,7 +32041,7 @@ QUOTE_TEXT_TOO_LARGE_MESSAGE = (
 
 def draft_failure_message(diagnostics: dict[str, Any]) -> str:
     """Staff-safe message for a known reference limit; empty for anything else."""
-    message = draft_limit_message(diagnostics.get("batch_failure_reason", ""))
+    message = draft_limit_message(diagnostics.get("batch_failure_reason", ""), diagnostics.get("pdf_files", 1))
     if message:
         return message
     if (diagnostics.get("request_validation_stage") == "reference_media"
@@ -32232,13 +32056,18 @@ def draft_failure_message(diagnostics: dict[str, Any]) -> str:
     return ""
 
 
-def draft_pdf_limit_diagnostics(references, pdf_wait: PdfiumWait | None = None) -> dict[str, int]:
+def draft_pdf_limit_diagnostics(references, pdfs: pdf_pages.PdfWork | None = None) -> dict[str, int]:
     """Count only on failure; never decode an over-limit file for diagnostics.
 
     Zero complete means the page count is partial, not a claimed empty PDF.
     Encoded byte counts are meaningful for canonical base64 references only.
-    A PDF that pdf_wait gives up on is not counted either.
+    A PDF that cannot be counted in the time pdfs has left (without it, the running draft's) is not counted either.
     """
+    with pdfs or pdf_work_of_draft() as pdfs:
+        return _draft_pdf_limit_diagnostics(references, pdfs)
+
+
+def _draft_pdf_limit_diagnostics(references, pdfs: pdf_pages.PdfWork) -> dict[str, int]:
     pages = total_bytes = 0
     complete = 1
     for reference in references:
@@ -32252,15 +32081,11 @@ def draft_pdf_limit_diagnostics(references, pdf_wait: PdfiumWait | None = None) 
             complete = 0
             continue
         try:
-            import pypdfium2 as pdfium
-
-            raw = base64.b64decode(encoded, validate=True)
-            with pdf_wait.lock() if pdf_wait is not None else PDFIUM_LOCK:
-                document = pdfium.PdfDocument(io.BytesIO(raw))
-                try:
-                    pages += len(document)
-                finally:
-                    document.close()
+            count = counted_pdf(base64.b64decode(encoded, validate=True), pdfs)
+            if count is None:
+                complete = 0
+            else:
+                pages += count.pages
         except Exception:
             # Parser errors may contain supplied content; diagnostic counts are best effort.
             complete = 0
@@ -32301,7 +32126,9 @@ def quote_basis_is_too_large(payload: dict[str, Any]) -> bool:
     return False
 
 
-def quote_save_limit_message(payload: dict[str, Any], held_files: Callable[[], frozenset[str]]) -> str:
+def quote_save_limit_message(
+    payload: dict[str, Any], held_files: Callable[[], frozenset[str]], pdfs: pdf_pages.PdfWork | None = None,
+) -> str:
     """The page-limit message when a quote save adds a PDF and its PDFs are over the limit together, else empty.
 
     held_files gives the checksums of the files the quote already holds: a quote saved before the limit keeps
@@ -32309,12 +32136,13 @@ def quote_save_limit_message(payload: dict[str, Any], held_files: Callable[[], f
     every reference in full.
     """
     files = quote_session_patch_source(payload).get("draft_files")
-    pdfs = quote_session_draft_files({"draft_files": [
+    entries = quote_session_draft_files({"draft_files": [
         entry for entry in (files if isinstance(files, list) else [])[:MAX_DRAFT_FILES]
         if isinstance(entry, dict) and reference_file_mime_type(entry) == "application/pdf"]})
-    if not pdfs or draft_pdf_limit_diagnostics(pdfs, PdfiumWait(PDF_COUNT_WAIT_SECONDS))["pdf_total_pages"] <= MAX_DRAFT_PDF_PAGES:
+    pdfs = pdfs or pdf_pages.PdfWork(pdf_pages.FOR_A_REQUEST)
+    if not entries or draft_pdf_limit_diagnostics(entries, pdfs)["pdf_total_pages"] <= MAX_DRAFT_PDF_PAGES:
         return ""
-    return draft_limit_message("pdf_page_limit") if draft_file_checksums(pdfs) - held_files() else ""
+    return draft_limit_message("pdf_page_limit") if draft_file_checksums(entries) - held_files() else ""
 
 
 def draft_file_checksums(records: Iterable[Any]) -> frozenset[str]:
@@ -32333,7 +32161,7 @@ def draft_file_checksums(records: Iterable[Any]) -> frozenset[str]:
 class DraftBatchError(OpenAIAnalysisError):
     def __init__(self, reason, *, source=0, page=0, batch=0, diagnostics=None):
         super().__init__(
-            draft_limit_message(reason) or "AI analysis could not cover every reference.",
+            draft_limit_message(reason, (diagnostics or {}).get("pdf_files", 1)) or "AI analysis could not cover every reference.",
             diagnostics={
                 **safe_ai_output_diagnostics(diagnostics),
                 **({"pdf_page_limit": MAX_DRAFT_PDF_PAGES, "pdf_byte_limit": MAX_PDF_BYTES,
@@ -32540,6 +32368,7 @@ def prepare_draft_media(references):
     single_send = []
     media = []
     pages_remaining = MAX_DRAFT_PDF_PAGES
+    pdfs = pdf_work_of_draft()
     pdf_bytes_total = 0
     original_pdfs_fit = True
     for source, reference in enumerate(references, 1):
@@ -32558,33 +32387,34 @@ def prepare_draft_media(references):
         filename = f"reference-{source}.pdf"
         raw = decode_reference_data_url_bytes(reference, MAX_PDF_BYTES)
         try:
-            pages = render_pdf_pages_with_pdfium(raw, filename, pages_remaining, complete=True)
+            pages = pdf_page_copies(raw, pages_remaining, pdfs)
         except DraftBatchError as exc:
             raise DraftBatchError(exc.diagnostics["batch_failure_reason"], source=source,
                                   page=exc.diagnostics["page_number"],
-                                  diagnostics=(draft_pdf_limit_diagnostics(references)
+                                  diagnostics=(draft_pdf_limit_diagnostics(references, pdfs)
                                                if exc.diagnostics["batch_failure_reason"] == "pdf_page_limit"
-                                               else exc.diagnostics)) from None
+                                               else {**exc.diagnostics, "pdf_files": pdf_file_count(references)})) from None
+        except pdf_pages.PdfProgramNotStarted:
+            raise  # the server's fault, not the file's
         except Exception:
             raise DraftBatchError("pdf_render", source=source) from None
         pdf_bytes_total += len(raw)
         original_pdfs_fit &= len(raw) <= MAX_SINGLE_SEND_PDF_BYTES
         pages_remaining -= len(pages)
         single_send.append({"type": "input_file", "filename": filename, "file_data": url})
-        numbers = ", ".join(str(page["page"]) for page in pages)
+        numbers = ", ".join(map(str, range(1, len(pages) + 1)))
         single_send.append({
             "type": "input_text",
             "text": f"Rendered PDF page images follow for {filename} (pages {numbers}). "
                     "Use these images for visual layout, labels, dimensions, and render details; "
                     "the original PDF file remains attached for full document context.",
         })
-        for page in pages:
-            page_url = page["data_url"]
+        for number, page_url in enumerate(pages, 1):
             if validate_draft_media(page_url, MAX_RENDERED_PDF_PAGE_BYTES, stage="rendered_pdf_media") == "application/pdf":
                 draft_request_invalid("rendered_pdf_media", "invalid_media_format")
             image = {"type": "input_image", "image_url": page_url, "detail": "high"}
             single_send.append(image)
-            media.append((f"Reference {source}, PDF page {page['page']}", image))
+            media.append((f"Reference {source}, PDF page {number}", image))
 
     if (MAX_DRAFT_PDF_PAGES - pages_remaining <= MAX_RENDERED_PDF_PAGES
             and original_pdfs_fit and pdf_bytes_total <= MAX_DRAFT_INPUT_FILE_TOTAL_BYTES):
@@ -34122,7 +33952,7 @@ def draft_quote_basis(
             )
             return result
         except OpenAIAnalysisError as exc:
-            if draft_limit_message(exc.diagnostics.get("batch_failure_reason", "")):
+            if is_draft_limit(exc):
                 raise
             if exc.diagnostics.get("failure_boundary") == "request_validation":
                 validation_metadata = ai_failure_metadata(
@@ -43271,7 +43101,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             return True
         try:
             refuse_unusable_reference_files(quote_session_patch_source(payload).get("draft_files"))
-            message = quote_save_limit_message(payload, lambda: self.quote_files_held(payload))
+            message = quote_save_limit_message(payload, lambda: self.quote_files_held(payload), self.pdfs)
         except RequestBodyError as refused:
             self.send_json(refused_request_answer(refused), status=refused.status)
             return True
@@ -44128,6 +43958,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         return False
 
     def read_json(self) -> dict[str, Any]:
+        self.pdfs = pdf_pages.PdfWork(pdf_pages.FOR_A_REQUEST)  # the size check and the save count each PDF once
         if not is_json_content_type(self.headers.get("Content-Type", "")):
             raise RequestBodyError("Content-Type must be application/json.", status=415)
         length = int(self.headers.get("Content-Length") or 0)
@@ -44149,7 +43980,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             label_reference_files(payload)
         if needs_media_budget and (
             not isinstance(payload, dict)
-            or not reference_media_request_fits_budget(path, payload, length, lambda: self.quote_files_held(payload))
+            or not reference_media_request_fits_budget(path, payload, length, lambda: self.quote_files_held(payload), self.pdfs)
         ):
             raise RequestBodyError(too_large, status=413)
         if not isinstance(payload, dict):
@@ -44716,6 +44547,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     # The app starts as `python webapp/server.py`. The quote service imports webapp.server by name, so
-    # without this it would load a second copy with its own locks (PDFIUM_LOCK) and request contexts.
+    # without this it would load a second copy with its own locks and request contexts.
     sys.modules["webapp.server"] = sys.modules[__name__]
     raise SystemExit(main())
