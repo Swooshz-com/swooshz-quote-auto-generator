@@ -73,7 +73,9 @@ messages current by hand.
   - AN-07, QB-14 and QB-15: the agent by hand on the local made-up server. Their
     CI tests do not make them a `PASS`.
   - XP-07, LF-03 and LF-04: the owner.
-- **What no step does yet, and why.** Do these by hand on a test app:
+- **What the run leaves out, and why.** The owner decided that these lines stay
+  out of the run on live. The agent does them by hand on the test copy before
+  each release:
   - The 375 px width: the run has the desktop width only.
   - The lines of staff that need paid AI: the staff sign-in may use none in the
     run.
@@ -94,8 +96,8 @@ messages current by hand.
     service row, to keep the run short.
   - The rest: the page decides them, some together with the server (such as
     DB-10, ER-08, ER-10, ER-12 and TG-01), and CI tests both. Live serves the
-    page file that CI tested. DB-04, DB-05, DB-07, ER-10, ER-12 and the buttons
-    of PR-07 have no browser test in CI either.
+    page file that CI tested. Row 70 of issue #390 names those that have no
+    browser test in CI.
 - **Order:** top to bottom. Earlier sections make the quotes, profiles and
   references that later sections use.
 - **Role:** `A` admin, `S` staff (the operator role), `B` both. A `B` line runs
