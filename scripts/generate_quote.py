@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import bisect
 import copy
 import csv
 import datetime as dt
@@ -1598,17 +1599,13 @@ def cell_sort_key(cell: ET.Element) -> int:
 
 
 def get_or_create_row(sheet_data: ET.Element, row_number: int) -> ET.Element:
-    for row in sheet_data.findall(f"{NS_MAIN}row"):
-        if int(row.attrib.get("r", "0")) == row_number:
-            return row
+    """The sheet's row of this number, made in its place when there is none. The rows of a sheet are in order, so a few
+    of them tell where it is: read from the top for every cell, a long quote's Excel took minutes (#445)."""
+    place = bisect.bisect_left(sheet_data, row_number, key=row_sort_key)
+    if place < len(sheet_data) and row_sort_key(sheet_data[place]) == row_number:
+        return sheet_data[place]
     row = ET.Element(f"{NS_MAIN}row", {"r": str(row_number)})
-    rows = sheet_data.findall(f"{NS_MAIN}row")
-    insert_at = len(rows)
-    for index, existing in enumerate(rows):
-        if row_sort_key(existing) > row_number:
-            insert_at = index
-            break
-    sheet_data.insert(insert_at, row)
+    sheet_data.insert(place, row)
     return row
 
 
@@ -5413,8 +5410,9 @@ def libreoffice_pdf_export(xlsx_path: Path, pdf_path: Path, *, timeout: float = 
                 str(pdf_path.parent),
                 str(conversion_path),
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            # Not read: held open by a helper that hangs, they would keep the limit from ending it on Windows.
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             check=False,
             timeout=timeout,
         )
