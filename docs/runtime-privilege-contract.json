@@ -575,6 +575,12 @@
       "sequence_no": 20,
       "sha256": "4295c3813d58e1816b8ea825b83f209327eb79b5da61ba9c2d5d1b117295a52f",
       "tables": []
+    },
+    {
+      "path": "migrations/022_telemetry_gateway_provider_postgres.sql",
+      "sequence_no": 21,
+      "sha256": "d54bdadb12cbc6c63f3e018062de4ab95dd7fb5cc5b706a3f0bd54383b9b47a5",
+      "tables": []
     }
   ],
   "database_privileges": {

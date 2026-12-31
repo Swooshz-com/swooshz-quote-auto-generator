@@ -293,6 +293,8 @@ class ActivityRecordRefusalTest(unittest.TestCase):
                     if step != "draft":  # The canned analysis is empty; it only has to be sent and recorded.
                         self.assertNotIn(body.get("status"), {"blocked", "failed"}, body)
                     self.assertEqual((self.sends.call_count, self.records("ai_provider_attempt")), (number, number))
+                    self.assertEqual(self.sql("select provider from sqag_telemetry_events where event_type = 'ai_provider_attempt' "
+                                              "order by source_sequence desc limit 1"), [("openrouter",)])
             # The reference save adds its own two records, and the analysis the three of its run.
             self.assertEqual(self.records(), 9)
             self.assertEqual(self.sql("select next_source_sequence, high_watermark from sqag_telemetry_source_state"), [(10, 9)])

@@ -4,6 +4,7 @@ import datetime as dt
 import io
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -18,20 +19,31 @@ from webapp import server
 from webapp.forensics import (
     ForensicStore,
     SQLITE_TELEMETRY_EVENT_COLUMNS,
+    SQLITE_TELEMETRY_HEAD,
     SQLITE_TELEMETRY_HISTORICAL_009,
     SQLITE_TELEMETRY_INVALID,
+    SQLITE_TELEMETRY_SCRATCH_TABLES,
     SQLITE_TELEMETRY_SOURCE_STATE_COLUMNS,
     SQLITE_TELEMETRY_SUCCESSOR_010,
     TELEMETRY_EVENT_TYPES,
     TelemetryConflictError,
     TelemetryUnavailableError,
-    apply_telemetry_attempt_semantics_migration,
+    apply_sqlite_telemetry_migrations,
     classify_sqlite_telemetry_schema,
 )
+from webapp.postgres_migrations import apply_postgres_migrations
+from tests.disposable_database_mode import (
+    APP_MIGRATION_HEAD, DisposableDatabase, LIVE_MIGRATION_HEAD, bootstrap_settings, live_migrations, role_url,
+)
+from tests.gateway_test_support import (
+    install_mock_responses_transport, json_response, revise_line_reply, synthetic_configuration,
+)
+from tests.test_runtime_privilege_contract import postgres_test_enabled
 
 
 TELEMETRY_MIGRATION = ROOT / "migrations" / "009_telemetry_events.sql"
 TELEMETRY_ATTEMPT_MIGRATION = ROOT / "migrations" / "010_telemetry_attempt_semantics.sql"
+TELEMETRY_PROVIDER_MIGRATION = ROOT / "migrations" / "022_telemetry_gateway_provider.sql"
 FORENSIC_MIGRATION = ROOT / "migrations" / "004_generation_forensics_feedback_retention.sql"
 FIXED_NOW = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.timezone.utc)
 
@@ -41,7 +53,7 @@ def connection_with_telemetry() -> sqlite3.Connection:
     connection.row_factory = sqlite3.Row
     connection.executescript(FORENSIC_MIGRATION.read_text(encoding="utf-8"))
     connection.executescript(TELEMETRY_MIGRATION.read_text(encoding="utf-8"))
-    apply_telemetry_attempt_semantics_migration(connection)
+    apply_sqlite_telemetry_migrations(connection)
     return connection
 
 
@@ -53,6 +65,23 @@ def connection_with_historical_telemetry(migration_sql: str | None = None) -> sq
         migration_sql if migration_sql is not None else TELEMETRY_MIGRATION.read_text(encoding="utf-8")
     )
     return connection
+
+
+def connection_at_010() -> sqlite3.Connection:
+    connection = connection_with_historical_telemetry()
+    connection.executescript("begin immediate;\n" + TELEMETRY_ATTEMPT_MIGRATION.read_text(encoding="utf-8") + "\ncommit;")
+    return connection
+
+
+def insert_event(connection: sqlite3.Connection, values: dict[str, object]) -> None:
+    connection.execute(
+        "insert into sqag_telemetry_events ("
+        + ", ".join(SQLITE_TELEMETRY_EVENT_COLUMNS)
+        + ") values ("
+        + ", ".join("?" for _ in SQLITE_TELEMETRY_EVENT_COLUMNS)
+        + ")",
+        tuple(values[name] for name in SQLITE_TELEMETRY_EVENT_COLUMNS),
+    )
 
 
 def sentinel_event_values(event_id: str, source_sequence: int, *, null_optional: bool = False) -> dict[str, object]:
@@ -129,15 +158,7 @@ def seed_historical_telemetry_rows(connection: sqlite3.Connection) -> None:
         ("event-preserve-all", 7, False),
         ("event-preserve-null", 8, True),
     ):
-        values = sentinel_event_values(event_id, sequence, null_optional=null_optional)
-        connection.execute(
-            "insert into sqag_telemetry_events ("
-            + ", ".join(SQLITE_TELEMETRY_EVENT_COLUMNS)
-            + ") values ("
-            + ", ".join("?" for _ in SQLITE_TELEMETRY_EVENT_COLUMNS)
-            + ")",
-            tuple(values[name] for name in SQLITE_TELEMETRY_EVENT_COLUMNS),
-        )
+        insert_event(connection, sentinel_event_values(event_id, sequence, null_optional=null_optional))
     connection.commit()
 
 
@@ -188,12 +209,19 @@ def telemetry_database_snapshot(connection: sqlite3.Connection) -> tuple[object,
     return schema, temp_schema, events, source_state, foreign_keys
 
 
+def basis_chat_payload() -> dict[str, object]:
+    sections = [{"id": "platform", "title": "Platform", "lines": [{"tag": "Confirm", "text": "100mm raised platform"}]}]
+    return {"quote_basis_sections": sections, "quote_basis": server.quote_basis_from_sections(sections),
+            "basis_chat": {"question": "What does this mean?", "scope": "line", "field": "platform", "line_index": 0,
+                           "line": "Confirm: 100mm raised platform"}}
+
+
 class TelemetryMigrationAdmissionTest(unittest.TestCase):
     def assert_rejected_without_mutation(self, connection: sqlite3.Connection) -> None:
         self.assertEqual(classify_sqlite_telemetry_schema(connection), SQLITE_TELEMETRY_INVALID)
         before = telemetry_database_snapshot(connection)
         with self.assertRaisesRegex(RuntimeError, "invalid or drifted"):
-            apply_telemetry_attempt_semantics_migration(connection)
+            apply_sqlite_telemetry_migrations(connection)
         self.assertEqual(telemetry_database_snapshot(connection), before)
 
     def test_canonical_009_migrates_with_exact_mapping_and_all_field_preservation(self):
@@ -201,37 +229,69 @@ class TelemetryMigrationAdmissionTest(unittest.TestCase):
         try:
             seed_historical_telemetry_rows(connection)
             before = telemetry_database_snapshot(connection)
-            apply_telemetry_attempt_semantics_migration(connection)
+            apply_sqlite_telemetry_migrations(connection)
             after = telemetry_database_snapshot(connection)
-            self.assertEqual(classify_sqlite_telemetry_schema(connection), SQLITE_TELEMETRY_SUCCESSOR_010)
+            self.assertEqual(classify_sqlite_telemetry_schema(connection), SQLITE_TELEMETRY_HEAD)
             self.assertEqual(after[2], before[2])
             self.assertEqual(after[3], before[3])
             self.assertEqual(after[4], before[4])
-            self.assertIsNone(connection.execute(
-                "select 1 from sqlite_master where name = 'sqag_telemetry_events_010_legacy'"
-            ).fetchone())
             self.assertIsNone(connection.execute("pragma foreign_key_check").fetchone())
-
-            migration_sql = TELEMETRY_ATTEMPT_MIGRATION.read_text(encoding="utf-8")
-            import re
-
-            match = re.search(
-                r"insert\s+into\s+sqag_telemetry_events\s*\((.*?)\)\s*select\s*(.*?)\s*from\s+sqag_telemetry_events_010_legacy",
-                migration_sql,
-                re.IGNORECASE | re.DOTALL,
-            )
-            self.assertIsNotNone(match)
-            target_columns = tuple(part.strip() for part in match.group(1).split(","))
-            source_columns = tuple(part.strip() for part in match.group(2).split(","))
-            self.assertEqual(target_columns, SQLITE_TELEMETRY_EVENT_COLUMNS)
-            self.assertEqual(source_columns, SQLITE_TELEMETRY_EVENT_COLUMNS)
-            normalized = migration_sql.lower()
-            self.assertNotIn("select *", normalized)
-            self.assertNotIn("cast(", normalized)
-            self.assertNotIn("or ignore", normalized)
-            self.assertNotIn("replace", normalized)
+            self.assertEqual(connection.execute(
+                "select name from sqlite_master where name like '%_legacy'"
+            ).fetchall(), [])
+            for migration, scratch in zip((TELEMETRY_ATTEMPT_MIGRATION, TELEMETRY_PROVIDER_MIGRATION), SQLITE_TELEMETRY_SCRATCH_TABLES, strict=True):
+                with self.subTest(migration=migration.name):
+                    migration_sql = migration.read_text(encoding="utf-8")
+                    match = re.search(
+                        r"insert\s+into\s+sqag_telemetry_events\s*\((.*?)\)\s*select\s*(.*?)\s*from\s+" + scratch,
+                        migration_sql,
+                        re.IGNORECASE | re.DOTALL,
+                    )
+                    self.assertIsNotNone(match)
+                    target_columns = tuple(part.strip() for part in match.group(1).split(","))
+                    source_columns = tuple(part.strip() for part in match.group(2).split(","))
+                    self.assertEqual(target_columns, SQLITE_TELEMETRY_EVENT_COLUMNS)
+                    self.assertEqual(source_columns, SQLITE_TELEMETRY_EVENT_COLUMNS)
+                    normalized = migration_sql.lower()
+                    for word in ("select *", "cast(", "or ignore", "replace"):
+                        self.assertNotIn(word, normalized)
         finally:
             connection.close()
+
+    def test_each_older_file_learns_the_gateway_and_keeps_its_rows(self):
+        for state, opened in ((SQLITE_TELEMETRY_HISTORICAL_009, connection_with_historical_telemetry),
+                              (SQLITE_TELEMETRY_SUCCESSOR_010, connection_at_010)):
+            with self.subTest(state=state), contextlib.closing(opened()) as connection:
+                seed_historical_telemetry_rows(connection)
+                insert_event(connection, {**sentinel_event_values("event-old-direct-call", 9), "provider": "deepseek"})
+                connection.commit()
+                self.assertEqual(classify_sqlite_telemetry_schema(connection), state)
+                through_the_gateway = {**sentinel_event_values("event-gateway", 10), "provider": "openrouter"}
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "CHECK"):
+                    insert_event(connection, through_the_gateway)
+                connection.rollback()
+                # The check before a paid call finds such a database, and leaves nothing behind.
+                store = ForensicStore(connection, "workspace-checked", "pid-v1-checked")
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "CHECK"):
+                    store.require_telemetry_append()
+                before = telemetry_database_snapshot(connection)
+                apply_sqlite_telemetry_migrations(connection)
+                self.assertEqual(classify_sqlite_telemetry_schema(connection), SQLITE_TELEMETRY_HEAD)
+                self.assertEqual(telemetry_database_snapshot(connection)[2:], before[2:])
+                store.require_telemetry_append()
+                self.assertEqual(telemetry_database_snapshot(connection)[2:], before[2:])
+                insert_event(connection, through_the_gateway)
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "CHECK"):
+                    insert_event(connection, {**sentinel_event_values("event-unknown", 11), "provider": "unknown"})
+
+    def test_a_drifted_010_file_is_rejected(self):
+        for drift in ("drop index sqag_telemetry_events_actor_idx", "drop trigger sqag_telemetry_events_no_update",
+                      f"create table {SQLITE_TELEMETRY_SCRATCH_TABLES[-1]} (value text)"):
+            with self.subTest(drift=drift), contextlib.closing(connection_at_010()) as connection:
+                seed_historical_telemetry_rows(connection)
+                connection.execute(drift)
+                connection.commit()
+                self.assert_rejected_without_mutation(connection)
 
     def test_reordered_action_and_run_columns_are_rejected_before_mutation(self):
         historical_sql = TELEMETRY_MIGRATION.read_text(encoding="utf-8")
@@ -250,7 +310,7 @@ class TelemetryMigrationAdmissionTest(unittest.TestCase):
     def test_successor_missing_delete_guard_is_rejected(self):
         connection = connection_with_historical_telemetry()
         try:
-            apply_telemetry_attempt_semantics_migration(connection)
+            apply_sqlite_telemetry_migrations(connection)
             connection.execute("drop trigger sqag_telemetry_events_guard_delete")
             connection.commit()
             self.assert_rejected_without_mutation(connection)
@@ -274,7 +334,7 @@ class TelemetryMigrationAdmissionTest(unittest.TestCase):
         for schema in ("main", "temp"):
             connection = connection_with_historical_telemetry()
             try:
-                apply_telemetry_attempt_semantics_migration(connection)
+                apply_sqlite_telemetry_migrations(connection)
                 qualifier = "temp." if schema == "temp" else "main."
                 connection.execute(
                     f"create table {qualifier}SQAG_TELEMETRY_EVENTS_010_LEGACY (value text)"
@@ -366,7 +426,7 @@ class TelemetryMigrationAdmissionTest(unittest.TestCase):
                 side_effect=RuntimeError("injected post-copy verification failure"),
             ):
                 with self.assertRaisesRegex(RuntimeError, "injected post-copy"):
-                    apply_telemetry_attempt_semantics_migration(connection)
+                    apply_sqlite_telemetry_migrations(connection)
             self.assertEqual(telemetry_database_snapshot(connection), before)
             self.assertFalse(connection.in_transaction)
             self.assertEqual(classify_sqlite_telemetry_schema(connection), SQLITE_TELEMETRY_HISTORICAL_009)
@@ -383,7 +443,7 @@ class TelemetryMigrationAdmissionTest(unittest.TestCase):
                 side_effect=KeyboardInterrupt,
             ):
                 with self.assertRaises(KeyboardInterrupt):
-                    apply_telemetry_attempt_semantics_migration(connection)
+                    apply_sqlite_telemetry_migrations(connection)
             self.assertEqual(telemetry_database_snapshot(connection), before)
             self.assertFalse(connection.in_transaction)
             self.assertEqual(classify_sqlite_telemetry_schema(connection), SQLITE_TELEMETRY_HISTORICAL_009)
@@ -394,12 +454,12 @@ class TelemetryMigrationAdmissionTest(unittest.TestCase):
         connection = connection_with_historical_telemetry()
         try:
             seed_historical_telemetry_rows(connection)
-            apply_telemetry_attempt_semantics_migration(connection)
+            apply_sqlite_telemetry_migrations(connection)
             before = telemetry_database_snapshot(connection)
             connection.execute("create table caller_transaction (value text)")
             connection.execute("insert into caller_transaction values ('pending')")
             self.assertTrue(connection.in_transaction)
-            apply_telemetry_attempt_semantics_migration(connection)
+            apply_sqlite_telemetry_migrations(connection)
             self.assertEqual(telemetry_database_snapshot(connection), before)
             self.assertTrue(connection.in_transaction)
             connection.rollback()
@@ -414,7 +474,7 @@ class TelemetryMigrationAdmissionTest(unittest.TestCase):
             before = telemetry_database_snapshot(connection)
             self.assertTrue(connection.in_transaction)
             with self.assertRaisesRegex(RuntimeError, "active transaction"):
-                apply_telemetry_attempt_semantics_migration(connection)
+                apply_sqlite_telemetry_migrations(connection)
             self.assertEqual(telemetry_database_snapshot(connection), before)
             self.assertTrue(connection.in_transaction)
             connection.rollback()
@@ -427,7 +487,7 @@ class TelemetryMigrationAdmissionTest(unittest.TestCase):
             connection.execute("pragma foreign_keys = off")
             seed_historical_telemetry_rows(connection)
             self.assertEqual(connection.execute("pragma foreign_keys").fetchone()[0], 0)
-            apply_telemetry_attempt_semantics_migration(connection)
+            apply_sqlite_telemetry_migrations(connection)
             self.assertEqual(connection.execute("pragma foreign_keys").fetchone()[0], 0)
             self.assertIsNone(connection.execute("pragma foreign_key_check").fetchone())
         finally:
@@ -977,6 +1037,32 @@ class TelemetryProducerTest(unittest.TestCase):
                         tuple(malformed[column] for column in columns),
                     )
 
+    def test_a_gateway_record_takes_nothing_from_the_operation_in_progress(self):
+        """Its own lineage and attempt number, or none: a nested or finished operation of the same feature lends neither."""
+        operation = {"feature": "basis_chat", "provider": "openrouter", "model": "synthetic/basis-line",
+                     "retry_lineage_id": "retry-of-the-operation", "attempt_number": 3, "request_validation": True}
+        cases = (
+            ({"attempt_number": 1, "retry_lineage_id": "retry-own"}, ("ai_provider_attempt", 1, "retry-own")),
+            ({"attempt_number": 2}, ("ai_provider_attempt", 2, None)),
+            ({"attempt_number": 0, "retry_lineage_id": "retry-zero"}, ("validation", 0, "retry-zero")),
+            ({"retry_lineage_id": "retry-no-number"}, None),
+        )
+        with mock.patch.object(server, "forensic_store_for_auth_session", return_value=contextlib.nullcontext(self.store)), \
+                mock.patch.object(server.AI_LOG_TRACKING_CONTEXT, "transport_operation", operation, create=True):
+            for given, expected in cases:
+                with self.subTest(given=given):
+                    stored = server.append_ai_attempt_telemetry({"auth_mode": "platform"}, {
+                        "feature": "basis_chat", "provider": "openrouter", "model": "synthetic/basis-line", "status": "failed", **given})
+                    if expected is None:
+                        self.assertEqual(stored, {})
+                        continue
+                    event_type, attempt, lineage = expected
+                    self.assertEqual((stored["event_type"], stored["attempt_number"], stored["provider"], stored["model"]),
+                                     (event_type, attempt, "openrouter", None if attempt == 0 else stored["model"]))
+                    if lineage:
+                        self.assertEqual(stored["retry_lineage_id"], lineage)
+                    self.assertNotEqual(stored["retry_lineage_id"], operation["retry_lineage_id"])
+
     def test_transport_operation_clears_when_telemetry_append_fails(self):
         auth_session = {
             "auth_mode": server.INTERNAL_AUTH_MODE,
@@ -1040,14 +1126,11 @@ class TelemetryProducerTest(unittest.TestCase):
         self.assertNotIn("!!!", encoded)
 
     def test_new_invalid_configuration_preserves_prior_send_and_zero_send_rejection(self):
-        from tests.gateway_test_support import synthetic_configuration, install_mock_responses_transport
         install_mock_responses_transport(self)
         values=synthetic_configuration(credential="synthetic-key")
         auth_session={"auth_mode":server.INTERNAL_AUTH_MODE,"user":{"subject":"telemetry-test","account":"workspace-alpha","internal_role":"admin"}}
         failure=server.urllib.error.HTTPError("https://openrouter.ai/api/v1/responses",400,"private message",{},io.BytesIO(b'{}'))
-        sections=[{"id":"platform","title":"Platform","lines":[{"tag":"Confirm","text":"100mm raised platform"}]}]
-        chat={"quote_basis_sections":sections,"quote_basis":server.quote_basis_from_sections(sections),
-              "basis_chat":{"question":"What does this mean?","scope":"line","field":"platform","line_index":0,"line":"Confirm: 100mm raised platform"}}
+        chat=basis_chat_payload()
         with mock.patch.object(server,"read_dotenv_value",side_effect=values.get), mock.patch.dict(os.environ,{"APP_MODE":"local"}), mock.patch.object(server.urllib.request,"urlopen",side_effect=failure) as send, mock.patch.object(server,"write_local_log") as logs, mock.patch.object(server,"forensic_store_for_auth_session",return_value=contextlib.nullcontext(self.store)), server.ai_log_tracking_scope({},auth_session=auth_session):
             with self.assertRaises(server.OpenAIAnalysisError) as first:
                 server.request_configured_basis_chat(copy.deepcopy(chat))
@@ -1061,6 +1144,7 @@ class TelemetryProducerTest(unittest.TestCase):
         rows=[dict(row) for row in self.connection.execute("select event_type,event_status,attempt_number,retry_lineage_id,provider,model,usage_available,cost_available from sqag_telemetry_events order by source_sequence")]
         self.assertEqual([(r["event_type"],r["event_status"],r["attempt_number"]) for r in rows],[("ai_provider_attempt","failed",1),("validation","blocked",0)])
         self.assertNotEqual(rows[0]["retry_lineage_id"],rows[1]["retry_lineage_id"])
+        self.assertEqual([r["provider"] for r in rows],["openrouter"]*2)
         # Arbitrary gateway model configuration stays private; the historical public-label test is unchanged.
         self.assertIsNone(rows[0]["model"]);self.assertIsNone(rows[1]["model"])
         self.assertEqual((rows[1]["usage_available"],rows[1]["cost_available"]),(0,0))
@@ -1090,8 +1174,8 @@ class TelemetryProducerTest(unittest.TestCase):
             ).fetchone()
         )
 
-        apply_telemetry_attempt_semantics_migration(connection)
-        apply_telemetry_attempt_semantics_migration(connection)
+        apply_sqlite_telemetry_migrations(connection)
+        apply_sqlite_telemetry_migrations(connection)
         after = dict(
             connection.execute(
                 "select * from sqag_telemetry_events where event_id = ?",
@@ -1133,7 +1217,7 @@ class TelemetryProducerTest(unittest.TestCase):
             )
             self.assertTrue(connection.in_transaction)
             with self.assertRaisesRegex(RuntimeError, "active transaction"):
-                apply_telemetry_attempt_semantics_migration(connection)
+                apply_sqlite_telemetry_migrations(connection)
             self.assertTrue(connection.in_transaction)
             self.assertEqual(
                 connection.execute("select value from caller_state").fetchone()[0],
@@ -1142,13 +1226,13 @@ class TelemetryProducerTest(unittest.TestCase):
             connection.rollback()
             self.assertEqual(connection.execute("select value from caller_state").fetchall(), [])
 
-            apply_telemetry_attempt_semantics_migration(connection)
+            apply_sqlite_telemetry_migrations(connection)
             connection.execute(
                 "insert into caller_state (value) values (?)",
                 ("uncommitted-canonical-noop",),
             )
             self.assertTrue(connection.in_transaction)
-            apply_telemetry_attempt_semantics_migration(connection)
+            apply_sqlite_telemetry_migrations(connection)
             self.assertTrue(connection.in_transaction)
             connection.rollback()
             self.assertEqual(connection.execute("select value from caller_state").fetchall(), [])
@@ -1163,7 +1247,7 @@ class TelemetryProducerTest(unittest.TestCase):
             "attempt_number = 0 and purpose = 'request_validation')))"
         )
         with self.assertRaisesRegex(RuntimeError, "invalid or drifted"):
-            apply_telemetry_attempt_semantics_migration(connection)
+            apply_sqlite_telemetry_migrations(connection)
         connection.close()
 
     def test_feed_cursor_auth_tenant_binding_and_query_validation(self):
@@ -1234,6 +1318,56 @@ class TelemetryProducerTest(unittest.TestCase):
         self.connection.commit()
         with self.assertRaises(TelemetryUnavailableError):
             self.store.feed_telemetry_events()
+
+
+@unittest.skipUnless(postgres_test_enabled(), "real disposable PostgreSQL-17 service is not configured")
+class GatewayRecordOnPostgresTest(unittest.TestCase):
+    """An AI step on live's kind of storage, before and after migration 022 (#271 row 7)."""
+
+    def setUp(self):
+        install_mock_responses_transport(self)
+        self.database = DisposableDatabase(bootstrap_settings(), migration_head=LIVE_MIGRATION_HEAD)
+        self.addCleanup(self.database.drop)
+        self.database.create()
+        for name, value in (
+            ("configured_database_url", self.database.runtime_url), ("configured_storage_mode", "database"),
+            ("configured_app_mode", "local"), ("platform_workspace_id_from_auth_session", "workspace-gateway"),
+            ("platform_user_id_from_auth_session", "synthetic-user"), ("privacy_safe_audit_tracking_id", "actor-gateway"),
+        ):
+            self.enterContext(mock.patch.object(server, name, return_value=value))
+        values = synthetic_configuration(credential="synthetic-key")
+        self.enterContext(mock.patch.object(server, "read_dotenv_value", side_effect=values.get))
+        self.enterContext(mock.patch.object(server, "write_local_log"))
+        self.sends = self.enterContext(mock.patch.object(
+            server.urllib.request, "urlopen",
+            side_effect=lambda request, **_kwargs: json_response(json.loads(request.data)["model"], revise_line_reply("answer"))))
+
+    def ask(self):
+        with server.ai_log_tracking_scope({}, auth_session={"auth_mode": "platform"}):
+            return server.request_configured_basis_chat(basis_chat_payload())
+
+    def stored(self):
+        with server.postgres_storage_connection(self.database.runtime_url, expected_role=server.SQAG_RUNTIME_DATABASE_ROLE) as connection:
+            return [tuple(row[name] for name in ("event_type", "attempt_number", "provider", "source_sequence")) for row in connection.execute(
+                "select * from sqag_telemetry_events order by source_sequence").fetchall()]
+
+    def test_a_database_left_at_021_refuses_the_step_before_the_call_and_022_lets_it_through(self):
+        with self.assertRaises(server.SqagStorageAccessError) as refused:
+            self.ask()
+        self.sends.assert_not_called()
+        self.assertEqual(self.stored(), [])
+        logged = server.storage_refusal_log_details("ERR-SYNTHETIC", refused.exception, reason=refused.exception.reason)
+        self.assertEqual((logged["reason"], logged["error_type"]), ("telemetry_persistence_failed", "CheckViolation"))
+        self.assertTrue(logged["failure_site"][0].startswith("webapp/forensics.py:_append_telemetry_event_impl:"), logged)
+
+        with server.postgres_storage_connection(role_url(self.database.settings, "sqag_migrator", self.database.name),
+                                                expected_role=server.SQAG_MIGRATOR_DATABASE_ROLE) as connection:
+            applied = apply_postgres_migrations(connection, live_migrations(APP_MIGRATION_HEAD))
+            connection.commit()
+        self.assertEqual(applied["appliedNow"], ["022_telemetry_gateway_provider_postgres.sql"])
+        self.ask()
+        self.assertEqual(self.sends.call_count, 1)
+        self.assertEqual(self.stored(), [("ai_provider_attempt", 1, "openrouter", 1)])
 
 
 if __name__ == "__main__":

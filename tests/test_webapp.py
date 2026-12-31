@@ -34854,7 +34854,7 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
             try:
                 self.assertEqual(
                     forensic_module.classify_sqlite_telemetry_schema(connection),
-                    forensic_module.SQLITE_TELEMETRY_SUCCESSOR_010,
+                    forensic_module.SQLITE_TELEMETRY_HEAD,
                 )
             finally:
                 connection.close()
@@ -34885,7 +34885,7 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
             try:
                 self.assertEqual(
                     forensic_module.classify_sqlite_telemetry_schema(local_connection),
-                    forensic_module.SQLITE_TELEMETRY_SUCCESSOR_010,
+                    forensic_module.SQLITE_TELEMETRY_HEAD,
                 )
             finally:
                 local_connection.close()
