@@ -298,6 +298,16 @@ export class SyntheticQuoteRun {
     });
   }
 
+  // Quotes as they were saved while a colon before a number became a space ("22 00"), on the server for as long as this is
+  // true and in this page for good (#334).
+  async beforeKeptColons(on, page) {
+    await this.asBefore("kept-colons", on);
+    await page?.evaluate(() => {
+      const kept = cleanCustomerQuoteLineText;
+      cleanCustomerQuoteLineText = (value) => kept(kept(value).replace(/:\s*(?=[0-9])/g, " "));
+    });
+  }
+
   async asBefore(change, on) {
     const flag = path.join(this.runRoot, "before-" + change);
     await (on ? fs.writeFile(flag, "") : fs.rm(flag));

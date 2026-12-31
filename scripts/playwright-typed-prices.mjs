@@ -250,7 +250,7 @@ const parts = {
     await run.openDashboardQuote(page, id);
     await run.openPanel(page, "output");
     const excel = [{ amounts: { carpet: 144, vinyl: 110, door: 1000, chair: "Included", counter: LATER[1] }, totals: [1254, 112.86, 1366.86], currency: "SGD" }];
-    // Staff's own words for two rows, then their prices: new words ask for a price again.
+    // Staff's own words for one row and section for another, each with its price typed after them.
     for (const [line, field, value] of [["vinyl", "description", "Vinyl floor finish, matt"], ["vinyl", "unit_price_override", "11"], ["chair", "section", "Meeting corner"], ["chair", "unit_price_override", "Included"]]) {
       await staff.typeInOutput(page, line, field, value, { saved: false });
     }

@@ -399,6 +399,62 @@
       "bills": null
     },
     {
+      "id": "cq-note-time-kept",
+      "why": "a time staff type in Re stays as they typed it, also where the note is reopened (#334 row 57)",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "Loading bay to be reviewed",
+        "note": true
+      },
+      "staff": [
+        {
+          "at": "basis",
+          "quantity": "2 nos"
+        },
+        {
+          "at": "re",
+          "message": "add access from 22:00",
+          "reply": {
+            "text": "Loading bay to be reviewed, access from 22:00"
+          }
+        },
+        {
+          "at": "output",
+          "field": "price",
+          "value": "7"
+        }
+      ],
+      "bills": {
+        "quantity": 2,
+        "unit": "nos",
+        "description": "Loading bay to be reviewed, access from 22:00",
+        "price": 7
+      }
+    },
+    {
+      "id": "cq-scale-kept",
+      "why": "a scale at the start of a line is not its count, also where both are 1",
+      "line": {
+        "section": "Synthetic Structures",
+        "text": "1:50 bespoke site plan",
+        "quantity": 1,
+        "unit": "nos"
+      },
+      "staff": [
+        {
+          "at": "output",
+          "field": "price",
+          "value": "8"
+        }
+      ],
+      "bills": {
+        "quantity": 1,
+        "unit": "nos",
+        "description": "1:50 bespoke site plan",
+        "price": 8
+      }
+    },
+    {
       "id": "cq-note-numbers-in-words",
       "why": "numbers that are no size (a count of sentences, a time of day) in Re on a note staff sized: the size stays",
       "line": {

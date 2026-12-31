@@ -698,6 +698,184 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 line = self.revise(note, message, later)
                 self.assertEqual((line["text"], line["quantity"]), (later, 3))
 
+    def test_two_numbers_side_by_side_are_no_time(self):
+        """"Hall 5 36 sqm" is no 5:36 (#334 row 63)."""
+        for text, message, words in (
+                ("Hall 5 36 sqm carpet to be confirmed", "blue carpet for hall 5", "Hall 5 36 sqm blue carpet to be confirmed"),
+                ("Hall 5: 36 sqm carpet to be confirmed", "blue carpet for hall 5", "Hall 5: 36 sqm blue carpet to be confirmed"),
+                ("Phase 1 20 nos chairs to be confirmed", "phase 1 chairs are white", "Phase 1 20 nos white chairs to be confirmed"),
+                ("Booth 12: 30 sqm raised floor to be confirmed", "booth 12 floor in grey", "Booth 12: 30 sqm raised floor in grey")):
+            for size in ({"quantity": 3, "unit": "nos"}, {}):
+                with self.subTest(message=message, size=size):
+                    line = self.revise(self.drafted(text, **size), message, words)
+                    self.assertEqual((line["text"], line.get("quantity")), (words, size.get("quantity")))
+        # A note saved while 22:00 became "22 00" is still changed as before.
+        for message, words in (("make it white", "White access panels, from 22 00"), ("say access after 22:00", "Access panels, access after 22:00")):
+            with self.subTest(message=message):
+                line = self.revise(self.drafted("Access panels, from 22 00", quantity=3, unit="nos"), message, words)
+                self.assertEqual((line["text"], line["quantity"]), (words, 3))
+
+    def test_a_size_the_reply_only_writes_in_the_words_is_said_to_be_missing(self):
+        """No size is ever set from the words, so the reply is refused (#334 row 60)."""
+        panels, count = "Access panels to be reviewed", {"quantity": 3, "unit": "nos"}
+        note = self.drafted(panels, **count)
+        for message in ("make it 10 pcs", "make it 10 pcs and split it into 2 sentences", "make it 10", "10 panels", "make them white, 10 pcs"):
+            for words in ("Access panels (10 pcs). To be reviewed.", "10 white access panels. To be reviewed.", "Access panels, total 10 nos. To be reviewed.",
+                          "White access panels. To be reviewed, from 10 pm."):
+                with self.subTest(message=message, words=words):
+                    self.assert_refused(note, message, words)
+        self.assert_refused(note, "make the panels 10", "Access panels 10, to be reviewed")
+        self.assert_refused(note, "10 white ones", "White access panels, from 10 pm. To be reviewed.")
+        line = self.revise(note, "make it 10 pcs and split it into 2 sentences", "Access panels. To be reviewed.", quantity=10, unit="nos")
+        self.assertEqual((line["quantity"], line["unit"]), (10, "nos"))
+
+    def test_a_number_in_the_notes_words_does_not_answer_a_size(self):
+        """"Level 2" is no answer to "make it 2" (#334 row 64)."""
+        level, floor = "Lighting truss, level 2", "36 sqm floor area assumed"
+        for text, typed, message, words in (
+                (level, 3, "make it 2", level), (level, 3, "make it 2", "White lighting truss, level 2"), (level, 3, "2 nos", "Lighting truss"),
+                (level, None, "make it 2", "White lighting truss, level 2"), (floor, 3, "make it 36 sqm", "36 sqm floor area, white"),
+                (floor, None, "quote 36 sqm", "36 sqm floor area, white")):
+            with self.subTest(text=text, typed=typed, message=message):
+                size = {"quantity": typed, "unit": "nos"} if typed else {}
+                self.assert_refused(self.drafted(text, **size), message, words)
+
+    def test_a_number_that_names_a_place_or_a_part_is_wording(self):
+        panels, truss, hall = "Access panels to be reviewed", "Lighting truss, level 2", "Hall 5: 36 sqm carpet to be confirmed"
+        for text, message, words in (
+                (panels, "move it to level 5", "Access panels, level 5"), (panels, "it is on the 5th floor", "Access panels at level 5"),
+                (panels, "say they are 36 mm thick", "Access panels, 36 mm thick"), (panels, "mention two coats of paint", "Access panels, two coats of paint"),
+                (panels, "mention the booth is 6m x 6m", "Access panels, booth 6m x 6m"), (panels, "scale 1:50", "Access panels, scale 1:50"),
+                (panels, "access 9 to 5", "Access panels, 9 am to 5 pm"), (panels, "ready by 5 January", "Access panels, ready by 5 Jan"),
+                ("Hall carpet", "say it is in hall 5", "Hall 5 carpet"),
+                (truss, "white one at level 2", "White lighting truss, level 2"), (truss, "change level 2 to 3", "Lighting truss, level 3"),
+                (hall, "rename hall 5 to hall 6", "Hall 6: 36 sqm carpet to be confirmed"), (hall, "change 36 sqm to 40", "Hall 5: 40 sqm carpet to be confirmed"),
+                (hall, "the 36 sqm is provisional", "Hall 5: 36 sqm carpet, provisional"), (hall, "say 36 sqm needle punch", "Hall 5: 36 sqm needle punch carpet"),
+                (hall, "drop 36 sqm", "Hall 5 carpet to be confirmed")):
+            for size in ({"quantity": 3, "unit": "nos"}, {}):
+                with self.subTest(message=message, words=words, size=size):
+                    line = self.revise(self.drafted(text, **size), message, words)
+                    self.assertEqual((line["text"], line.get("quantity")), (words, size.get("quantity")))
+
+    def test_a_request_for_other_words_may_be_worded_another_way(self):
+        """The answer moves a number, or says it in other words: it names the same place or measures the same thing."""
+        panels, truss = "Access panels to be reviewed", "Lighting truss at level 2, to be confirmed"
+        hall, doors, count = "Hall 5: 36 sqm carpet to be confirmed", "Glass doors, client to confirm", {"quantity": 3, "unit": "nos"}
+        for text, message, words in (
+                (panels, "18mm plywood", "18mm plywood access panels to be reviewed"),
+                (panels, "600mm wide", "600mm wide access panels to be reviewed"),
+                (panels, "size is 600 x 900mm", "600 x 900mm access panels to be reviewed"),
+                (panels, "2.1m high", "2.1m high access panels to be reviewed"),
+                (panels, "make them 2.1m high", "Access panels 2.1mH to be reviewed"),
+                (panels, "height is 2.4m", "Access panels, 2.4m high, to be reviewed"),
+                (doors, "height 2.4m", "2.4m high glass doors, client to confirm"),
+                (truss, "hang it at 4.5m", "Lighting truss at level 2, hung at 4.5m, to be confirmed"),
+                # Each number of a list has the name in front of the first.
+                (panels, "for halls 5 and 6", "Access panels for halls 5 and 6, to be reviewed"),
+                (panels, "for halls 5 and 6", "Access panels for hall 5 and hall 6, to be reviewed"),
+                (panels, "between hall 5 and 6", "Access panels between hall 5 and 6, to be reviewed"),
+                (doors, "rooms 3, 5 and 7", "Glass doors for room 3, room 5 and room 7, client to confirm"),
+                (doors, "rooms 4 and 5", "Rooms 4 and 5 glass doors, client to confirm"),
+                # A name cut short, with its stop or without.
+                (panels, "booth no. 12", "Access panels for booth no. 12, to be reviewed"),
+                (panels, "booth no. 12", "Access panels, booth 12, to be reviewed"),
+                (doors, "unit no. 12", "Glass doors for unit 12, client to confirm"),
+                (doors, "revision 2", "Glass doors to rev. 2, client to confirm"),
+                (panels, "version 2 of the drawing", "Access panels per drawing v2, to be reviewed"),
+                (panels, "on the 5th floor", "5th floor access panels to be reviewed"),
+                (panels, "on the 5th floor", "Level 5 access panels to be reviewed"),
+                (panels, "24 hours notice", "Access panels to be reviewed with 24-hour notice"),
+                (panels, "2 hour fire rated", "2-hour fire-rated access panels to be reviewed"),
+                (panels, "13A socket next to it", "Access panels next to 13A socket, to be reviewed"),
+                (doors, "60 kg closers", "60kg closer glass doors, client to confirm"),
+                (panels, "each has 2 locks", "Access panels with 2 locks each, to be reviewed"),
+                (panels, "13A socket next to it", "Access panels with 13 amp socket next to them, to be reviewed"),
+                (panels, "to be reviewed on 12 March", "Access panels to be reviewed on March 12"),
+                (panels, "mention that 2 are spare", "Access panels to be reviewed (2 spare)"),
+                (doors, "the width is 900mm", "900mm wide glass doors, client to confirm"),
+                ("Access panels with 2 locks each", "2 locks in black each", "Access panels with 2 black locks each"),
+                (hall, "hall 6 instead of 5", "Hall 6: 36 sqm carpet to be confirmed"),
+                (hall, "swap 36 for 42", "Hall 5: 42 sqm carpet to be confirmed")):
+            with self.subTest(message=message, words=words):
+                line = self.revise(self.drafted(text, **count), message, words)
+                self.assertEqual((line["text"], line["quantity"], line["unit"]), (words, 3, "nos"))
+
+    def test_a_size_beside_such_a_request_is_still_missed(self):
+        panels, count = "Access panels to be reviewed", {"quantity": 3, "unit": "nos"}
+        for message, words in (
+                ("make it 10, for halls 5 and 6", "Access panels for halls 5 and 6, to be reviewed"),
+                ("make it 6 for halls 4 and 5", "Access panels for halls 4 and 5, to be reviewed (6 pcs)"),
+                ("10x 600mm panels", "10x 600mm access panels to be reviewed"),
+                ("10 white ones", "10 white access panels to be reviewed"),
+                ("bill it at 10 m", "10m long access panels to be reviewed"), ("make it 10 m", "10m access panels to be reviewed"),
+                ("make it 10pr", "10pr access panels to be reviewed"),
+                ("add a 4th panel, on the 5th floor", "5th floor access panels to be reviewed"),
+                ("make it 40 sqm", "Access panels, 40 sqm, to be reviewed"),
+                ("hang the frame at 6m", "6m access panels to be reviewed"),
+                # The number of a place and the same number again, for the size.
+                ("quote for hall 2 and 2 access panels please", "Access panels for hall 2, to be reviewed"),
+                ("for hall 2 and 2 sets", "Access panels for hall 2, to be reviewed"),
+                ("6 panels between grid 4 and 6", "Access panels between grids 4 and 6, to be reviewed")):
+            with self.subTest(message=message, words=words):
+                self.assert_refused(self.drafted(panels, **count), message, words)
+        self.assert_refused(self.drafted("Ten spotlights to be confirmed"), "add a 10th one, in white", "White ten spotlights to be confirmed")
+        # The size of the words or the size to bill: the message does not say.
+        self.assert_refused(self.drafted("Hall 5: 36 sqm carpet to be confirmed", **count), "it should be 40 sqm", "Hall 5: 40 sqm carpet to be confirmed")
+
+    def test_the_number_of_a_place_is_no_size(self):
+        """The 2 of "make it 10 for hall 2", where the answer has the 10 nowhere. With or without a time, however it is written."""
+        panels = "Access panels to be reviewed"
+        for size in ({"quantity": 3, "unit": "nos"}, {}):
+            note = self.drafted(panels, **size)
+            for asked, wrong in (("make it 10 for hall 2", 2), ("make it 10 nos for hall 2", 2), ("change to 10, at booth 4", 4), ("hall 2 needs 10", 2),
+                                 ("we need 10 on the 5th floor", 5), ("order 10, 18mm thick", 18), ("make it 10 for halls 2 and 4", 4)):
+                for time, words in (("", panels), (", access from 22:00", f"{panels}, access from 22:00"), (", access from 10pm", f"{panels}, access from 22:00"),
+                                    (", access 22:00 to 6 pm", f"{panels}, access 22:00 to 18:00")):
+                    with self.subTest(size=size, message=asked + time):
+                        self.assert_refused(note, asked + time, words, quantity=wrong, unit="nos")
+                        if size or not time:
+                            line = self.revise(note, asked + time, words, quantity=10, unit="nos")
+                            self.assertEqual((line["text"], line["quantity"], line["unit"]), (words, 10, "nos"))
+        for asked, wrong in (("it's 10 for hall 2", 2), ("20 white ones, order from supplier 3", 3), ("for zone 7 or 8 and 20 white ones", 8),
+                             ("level 5, 7x", 5), ("3 units, 900 x 2100mm", 900), ("qty 12, 240V lock", 240), ("on the 5th floor and 20 white ones", 5),
+                             ("8 panels, see dwg 14", 14), ("8 panels, 90 degree opening", 90), ("revision 3, 20 white ones", 3), ("qty 12 level 2 lobby", 2),
+                             ("20 white ones, rooms 3, 5 and 7", 5), ("it's 1, level 7", 7), ("it\u2019s 36 by 22 January", 22), ("\u6539\u621012\u4e2a, notice of 24 hours", 24), ("6 units, 3 coats of varnish", 3), ("make it 8 m, 48 hours notice", 48), ("we need 10 by 2 January", 2)):
+            with self.subTest(message=asked):
+                self.assert_refused(self.drafted(panels, quantity=4, unit="nos"), asked, panels, quantity=wrong, unit="nos")
+        # The size is the one staff ask for, whatever else they give a number.
+        for message, right in (("should be 5 not 3, 2 m high", 5), ("by 5 January quantity 2", 2), ("notice of 24 hours, 10 pcs", 10), ("supply 10, unit no. 12", 10),
+                               ("8 white ones, should be 2.4m tall", 8), ("total is 10, height 2.4m", 10), ("2 white ones, on the 5th floor", 2), ("mount at 1.2m, 10 white ones", 10), ("make the screens 6, 2 coats each", 6),
+                               ("for zones 7 or 8 and 6 instead of 3", 6), ("quote for the booth 36 pcs, 2 coats", 36),
+                               ("6 white ones, lot no. 9", 6), ("mount at 1.2m, qty 2", 2), ("make the panels 4, each 10 kg", 4), ("add a 4th panel, 10 hinges", 4)):
+            with self.subTest(message=message):
+                self.assertEqual(self.revise(self.drafted(panels, quantity=3, unit="nos"), message, panels, quantity=right, unit="nos")["quantity"], right)
+
+    def test_words_after_a_tag_word_are_kept(self):
+        """"; note:" would start a line of its own, on the page too, so the words stay behind a comma."""
+        door = {"id": "n1", "tag": "Include", "text": "Synthetic door", "quantity": 1, "unit": "nos", "confidence": 60}
+        panels, kept = self.drafted("Access panels to be reviewed", quantity=3, unit="nos"), []
+        for before in (door, panels):
+            for word in ("note", "extra", "exclude", "confirm", "Needs pricing"):
+                for rest in ("2 spare keys", "spare keys", "22:00 access"):
+                    with self.subTest(note=before.get("note"), word=word, rest=rest):
+                        line = self.revise(before, f"make it white; {word}: {rest}", f"White {before['text'].lower()}; {word}: {rest}")
+                        self.assertEqual((line["text"], line["tag"], line["quantity"]),
+                                         (f"White {before['text'].lower()}, {word}: {rest}", before["tag"], before["quantity"]))
+                        kept.append(line)
+        shown = run_harness(self, {"output_rows": [], "lines": [], "summaries": [], "read_lines": kept})["read_lines"]
+        self.assertEqual([line["text"] for line in shown], [line["text"] for line in kept])
+
+    def test_an_hour_is_never_the_size_of_a_line(self):
+        """On any line, however the time is written (#334 row 61). A size asked for beside it still counts."""
+        door = {"id": "n1", "tag": "Include", "text": "Synthetic door", "quantity": 1, "unit": "nos", "confidence": 60}
+        for time, hour in (("22:00", 22), ("22:00", 10), ("10 pm", 10), ("10pm", 10), ("9:30", 30)):
+            words = f"Synthetic door, open from {time}"
+            with self.subTest(time=time, hour=hour):
+                self.assert_refused(door, f"open from {time}", words, rule="number_unstated", quantity=hour)
+                self.assert_refused({**door, "text": words}, "make it blue", f"Blue {words}", rule="number_unstated", quantity=hour)
+                line = self.revise(door, f"make it {hour}, open from {time}", words, quantity=hour)
+                self.assertEqual((line["text"], line["quantity"]), (words, hour))
+
     def test_only_the_same_time_of_day_may_be_written_another_way(self):
         # Any line: the reply's own numbers must be stated, and 22:00 states 10 pm.
         door = {"id": "n1", "tag": "Include", "text": "Synthetic door", "quantity": 1, "unit": "nos", "confidence": 60}
