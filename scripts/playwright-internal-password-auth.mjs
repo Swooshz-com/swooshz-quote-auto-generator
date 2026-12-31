@@ -134,14 +134,14 @@ try {
   });
   assert.equal(await page.locator("#selectedPricingReferenceSummary").textContent(),
     "Selected. Continue to apply this pricing reference.");
-  assert.equal(await page.locator("#customerDetailsPanel [data-reference-basis-currency]").textContent(), "SGD");
-  assert.equal(await page.locator("#customerDetailsPanel [data-reference-basis-tax]").textContent(), "GST 9%");
+  assert.equal(await page.locator("#imageIntake [data-reference-basis-currency]").textContent(), "SGD");
+  assert.equal(await page.locator("#imageIntake [data-reference-basis-tax]").textContent(), "GST 9%");
   assert.equal(await page.evaluate(() => currentPricingReference()), null);
   await page.evaluate(() => resetPendingPricingReferenceSelection());
   assert.equal(await page.locator("#profileSelect").inputValue(), "");
   assert.equal(await page.locator("#selectedPricingReferenceSummary").textContent(), "Select a pricing reference.");
-  assert.equal(await page.locator("#customerDetailsPanel [data-reference-basis-currency]").textContent(), "-");
-  assert.equal(await page.locator("#customerDetailsPanel [data-reference-basis-tax]").textContent(), "-");
+  assert.equal(await page.locator("#imageIntake [data-reference-basis-currency]").textContent(), "-");
+  assert.equal(await page.locator("#imageIntake [data-reference-basis-tax]").textContent(), "-");
   const feedback = page.locator("#feedbackButton");
   assert.equal(await feedback.isVisible(), false);
   // The independent session response shape has no staff_identity field.

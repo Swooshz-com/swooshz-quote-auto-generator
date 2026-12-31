@@ -359,7 +359,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
       await surface.locator('[data-basis-section="' + pending.section + '"][data-basis-line-index="' + pending.index + '"][data-basis-tag="Exclude"]').click();
     }
     await page.locator("#sideNextButton").click();
-    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 90000 });
+    await goOnToOutput(page);
     await page.waitForFunction(() => !state.isPreparingOutput && !appIsBusy(), null, { timeout: 90000 });
     const priced = await page.evaluate(() => {
       const row = state.outputRows.find((entry) => entry.source_basis_line_id === "q-blank-graphic");

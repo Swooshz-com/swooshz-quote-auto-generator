@@ -99,6 +99,7 @@ async function referenceChangedInOpenQuote(flow, id, change, atNext = null, rate
   await run.openDashboardQuote(flow.page, id);
   await flow.idle();
   await flow.changeReference(change);
+  // Next on Customer always saves; Upload's goes on without a save when nothing changed there.
   await run.openPanel(flow.page, "customer");
   await flow.page.locator("#sideNextButton").click({ force: true }); // greyed once a save was refused, it still says why
   await flow.chooseReferenceAgain({ rate });
@@ -111,8 +112,8 @@ async function referenceChangedInOpenQuote(flow, id, change, atNext = null, rate
 async function confirmTells(flow, prices, when) {
   await run.openPanel(flow.page, "basis");
   await staff.decideAll(flow.page);
-  await run.confirm(flow.page);
-  await flow.page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel === "output" || !document.querySelector("#stepMessagePopup").hidden), null, { timeout: 60000 });
+  await run.confirm(flow.page, { goOn: false });
+  await flow.page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel !== "basis" || !document.querySelector("#stepMessagePopup").hidden), null, { timeout: 60000 });
   await staff.idle(flow.page);
   const seen = await flow.page.evaluate(() => ({ step: state.activeSidePanel, said: document.querySelector("#stepMessagePopupMessages").innerText.replace(/\s+/g, " ").trim() }));
   assert(seen.step === "basis" && prices.every(([line, price]) => seen.said.includes(NAMES[line]) && seen.said.includes(price)),
@@ -141,7 +142,7 @@ const parts = {
 
     // Staff give the quote a currency of its own and type the price in that one: every price is theirs, so with another
     // change of the reference the quote goes on from Next, once its rate is typed, and keeps its amounts. No Confirm is needed.
-    await run.openPanel(flow.page, "customer");
+    await run.openPanel(flow.page, "images");
     await flow.page.locator("#quoteCurrency").selectOption("GBP");
     await flow.page.locator("#quoteExchangeRate").fill("0.75");
     await flow.page.locator("#quoteExchangeRate").press("Tab");
@@ -177,14 +178,15 @@ const parts = {
     let asked = 0;
     // The refresh ends the first request itself: let go before it, its answer could finish that Confirm in the old page.
     await flow.page.route("**/api/line-items/normalize", (route) => { asked += 1; return asked > 1 ? route.continue() : undefined; });
-    await run.confirm(flow.page);
+    await run.confirm(flow.page, { goOn: false });
     await flow.page.waitForFunction(() => state.isPreparingOutput, null, { timeout: 30000 });
     for (let tries = 0; !asked && tries < 100; tries += 1) await flow.page.waitForTimeout(100);
     assert(asked, "Confirm did not ask for the prices");
     await flow.refresh();
-    await flow.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "output" && state.basisConfirmed, null, { timeout: 60000 })
+    await flow.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "customer" && state.basisConfirmed, null, { timeout: 60000 })
       .catch(async () => assert(false, "a Confirm did not go on after a refresh", await flow.page.evaluate(() => [state.activeSidePanel, stepMessagePopup.text])));
     await flow.page.unrouteAll({ behavior: "ignoreErrors" });
+    await run.finishDetails(flow.page);
     await staff.idle(flow.page);
     await checkOutput(flow, now, "at a Confirm refreshed half way");
 
@@ -455,10 +457,11 @@ async function long() {
   const confirm = async (name) => {
     await run.openPanel(page, "basis");
     const start = Date.now();
-    await run.confirm(page);
-    await page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel === "output" || !document.querySelector("#stepMessagePopup").hidden), null, { timeout: 120000 });
+    await run.confirm(page, { goOn: false });
+    await page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel === "customer" || !document.querySelector("#stepMessagePopup").hidden), null, { timeout: 120000 });
     seconds[name] = (Date.now() - start) / 1000;
     await staff.idle(page);
+    if (await page.evaluate(() => state.activeSidePanel === "customer")) await run.finishDetails(page);
     return page.evaluate(() => state.activeSidePanel);
   };
   const rows = async (price) => {

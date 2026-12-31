@@ -133,18 +133,6 @@ try {
     assert(await box.getAttribute("maxlength") === "2000", "Known details box has no 2,000 character limit");
     result.boxLabel = (await page.locator("label[for=knownDetails]").innerText()).split("\n")[0].trim();
     await page.locator("#sideNextButton").click();
-    await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-    for (const [selector, value] of [["#clientNameEditor", "Synthetic Known Details Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Synthetic Known Details"], ["#showName", "Synthetic Show"], ["#projectNumberEditor", "KD-" + Date.now().toString(36).toUpperCase()]]) await page.locator(selector).fill(value);
-    await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
-    await page.locator("#sideNextButton").click();
-    await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
-    const preset = await page.locator("#presetSelect option").evaluateAll((options, id) => options.map((o) => o.value).find((value) => value.startsWith("profile:" + id + ":")), profileId);
-    await page.locator("#presetSelect").selectOption(preset);
-    await page.locator("#loadPresetButton").click();
-    await page.locator("#confirmProfileLoadButton").click();
-    await page.locator("#headerLogoInput").setInputFiles({ name: "known-details-synthetic-logo.png", mimeType: "image/png", buffer: await noisePng(page, 240, 96) });
-    for (const [selector, value] of [["#headerDetailsEditor", "Synthetic Quote Company | Singapore"], ["#quoteCompanyNameEditor", "Synthetic Quote Company"], ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]]) await page.locator(selector).fill(value);
-    await page.locator("#sideNextButton").click();
     await page.locator("#analysisConfirmStartButton").click();
     await page.locator("#quoteBasisPanel").waitFor({ state: "visible", timeout: 90000 });
     await page.waitForFunction(() => state.quoteBasisSections.flatMap((section) => section.lines || []).length > 0 && !appIsBusy(), null, { timeout: 90000 });
@@ -188,14 +176,10 @@ try {
       assert(JSON.stringify(draft.lines.filter((text) => text.includes("Booth size from Known details"))) === JSON.stringify([note]), "resize note is not the one expected", draft.lines);
       assert(draft.sizeState.decision?.decision === "applied" && draft.sizeState.decision?.booth_size === `${size} sqm`, "Apply was not recorded", draft.sizeState);
     };
-    // As staff would: edit the box in References, save the Customer step again, return to the basis.
+    // As staff would: edit the box on Upload, return to the basis.
     const editKnownDetails = async (text, area) => {
       await page.locator('button[data-side-panel="images"]').click();
       await page.locator("#knownDetails").fill(text);
-      await page.locator('button[data-side-panel="customer"]').click();
-      await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-      await page.locator("#sideNextButton").click();
-      await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
       await page.locator('button[data-side-panel="basis"]').click();
       await page.locator("#quoteBasisPanel").waitFor({ state: "visible" });
       const scenario = JSON.parse(await fs.readFile(scenarioPath, "utf8"));

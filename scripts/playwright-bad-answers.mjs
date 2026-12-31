@@ -106,7 +106,7 @@ async function confirmPricing() {
     const before = await basis(page);
     let answered = 0;
     await page.route(`**${path}`, (route) => { answered += 1; return answer(route); });
-    await run.confirm(page);
+    await run.confirm(page, { goOn: false });
     await free(page);
     const after = await basis(page);
     const message = await said(page) || await dialog(page);
@@ -115,7 +115,7 @@ async function confirmPricing() {
     let confirmsLater = true;
     // After a lost selection answer staff reopen the saved quote; any other Confirm is pressed again.
     if (path === NORMALIZE && !after.confirmed) {
-      await run.confirm(page);
+      await run.confirm(page, { goOn: false });
       await free(page);
       detail.later = await basis(page);
       confirmsLater = detail.later.confirmed && lines.every((line) => detail.later.output.includes(line.id));
@@ -135,7 +135,7 @@ async function confirmPricing() {
   // A line X'd and ticked back in goes through the selection request, whose answer carries every row too.
   await confirmCase("selectionFewerRows", "/api/quote-sessions/pricing-selections", fewerRows, async (page) => {
     await run.tag(page, "spotlight", "Exclude");
-    await run.openPanel(page, "quote_company");
+    await run.openPanel(page, "images");
     await idle(page);
     await run.openPanel(page, "basis");
     await run.tag(page, "spotlight", "Include");
@@ -145,18 +145,22 @@ async function confirmPricing() {
     await run.buildToBasis(page);
     await run.tag(page, "spotlight", "Exclude");
     await run.tickOpenLines(page);
-    await run.confirm(page);
+    await run.confirm(page, { goOn: false });
+    await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 60000 });
     await free(page);
     const after = await basis(page);
-    check("confirmWithAnExcludedLine", after.confirmed && after.panel === "output" && after.output.includes("carpet") && !after.output.includes("spotlight"), after);
+    check("confirmWithAnExcludedLine", after.confirmed && after.panel === "customer" && after.output.includes("carpet") && !after.output.includes("spotlight"), after);
   }));
   // A row the server leaves out on purpose is named in `unquoted_line_ids`, and that answer is whole: Confirm goes on. The
   // server leaves out a row with no text, price or pricing keyword, so the spotlight row is sent without them and the
-  // server's own answer names it.
+  // server's own answer names it. It does so for a quote with its own company profile (a new one's rows are made from its
+  // Quote Basis lines), so this is the Confirm after Quote Company.
   await scenarioStep("confirmWithARowTheServerLeavesOut", () => withPage(async (page) => {
     await run.buildToBasis(page);
     await run.tickOpenLines(page);
+    await run.confirm(page);
     await idle(page);
+    await run.openPanel(page, "basis");
     const named = [];
     await page.route(`**${NORMALIZE}`, async (route) => {
       const body = route.request().postDataJSON();
@@ -167,10 +171,11 @@ async function confirmPricing() {
       named.push(...(data.unquoted_line_ids || []));
       return route.fulfill({ response: answer, json: data });
     });
-    await run.confirm(page);
+    await run.confirm(page, { goOn: false });
+    await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 60000 });
     await free(page);
     const after = await basis(page);
-    check("confirmWithARowTheServerLeavesOut", named.includes("spotlight") && after.confirmed && after.panel === "output"
+    check("confirmWithARowTheServerLeavesOut", named.includes("spotlight") && after.confirmed && after.panel === "customer"
       && after.output.includes("carpet"), { named, after });
   }));
 }
@@ -181,23 +186,16 @@ async function backFromAnUnfinishedQuote() {
     await page.locator("#newQuoteButton").click();
     await page.locator("#imageInput").setInputFiles([{ name: "render.png", mimeType: "image/png", buffer: await run.png(page, 400, 300) }]);
     await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+    await page.locator("#knownDetails").fill("Unfinished synthetic project");
     await page.locator("#sideNextButton").click();
-    await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-    const customer = [["#clientNameEditor", "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"],
-      ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Unfinished synthetic project"],
-      ["#showName", "Synthetic Show"], ["#projectNumberEditor", "SQ-" + Date.now().toString(36).toUpperCase()]];
-    for (const [selector, value] of customer) await page.locator(selector).fill(value);
-    await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
-    await page.locator("#sideNextButton").click();
-    await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
+    await page.locator("#analysisConfirmCancelButton").click();
     await idle(page);
-    await run.openPanel(page, "images");
     await page.locator("#fileList .file-item button").first().click();
     await page.waitForFunction(() => !state.images.length, null, { timeout: 15000 });
     await idle(page);
   };
   const leaving = (page) => page.evaluate(() => ({ view: state.activeAppView, quote: state.quoteSessionId || "",
-    title: String(elements.projectTitle?.value || "").trim(), stored: Object.keys(localStorage).some((key) => key.startsWith("swooshz_quote_session_v2:")) }));
+    title: String(elements.knownDetails?.value || "").trim(), stored: Object.keys(localStorage).some((key) => key.startsWith("swooshz_quote_session_v2:")) }));
   const onServer = async (page, id) => (await page.request.get(`${run.server.baseUrl}/api/quote-sessions/${id}`)).status() === 200;
   const PATTERN = "**/api/quote-sessions/*";
   // What the dialog says and the reference the page logged for the answer it could not read.
@@ -663,9 +661,10 @@ async function settingsSaves() {
 
   const profiles = async () => {
     const PROFILE = "Synthetic new profile";
-    await templatesRun.buildToBasis(page, { startAnalysis: false });
-    await page.locator("#analysisConfirmCancelButton").click();
-    await templatesRun.openPanel(page, "quote_company");
+    await templatesRun.buildToBasis(page);
+    await templatesRun.tickOpenLines(page);
+    await templatesRun.confirm(page, { goOn: false });
+    await templatesRun.finishDetails(page, { toOutput: false });
     await eachAnswer("profileSave", {
       start: async () => { if (!await page.locator("#profileNameModal").isVisible()) await askSave(PROFILE); },
       method: "POST", pattern: "**/api/settings/profiles", extra: { noProfile: json(200, { status: "saved" }), profileWithoutId: json(200, { status: "saved", profile: { label: PROFILE } }) },

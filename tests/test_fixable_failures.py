@@ -10,12 +10,12 @@ from webapp.error_codes import ERROR_CODES, JOB_CODES, REASON_CODES, coded_answe
 
 REFERENCE = {"error_reference": "ERR-0BAD5170"}
 LEAD = "Pricing review required: "
-CHANGED = LEAD + ("the pricing reference changed after this quote took its prices. On the Customer step, choose the pricing reference, "
+CHANGED = LEAD + ("the pricing reference changed after this quote took its prices. On the Upload step, choose the pricing reference, "
                   "then press Next. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.")
-GONE = LEAD + ("this quote's pricing reference is no longer available. On the Customer step, choose another pricing reference, "
+GONE = LEAD + ("this quote's pricing reference is no longer available. On the Upload step, choose another pricing reference, "
                "then press Next. This clears the Quote Basis and Output, so analyse again after it.")
 GONE_NO_OTHER = LEAD + ("this quote's pricing reference is no longer available. Ask an admin to add a pricing reference, then open this "
-                        "quote in a new tab and choose it on the Customer step. This clears the Quote Basis and Output, so analyse again "
+                        "quote in a new tab and choose it on the Upload step. This clears the Quote Basis and Output, so analyse again "
                         "after it.")
 OTHER = LEAD + "saved quote commercial state requires review before generation."
 REVIEW_CODE = " Code: PRICING_REFERENCE_UNAVAILABLE."
@@ -26,6 +26,8 @@ const REVIEW_CONSTANTS = ["PICKED_REFERENCE_GONE_SOURCE", "ERROR_CODES", "GENERI
   "QUOTE_COMMERCIAL_REVIEW_LEAD", "QUOTE_COMMERCIAL_REVIEW_REASONS", "QUOTE_SAVE_CONFLICT_MESSAGE", "UNRESOLVED_BASIS_LINES_MESSAGE",
   "PRICING_REFERENCE_SOURCES", "PRICING_REFERENCE_ID_RE", "AI_ANALYSIS_BLOCKED_TITLE", "ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON",
   "MISSING_PRICING_REFERENCES_MESSAGE", "COMMERCIAL_DETAILS_REASON", "VIEW_ONLY_FILE_REASON", "VIEW_ONLY_NO_BASIS_REASON", "VIEW_ONLY_NO_OUTPUT_REASON", "BLOCKED_STEP_CODES"];
+// These quotes have their analysis, so Upload's button reads Next; "Start Analysis" is covered by the rendered tests.
+globalThis.uploadNextName = () => "Next";
 const REVIEW_FUNCTIONS = [...HELPERS, "quoteCommercialReviewText", "anotherPricingReferenceListed", "quoteCommercialReviewRequired", "quoteCommercialReviewIdentity",
   "objectHasExactKeys", "normalizeQuoteCommercialReview", "serverQuoteCommercialReviewFromResponse", "blockedStepCode"];
 const CHOICE_FUNCTIONS = ["pricingReferenceChoiceIsOwed", "pickedPricingReference", "pendingPricingReferenceSelection",
@@ -131,7 +133,7 @@ class ChangedReferenceWordsTest(unittest.TestCase):
         said = run_page(self, REVIEW_PAGE + r"""
 console.log(JSON.stringify(input.map(([reason, count]) => {
   const out = {};
-  const state = { quoteCommercialReview: review(reason), pricingReferences: references(count), activeSidePanel: "customer",
+  const state = { quoteCommercialReview: review(reason), pricingReferences: references(count), activeSidePanel: "images",
     pricingReferenceId: "synthetic-reference", pricingReferenceSource: "company" };
   const stubs = { state, renderMessages: (messages) => { if (messages.length) out.popup = messages[0]; }, setResultStatus() {}, clearAiFailureBanner() {},
     isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value), safeQuoteSessionErrorReference: () => "",
@@ -175,11 +177,11 @@ console.log(JSON.stringify(input.map((reason) => load(REVIEW_CONSTANTS, REVIEW_F
         cases = [(0, "pricing_reference_unavailable", "", none), (2, "pricing_reference_unavailable", "", GONE), (2, "", "", "Choose a pricing reference, then press Next."),
                  (1, "pricing_reference_digest_mismatch", "", CHANGED), (1, "pricing_reference_digest_mismatch", "synthetic-reference", ""), (2, "pricing_reference_unavailable", "gone", GONE)]
         said = run_page(self, REVIEW_PAGE + r"""
-console.log(JSON.stringify(input.map(([count, reason, picked]) => load([...REVIEW_CONSTANTS, "CHOOSE_PRICING_REFERENCE_MESSAGE"],
-  [...REVIEW_FUNCTIONS, ...CHOICE_FUNCTIONS, "customerNextBlockReason"], { state: { quoteCommercialReview: reason ? review(reason) : null, pricingReferences: references(count),
+console.log(JSON.stringify(input.map(([count, reason, picked]) => load(REVIEW_CONSTANTS,
+  [...REVIEW_FUNCTIONS, ...CHOICE_FUNCTIONS, "missingDetailsReason", "uploadBlockReason"], { state: { quoteCommercialReview: reason ? review(reason) : null, pricingReferences: references(count),
     pricingReferenceSelectionIntent: picked ? { id: picked, source: "company" } : null }, isPlainObject: (value) => Boolean(value) && typeof value === "object",
-    hasReferenceFilesForNavigation: () => true, pendingPricingReference: () => null, currentPricingReference: () => null, customerDetailsBlockReason: () => "", unusedCurrencyReason: () => "" },
-  "customerNextBlockReason")())));
+    hasReferenceFilesForNavigation: () => true, pendingPricingReference: () => null, currentPricingReference: () => null, missingUploadFields: () => [], unusedCurrencyReason: () => "" },
+  "uploadBlockReason")({ pressed: true }))));
 """, [case[:3] for case in cases])
         self.assertEqual(said, [words for *_, words in cases])
 

@@ -223,7 +223,7 @@ async function ticked() {
   await tickPart(page, "a");
   await readDialog(page, "after the ticks");
   same(await savedLines(page), fits, "refused ticks were saved");
-  await run.openPanel(page, "customer");
+  await run.openPanel(page, "images");
   await readDialog(page, "at a change of step");
   await run.openPanel(page, "basis");
   await readDialog(page, "back at Quote Basis");
@@ -258,6 +258,7 @@ async function worded() {
   await analyse(page);
   await readDialog(page, "after the analysis");
   await run.openPanel(page, "images");
+  await readDialog(page, "at a change of step");
   assert(!(await onPage(page)).upload.includes("too long"), "the Upload step says it");
   await (await logoutSays(page)).anyway();
   return {};

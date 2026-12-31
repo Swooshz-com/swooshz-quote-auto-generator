@@ -302,14 +302,14 @@ async function beside(checks) {
   run.companyPreset = company;
   await run.buildToBasis(page, { details: { ...DETAILS, customer: "Synthetic Other Customer" } });
   const other = await flow.quoteId();
-  await run.openPanel(page, "customer");
-  await page.locator("#showName").fill("Synthetic typed last");
+  await run.openPanel(page, "images");
+  await page.locator("#knownDetails").fill("Synthetic typed last");
   await page.locator("#backToDashboardButton").click();
   await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
   await nextAddress(checks);
   const second = await duplicateQuote(page, source.id);
   checks.expect([second.view, second.step, second.said.startsWith(LEAVES_OUT), second.said.endsWith(NEEDS_PROFILE)], ["quote", "output", true, true], `the copy's notes did not reach staff together (${second.said})`);
-  checks.expect((await checks.quote(other)).customer_summary.show_name, "Synthetic typed last", "the change typed in the quote that was open is lost");
+  checks.expect((await checks.quote(other)).draft_state.quoteDetails.project.known_details, "Synthetic typed last", "the change typed in the quote that was open is lost");
   checks.expect((await onPage(page)).quote, second.id, "another quote is on the page");
 }
 

@@ -167,7 +167,7 @@ export class QuoteFlow {
     const before = await quote();
     assert(why || await this.page.evaluate(() => unresolvedConfirmLines().length) > 0, "no line is undecided");
     await this.page.locator("#sideNextButton").click({ force: true }); // a greyed Confirm still answers with its reason
-    await this.page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel === "output" || !document.querySelector("#stepMessagePopup").hidden),
+    await this.page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel !== "basis" || !document.querySelector("#stepMessagePopup").hidden),
       null, { timeout: 60000 });
     await this.idle();
     const seen = await this.page.evaluate(() => ({ step: state.activeSidePanel,
@@ -486,27 +486,31 @@ export class QuoteFlow {
   }
 
   // The server refused a step because the pricing reference changed. The message says how to go on, and these are its steps:
-  // the list on Customer shows no reference until staff choose one, then Next. rate: for a quote in a currency of its own
+  // the list on Upload shows no reference until staff choose one, then Next. rate: for a quote in a currency of its own
   // whose reference went to another one: Next asks for the rate between the two, and goes on once it is typed.
   async chooseReferenceAgain({ rate = "" } = {}) {
     await this.page.waitForFunction(() => !appIsBusy() && quoteCommercialReviewRequired(), null, { timeout: 60000 });
     await this.idle();
+    // A quote that has no result yet goes on to its analysis.
+    const analysed = await this.page.evaluate(() => quoteHasDerivedResults());
+    const next = analysed ? "Next" : "Start Analysis";
     const said = await this.page.locator("#stepMessagePopupMessages:visible, #excelGeneratingModal:visible").allInnerTexts();
-    assert(said.some((words) => words.includes("the pricing reference changed after this quote took its prices. On the Customer step, choose the pricing reference, then press Next. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.")),
+    assert(said.some((words) => words.includes(`the pricing reference changed after this quote took its prices. On the Upload step, choose the pricing reference, then press ${next}. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.`)),
       "the message does not say how to go on with a changed pricing reference", said);
     if (await this.page.locator("#excelGeneratingModal").isVisible()) await this.page.locator("#excelGeneratingCloseButton").click();
-    await this.run.openPanel(this.page, "customer");
+    await this.run.openPanel(this.page, "images");
     same(await this.page.evaluate(() => [elements.profileSelect.value, elements.profileSelect.selectedOptions[0]?.text]), ["", "Choose a pricing reference"],
       "the pricing reference list does not ask staff to choose");
     await this.page.locator("#profileSelect").selectOption("company::synthetic-reference");
     await this.page.locator("#sideNextButton").click();
     if (rate) {
-      await this.page.locator("#stepMessagePopupMessages").getByText("Complete Customer details: Exchange rate above 0.").waitFor({ timeout: 60000 });
+      await this.page.locator("#stepMessagePopupMessages").getByText("Complete Upload details: Exchange rate above 0.").waitFor({ timeout: 60000 });
       await this.page.locator("#quoteExchangeRate").fill(rate);
       await this.page.locator("#quoteExchangeRate").press("Tab");
       await this.page.locator("#sideNextButton").click();
     }
-    await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
+    if (analysed) await this.page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "basis", null, { timeout: 60000 });
+    else await this.page.locator("#analysisConfirmStartButton").waitFor({ timeout: 60000 });
     await this.idle();
   }
 

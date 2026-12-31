@@ -38,15 +38,13 @@ const shown = (page) => page.evaluate(() => ({
 }));
 const waits = (seen) => seen.wait === `${READING} The analysis can start when it has been read.` && !seen.confirmOpen && !seen.running;
 const bothFiles = (sent) => JSON.parse(sent).payload.images.map((image) => image.name).join() === `upload-reads-render.png,${SECOND}`;
-// A new quote with every step filled in, its second picture chosen but not read, on Quote Company.
+// A new quote on Upload, its second picture chosen but not read.
 const readyWhileReading = async (page, options) => {
   await run.buildToBasis(page, { startAnalysis: false });
   await page.keyboard.press("Escape");
-  await run.openPanel(page, "images");
   const release = await holdReads(page, options);
   await choose(page);
   const chosen = await shown(page);
-  await run.openPanel(page, "quote_company");
   return { release, chosen };
 };
 // The questions of a first analysis answered with Enter, a file chosen before that but not read.

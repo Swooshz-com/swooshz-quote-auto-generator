@@ -25,9 +25,9 @@ class CustomerCheckpointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         proof = json.loads(result.stdout)
         self.assertEqual(proof["ai"], "switched off")
-        # Each Next that has something to save sends one save: no editor open, reference B, the three refused
-        # acknowledgements, the late one, a fresh quote, Next after Cancel and the accepted reference change.
-        self.assertEqual(proof["synthetic_session_save_requests"], 9)
+        # Each Next that has something to save sends one save: no editor open, reference B on Upload and then its Customer,
+        # the three refused acknowledgements, the late one, a fresh quote, Next after Cancel and the accepted reference change.
+        self.assertEqual(proof["synthetic_session_save_requests"], 10)
         self.assertGreaterEqual(len(proof["controls"]), 16)
         print(result.stdout, end="")
 

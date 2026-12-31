@@ -162,6 +162,7 @@ export class SyntheticQuoteRun {
     this.saves = new QuoteSaveCounter();
     this.refused = new RefusedAnswers();
     this.clients = new WeakMap();
+    this.later = new WeakMap(); // what buildToBasis was told of the steps after Confirm
   }
 
   // storage "sqlite" keeps quotes with their owners in a database, as live does; "database" is live's own modes on the
@@ -362,25 +363,47 @@ export class SyntheticQuoteRun {
   }
 
   // Dashboard to Quote Basis, as staff do it. startAnalysis false stops at the analysis confirmation, before it starts.
-  // loadCompany false picks the company in the list without pressing Load, as staff may: the quote stays a new quote
-  // (not one with its own commercial terms), which the server prices by rebuilding Output from Quote Basis.
-  // details: what a customer's files must repeat, for a check that reads them: { customer, project, projectNumber, date,
-  // terms, notes }; terms and notes are lists, left empty without it. atCustomer runs with Customer filled in, before its Next,
-  // and atCompany with Quote Company filled in.
-  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [], loadCompany = true, details = {}, atCustomer = async () => {}, atCompany = async () => {} } = {}) {
+  // atUpload runs with the files and Known details in, before Upload's own Next (Start Analysis): the prices stand there.
+  // The rest is for finishDetails, which confirm() goes on with: loadCompany false picks the company in the list without
+  // pressing Load, as staff may: the quote stays a new quote (not one with its own commercial terms), which the server prices
+  // by rebuilding Output from Quote Basis. details: what a customer's files must repeat, for a check that reads them:
+  // { customer, project, projectNumber, date, terms, notes }; terms and notes are lists, left empty without it. atCustomer
+  // runs with Customer filled in, before its Next, and atCompany with Quote Company filled in.
+  async buildToBasis(page, { knownDetails = "", startAnalysis = true, references = [], atUpload = async () => {}, ...later } = {}) {
+    this.later.set(page, later);
     await page.locator("#newQuoteButton").click();
     await page.locator("#imageIntake").waitFor({ state: "visible" });
     await page.locator("#imageInput").setInputFiles([{ name: this.name + "-render.png", mimeType: "image/png", buffer: await this.png(page, 800, 600) }, ...references]);
     await page.locator("#fileList .file-item").nth(references.length).waitFor({ state: "visible" });
     if (knownDetails) await page.locator("#knownDetails").fill(knownDetails);
-    await this.nextStep(page, "#customerDetailsPanel");
-    const customer = [["#clientNameEditor", details.customer || "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"],
-      ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", details.project || "Synthetic Project"], ["#showName", "Synthetic Show"],
-      ["#projectNumberEditor", details.projectNumber || "SQ-" + Date.now().toString(36).toUpperCase()]];
-    for (const [selector, value] of customer) await page.locator(selector).fill(value);
-    await page.locator("#quoteDate").fill(details.date || new Date().toISOString().slice(0, 10));
-    await atCustomer();
+    await atUpload();
+    await page.locator("#sideNextButton").click();
+    await page.locator("#analysisConfirmStartButton").waitFor({ state: "visible", timeout: 30000 });
+    if (!startAnalysis) return;
+    await page.locator("#analysisConfirmStartButton").click();
+    await this.basisReady(page);
+  }
+
+  // From Customer, where Confirm lands, to Output: fills in what the quote still misses. toOutput false stops with Quote
+  // Company filled in.
+  async finishDetails(page, { toOutput = true } = {}) {
+    const { loadCompany = true, details = {}, atCustomer = async () => {}, atCompany = async () => {} } = this.later.get(page) || {};
+    await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 60000 });
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+    if (await page.evaluate(() => missingCustomerFields().length)) {
+      const customer = [["#clientNameEditor", details.customer || "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"],
+        ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", details.project || "Synthetic Project"], ["#showName", "Synthetic Show"],
+        ["#projectNumberEditor", details.projectNumber || "SQ-" + Date.now().toString(36).toUpperCase()]];
+      for (const [selector, value] of customer) await page.locator(selector).fill(value);
+      await page.locator("#quoteDate").fill(details.date || new Date().toISOString().slice(0, 10));
+      await atCustomer();
+    }
     await this.nextStep(page, "#quoteCompanyPanel");
+    if (await page.evaluate(() => missingQuoteCompanyFields().length)) await this.fillCompany(page, { loadCompany, details, atCompany });
+    if (toOutput) await this.nextStep(page, "#outputSidePanel");
+  }
+
+  async fillCompany(page, { loadCompany = true, details = {}, atCompany = async () => {} } = {}) {
     const preset = this.companyPreset
       || await page.locator("#presetSelect option").evaluateAll((options, id) => options.map((option) => option.value).find((value) => value.startsWith("profile:" + id + ":")), profileId);
     await page.locator("#presetSelect").selectOption(preset);
@@ -402,13 +425,6 @@ export class SyntheticQuoteRun {
       if (await page.locator(selector).evaluate((element) => !String(element.value ?? element.innerText ?? "").trim())) await page.locator(selector).fill(value);
     }
     await atCompany();
-    await page.locator("#sideNextButton").click();
-    if (!startAnalysis) {
-      await page.locator("#analysisConfirmStartButton").waitFor({ state: "visible", timeout: 30000 });
-      return;
-    }
-    await page.locator("#analysisConfirmStartButton").click();
-    await this.basisReady(page);
   }
 
   async basisReady(page) {
@@ -452,10 +468,12 @@ export class SyntheticQuoteRun {
     }
   }
 
-  async confirm(page) {
+  // Confirm Quotation Basis, which lands on Customer, and on to Output unless goOn is false.
+  async confirm(page, { goOn = true } = {}) {
     const reason = await page.evaluate(() => basisConfirmBlockReason());
     assert(reason === "", "the basis cannot be confirmed", reason);
     await page.locator("#sideNextButton").click();
+    if (goOn) await this.finishDetails(page);
   }
 
   // Until the quote is whole; picturesFollow: as soon as staff can work on it, its pictures still on their way.

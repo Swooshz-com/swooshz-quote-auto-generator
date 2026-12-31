@@ -38,10 +38,7 @@ const quoteId = (page) => page.evaluate(() => state.quoteSessionId);
 const onlyPosts = (handler) => (route) => (route.request().method() === "POST" ? handler(route) : route.fallback());
 // A quote with its lines ticked and saved, by the page itself and again with the step staff leave.
 const savedQuoteReady = async (page) => {
-  await cases.quoteReady(page);
-  await run.openPanel(page, "customer");
-  await settled(page);
-  await run.openPanel(page, "basis");
+  await cases.finishedQuote(page, "basis");
 };
 const otherTab = (page) => LogoutPage.otherWindow(run, page);
 
@@ -65,7 +62,7 @@ async function saving() {
 
   await testCase("theLastChangeIsSavedFirst", async (page) => {
     const logout = new LogoutPage(page);
-    await cases.quoteReady(page);
+    await cases.finishedQuote(page);
     const id = await quoteId(page);
     await typeCustomer(page, "Logout Synthetic Customer");
     const pressed = await logout.press();
@@ -76,7 +73,7 @@ async function saving() {
   // The server refuses the save, which the page has said already: the question says why, Cancel keeps the change, and once it answers Logout saves it.
   await testCase("aSaveTheServerFailsIsAsked", async (page) => {
     const logout = new LogoutPage(page);
-    await cases.quoteReady(page);
+    await cases.finishedQuote(page);
     const id = await quoteId(page);
     await page.route(SAVES, onlyPosts(json(503, { status: "failed", errors: ["Synthetic outage"] })));
     await typeCustomer(page, "Kept Synthetic Customer");
@@ -100,7 +97,7 @@ async function saving() {
 
   await testCase("logOutAnywayLosesOnlyWhatWasNamed", async (page) => {
     const logout = new LogoutPage(page);
-    await cases.quoteReady(page);
+    await cases.finishedQuote(page);
     const id = await quoteId(page);
     const before = (await savedQuote(id)).quoteDetails.client.name;
     await page.route(SAVES, onlyPosts(json(503, { status: "failed", errors: ["Synthetic outage"] })));
@@ -187,7 +184,7 @@ async function saving() {
   // The sign-in has already ended: staff still choose whether this browser keeps the work for the next sign-in.
   await testCase("anEndedSignInIsAsked", async (page) => {
     const logout = new LogoutPage(page);
-    await cases.quoteReady(page);
+    await cases.finishedQuote(page);
     const id = await quoteId(page);
     await typeCustomer(page, "Ended Synthetic Customer");
     await page.context().clearCookies();
@@ -210,10 +207,7 @@ async function saving() {
 
   await testCase("aPriceStaffAreStillTypingIsAsked", async (page) => {
     const logout = new LogoutPage(page);
-    await cases.quoteReady(page);
-    await page.locator("#sideNextButton").click();
-    await page.waitForFunction(() => state.activeSidePanel === "output" && state.outputRows.length && !appIsBusy(), null, { timeout: 60000 });
-    await settled(page);
+    await cases.finishedQuote(page, "output");
     await page.locator('#pricingMatchesBody [data-output-edit-field="unit_price_override"]').first().dblclick();
     await page.locator('#pricingMatchesBody [data-output-editor-field="unit_price_override"]').fill("not a price");
     const asked = await logout.press();
@@ -222,7 +216,7 @@ async function saving() {
     return { ok: logout.asks(asked, LAST_CHANGES, /\S/) && cancelled.typed === "not a price" && cancelled.signedIn, detail: { asked, cancelled } };
   });
 
-  // Pictures and details on Upload are first saved on the Customer step.
+  // Pictures and details on Upload are first saved when Start Analysis is pressed.
   await testCase("aNewQuoteOnUploadIsAsked", async (page) => {
     const logout = new LogoutPage(page);
     await page.locator("#newQuoteButton").click();
@@ -235,7 +229,7 @@ async function saving() {
     const cancelled = { files: await page.evaluate(() => state.images.length), ...await logout.stays() };
     await logout.press();
     await logout.anyway();
-    return { ok: empty === 0 && logout.asks(asked, LAST_CHANGES, "A new quote is first saved on the Customer step.") && !asked.saves
+    return { ok: empty === 0 && logout.asks(asked, LAST_CHANGES, "A new quote is first saved when you press Start Analysis on Upload.") && !asked.saves
       && cancelled.files === 1 && cancelled.signedIn && !(await logout.leftBehind()).length, detail: { asked, cancelled } };
   }, { expectedStarts: 0 });
 }
@@ -355,10 +349,11 @@ async function aiWork() {
         backIn: Boolean(draft.lineItems.find((row) => row.source_basis_line_id === target)?.reincluded_catalog_selection) };
     };
     await run.tag(page, target, "Exclude");
-    await run.openPanel(page, "customer");
+    await run.openPanel(page, "images");
     await settled(page);
     await run.openPanel(page, "basis");
     const excluded = await onServer();
+    lineSaves.length = 0;
     await run.tag(page, target, "Include");
     await settled(page);
     const ticked = await onServer();

@@ -172,9 +172,9 @@ try {
       original.on("pageerror", (error) => run.pageErrors.push(error.message));
       await original.setExtraHTTPHeaders({ "X-Forwarded-For": "198.51.100.43" });
       await signIn(original, run.server.baseUrl);
-      await run.buildToBasis(original, { details: { customer: "Synthetic Duplicated Customer" } });
+      await run.buildToBasis(original, { knownDetails: "Synthetic duplicated quote" });
       await idle(original);
-      const shown = async (page) => ({ ...await view(page), step: await page.evaluate(() => state.activeSidePanel), customer: await page.evaluate(() => elements.clientName.value),
+      const shown = async (page) => ({ ...await view(page), step: await page.evaluate(() => state.activeSidePanel), typed: await page.evaluate(() => elements.knownDetails.value),
         lines: await page.locator("#basisReviewSurface li[data-basis-key]").allInnerTexts(), dialog: await dialogTitle(page) });
       const before = await shown(original);
       const [copy] = await Promise.all([own.waitForEvent("page", { timeout: 30000 }), worker.evaluate(async () => {
@@ -192,7 +192,7 @@ try {
       const same = (tab) => JSON.stringify(tab) === JSON.stringify(before);
       result.browsersDuplicate = { before, opened, left, refreshed, copyRefreshed };
       check("browsersOwnDuplicateOpensDashboard", before.view === "quote" && before.quote && onDashboard(opened) && onDashboard(copyRefreshed), result.browsersDuplicate);
-      check("browsersOwnDuplicateLeavesOriginalTab", before.step === "basis" && before.customer === "Synthetic Duplicated Customer" && before.lines.length > 0
+      check("browsersOwnDuplicateLeavesOriginalTab", before.step === "basis" && before.typed === "Synthetic duplicated quote" && before.lines.length > 0
         && before.files > 0 && same(left) && same(refreshed), result.browsersDuplicate);
     } finally {
       await own.close();
@@ -204,7 +204,7 @@ const saveLineChange = async (page, lineId, tag) => {
   const before = await page.evaluate(() => state.pricingDraftVersion);
   if (await page.evaluate(() => state.activeSidePanel) !== "basis") await run.openPanel(page, "basis");
   await run.tag(page, lineId, tag);
-  await run.openPanel(page, "quote_company");
+  await run.openPanel(page, "images");
   await idle(page);
   const after = await page.evaluate(() => state.pricingDraftVersion);
   if (!after || after === before) throw new Error(`the other computer's ${lineId} change was not saved`);
@@ -504,6 +504,8 @@ const saveLineChange = async (page, lineId, tag) => {
     const out = result.formattedBox = {};
     try {
       await run.buildToBasis(tab, { knownDetails: "Formatted box quote" });
+      await run.tickOpenLines(tab);
+      await run.confirm(tab);
       await idle(tab);
       const quote = (await view(tab)).quote;
       const savedWith = (test) => tab.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/quote-sessions"

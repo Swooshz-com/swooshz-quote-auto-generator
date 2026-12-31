@@ -100,41 +100,30 @@ async function messages(checks) {
   await page.locator("#imageInput").setInputFiles([{ name: "render.png", mimeType: "image/png", buffer: await checks.run.png(page, 800, 600) }]);
   await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
   await next();
-  await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+  await page.locator("#analysisConfirmStartButton").waitFor({ state: "visible" });
+  await page.locator("#analysisConfirmCancelButton").click();
   checks.expect(await page.evaluate(() => [quoteCommercialReviewRequired(), state.pricingReferenceId]), [false, "synthetic-reference"], "a refreshed new quote has lost its pricing reference");
   await checks.flow.toDashboard();
 
-  // start-4: an admin deleted the company profile. A first analysis and a Re-Analyse are refused before their start window.
+  // An admin deleted the company profile. An analysis needs none (#732): a Re-Analyse runs, and the quote's own steps ask for
+  // another profile.
   const synthetic = checks.run.companyPreset;
-  const noProfile = /^AI analysis blocked\. Choose a company profile/;
-  const refusedAtOnce = async (how) => {
-    checks.expect([noProfile.test(await checks.said()), await page.locator("#analysisConfirmStartButton").isVisible()], [true, false], `${how} without a company profile opens its start window`);
-    if (await checks.said()) await page.locator("#stepMessagePopupClose").click();
-    else if (await page.locator("#analysisConfirmCancelButton").isVisible()) await page.locator("#analysisConfirmCancelButton").click();
-  };
   await checks.makeProfile();
   const id = await checks.finished();
   await checks.flow.toDashboard();
-  await checks.run.buildToBasis(page, { details: DETAILS, startAnalysis: false });
-  await page.locator("#analysisConfirmCancelButton").click();
-  await checks.flow.idle();
   await checks.deleteProfile();
   await checks.flow.refresh();
-  await checks.run.openPanel(page, "quote_company");
-  await next();
-  await refusedAtOnce("A first analysis");
-  await checks.flow.toDashboard();
   const kept = await checks.keeps(id, { files: true });
-  await checks.open(id, "basis");
-  await page.locator("#analyseAgainButton").click();
-  await refusedAtOnce("Re-Analyse");
-  // The quote itself opens and is read as before.
-  await checks.run.openPanel(page, "quote_company");
-  await next();
+  await checks.open(id, "quote_company");
   await page.waitForFunction(() => !appIsBusy());
-  checks.expect([await checks.said(), await page.evaluate(() => state.activeSidePanel)], ["", "basis"], "Next in Quote Company does not go on to the results");
+  checks.expect(await checks.said(), "", "a quote whose company profile was deleted says something when it is read");
   await checks.flow.toDashboard();
-  await kept("a refused Re-Analyse and reading the quote");
+  await kept("reading the quote");
+  await checks.open(id, "basis");
+  await checks.reanalyse();
+  await checks.run.basisReady(page);
+  checks.expect(await checks.said(), "", "Re-Analyse without a company profile is refused");
+  await checks.flow.toDashboard();
 
   checks.run.companyPreset = synthetic;
   await checks.run.buildToBasis(page, { details: DETAILS, startAnalysis: false });
@@ -156,10 +145,10 @@ async function messages(checks) {
     if (await checks.said()) await page.locator("#stepMessagePopupClose").click();
   }
   await checks.flow.refresh();
+  // The quote has no Quote Basis, so after a refresh it is on Upload, whose button starts the analysis again.
+  checks.expect(await page.evaluate(() => [state.activeSidePanel, elements.sideNextButton.textContent]), ["images", "Start Analysis"], "after a refresh a quote whose analysis failed cannot start another");
+  checks.expect(await page.evaluate(() => basisConfirmBlockReason()), "There is no quotation basis to confirm yet. Press Re-Analyse to run the analysis.", "Confirm would ask for decisions on no rows");
   await next();
-  checks.expect(/no quotation basis to confirm yet\. Press Re-Analyse/.test(await checks.said()), true, "after a refresh Confirm asks for decisions on no rows");
-  if (await checks.said()) await page.locator("#stepMessagePopupClose").click();
-  await page.locator("#analyseAgainButton").click();
   await page.locator("#analysisConfirmStartButton").click();
   await checks.run.basisReady(page);
   await checks.run.tickOpenLines(page);
@@ -242,7 +231,7 @@ async function noReference(checks) {
   await page.locator("#sideNextButton").click({ force: true });
   await page.waitForTimeout(1500);
   const said = await checks.said();
-  checks.expect(said, "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote. Code: PRICING_REFERENCE_UNAVAILABLE.",
+  checks.expect(said, "AI analysis blocked. No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote. Code: PRICING_REFERENCE_UNAVAILABLE.",
     "Next in Upload does not say that no pricing reference exists");
 }
 

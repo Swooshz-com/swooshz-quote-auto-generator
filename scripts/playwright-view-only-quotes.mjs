@@ -221,7 +221,8 @@ try {
   await run.openDashboardQuote(admin, generatedId);
   let seen = await view(admin);
   assert(seen.panel === "output" && Object.values(seen.rail).every((value) => value === "open"), "a generated quote of another user does not open all its steps", seen);
-  for (const panel of ["images", "customer", "quote_company", "basis", "output"]) await readStep(admin, panel);
+  for (const panel of ["images", "basis", "customer", "quote_company", "output"]) await readStep(admin, panel);
+  assert(await admin.evaluate(() => ["Synthetic Customer", "Synthetic Project"].every((text) => document.querySelector("#customerDetailsPanel").textContent.includes(text))), "the Customer step does not read");
   result.output = await admin.locator("#pricingMatchesBody").innerText();
   assert(result.output.includes("synthetic carpet tile") && result.output.includes("518.40"), "the Output rows do not read", result.output);
   const cell = admin.locator('#pricingMatchesBody [data-output-price-entry="quote"]').first();
@@ -240,7 +241,7 @@ try {
   assert((await admin.locator("#basisReviewSurface").innerText()).includes("synthetic printed wall graphic"), "Quote Basis does not read");
   // Next moves on without saving, from every step.
   await run.openPanel(admin, "images");
-  for (const panel of ["customer", "quote_company", "basis", "output"]) {
+  for (const panel of ["basis", "customer", "quote_company", "output"]) {
     await admin.locator("#sideNextButton").click();
     await admin.waitForFunction((name) => state.activeSidePanel === name, panel, { timeout: 10000 });
   }
@@ -292,19 +293,19 @@ try {
   await run.openDashboardQuote(admin, draftId);
   seen = await view(admin);
   assert(seen.panel === "basis" && seen.rail.output === "This quote has no Output yet.", "a draft of another user does not open at Quote Basis", seen);
-  // Next there is greyed, and a press says why on screen, every press, also after the X (#250, PR 587 G2 L3).
+  await readStep(admin, "quote_company");
+  // Next on Quote Company, before Output, is greyed, and a press says why on screen, every press, also after the X (#250, PR 587 G2 L3).
   for (const press of [1, 2]) {
     await admin.locator("#sideNextButton").click({ force: true });
     await admin.waitForFunction(() => !document.querySelector("#stepMessagePopup").hidden, null, { timeout: 5000 }).catch(() => {});
     const said = await admin.evaluate(() => ({ panel: state.activeSidePanel, greyed: elements.sideNextButton.getAttribute("aria-disabled"),
       shown: !document.querySelector("#stepMessagePopup").hidden, text: document.querySelector("#stepMessagePopupMessages").innerText.trim() }));
-    assert(said.shown && said.text === "This step is blocked. This quote has no Output yet. Code: STATE_CONFLICT." && said.panel === "basis" && said.greyed === "true",
+    assert(said.shown && said.text === "This step is blocked. This quote has no Output yet. Code: STATE_CONFLICT." && said.panel === "quote_company" && said.greyed === "true",
       "Next on a view-only quote with no Output does not say why, press " + press, said);
     result.viewOnlyNextWithoutOutput = said.text;
     await admin.locator("#stepMessagePopupClose").click();
   }
-  for (const panel of ["images", "customer", "quote_company", "basis"]) await readStep(admin, panel);
-  assert(await admin.evaluate(() => ["Synthetic Customer", "Synthetic Project"].every((text) => document.querySelector("#customerDetailsPanel").textContent.includes(text))), "the Customer step does not read");
+  for (const panel of ["images", "basis", "customer", "quote_company"]) await readStep(admin, panel);
   await toDashboard(admin);
   assert(!writes.length, "opening another user's quote wrote something", writes);
   const after = { generated: await detail(operator, generatedId), draft: await detail(operator, draftId) };
@@ -365,6 +366,10 @@ try {
   await readStep(admin, "customer");
   await toDashboard(admin);
   await run.openDashboardQuote(admin, ownId);
+  await run.tickOpenLines(admin);
+  await run.tag(admin, "vo-edging", "Custom");
+  await run.confirm(admin, { goOn: false });
+  await admin.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 60000 });
   await editCustomerAddress(admin, "Synthetic own address after viewing");
   const newQuote = async () => {
     await admin.locator("#newQuoteButton").click();
@@ -384,9 +389,13 @@ try {
     Object.fromEntries(differs.map((id) => [id, [afterOwn[id], afterView[id]]])));
   await admin.locator("#imageInput").setInputFiles({ name: "view-only-new-render.png", mimeType: "image/png", buffer: await run.png(admin, 800, 600) });
   await admin.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+  await admin.locator("#knownDetails").fill("Synthetic new details after viewing");
   await admin.locator("#sideNextButton").click();
-  await admin.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-  await editCustomerAddress(admin, "Synthetic new address after viewing");
+  await admin.locator("#analysisConfirmCancelButton").click();
+  await idle(admin);
+  const newId = await admin.evaluate(() => state.quoteSessionId);
+  assert((await detail(admin, newId)).session.draft_state.quoteDetails.project.known_details === "Synthetic new details after viewing", "a New Quote after a view-only quote was not saved");
+  await toDashboard(admin);
 
   // 5. Staff see no more than before: not the admin's quote, and their own opens for editing.
   assert((await detail(operator, ownId)).status === 404 && !(await shown(operator)).includes(ownId), "an operator can see the admin's quote");

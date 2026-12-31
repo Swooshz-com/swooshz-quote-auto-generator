@@ -74,7 +74,7 @@ class RefusedRequestsTest(unittest.TestCase):
 
     def test_a_refused_analysis_says_the_same_after_a_refresh(self):
         words = json.loads(self.run_case("start", {**self.server_refusals(), **OTHER_REFUSALS}))
-        self.assertEqual(words["rate 0"], "AI analysis blocked. Enter an exchange rate above 0 on the Customer step. Code: NEEDS_INPUT.")
+        self.assertEqual(words["rate 0"], "AI analysis blocked. Enter an exchange rate above 0 on the Upload step. Code: NEEDS_INPUT.")
         self.assertEqual(words["started before"], "AI analysis failed. This analysis was already started once, and its result is no longer "
                          "there. Start the analysis again: it is a new AI run and is charged. Code: IDEMPOTENCY_CONFLICT.")
         self.assertEqual(words["page out of date"], "AI analysis failed. This page is out of date. Refresh it, then try again. Code: CSRF_INVALID.")

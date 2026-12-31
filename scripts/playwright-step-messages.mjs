@@ -115,19 +115,6 @@ try {
   await close();
   await page.evaluate(() => syncControlStates());
   check(!(await popup(page)).shown, "a closed blocked message came back without a press");
-  await page.evaluate(() => setSidePanel("quote_company", { force: true }));
-  const signatory = await page.locator("#companySignatoryEditor").innerText();
-  await page.locator("#companySignatoryEditor").fill("");
-  for (const width of [1280, 375]) {
-    await page.setViewportSize({ width, height: 900 });
-    await pressBlocked(`Quote Company at ${width} px`, /^This step is blocked\. Complete Quote Company details before starting analysis: .+ Code: NEEDS_INPUT\.$/);
-  }
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.locator("#companySignatoryEditor").fill(signatory);
-  await idle(page);
-  await gone("Quote Company");
-  await page.evaluate(() => setSidePanel("basis", { force: true }));
-  check(!(await popup(page)).shown && !(await popup(page)).banner, "Quote Basis says it is blocked with nothing missing", await popup(page));
   // Confirm, its rows decided one by one.
   await next.click({ force: true });
   check((await popup(page)).onScreen, "Confirm is not refused on screen");
@@ -159,6 +146,19 @@ try {
   await run.confirm(page);
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
   await idle(page);
+  // Quote Company's Next with a box emptied.
+  await run.openPanel(page, "quote_company");
+  const signatory = await page.locator("#companySignatoryEditor").innerText();
+  await page.locator("#companySignatoryEditor").fill("");
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 900 });
+    await pressBlocked(`Quote Company at ${width} px`, /^This step is blocked\. Complete Quote Company details before opening Output: .+ Code: NEEDS_INPUT\.$/);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.locator("#companySignatoryEditor").fill(signatory);
+  await idle(page);
+  await gone("Quote Company");
+  await run.openPanel(page, "output");
 
   // Output's own warnings keep their spacing: 8 px between boxes, 14 px before the table, hidden when there are none.
   const warningLayout = await page.evaluate(() => {
@@ -316,12 +316,10 @@ try {
   // (#250); it used to be switched off, so a press said nothing. A new quote in another browser of the same staff member,
   // its own client for the per-minute save limit, so this page saves no more than before.
   const customerPage = await run.signedInPage({ address: "192.0.2.26" });
-  await customerPage.locator("#newQuoteButton").click();
-  await customerPage.locator("#imageIntake").waitFor({ state: "visible" });
-  await customerPage.locator("#imageInput").setInputFiles([{ name: "customer-render.png", mimeType: "image/png", buffer: await run.png(customerPage, 800, 600) }]);
-  await customerPage.locator("#fileList .file-item").first().waitFor({ state: "visible" });
-  await customerPage.locator("#sideNextButton").click();
-  await customerPage.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+  await run.buildToBasis(customerPage);
+  await run.tickOpenLines(customerPage);
+  await run.confirm(customerPage, { goOn: false });
+  await customerPage.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 60000 });
   await idle(customerPage);
   const customerNext = customerPage.locator("#sideNextButton");
   for (const press of ["first", "second", "third, after the X"]) {
@@ -423,11 +421,11 @@ try {
   // 5. A save refused for its exchange rate names the rate, not a general failure.
   await page.evaluate(() => {
     const failure = quoteSessionSaveFailureFrom({ status: 400, data: { status: "blocked", reason_code: "exchange_rate_invalid",
-      errors: ["Enter an exchange rate above 0 on the Customer step."] } });
+      errors: ["Enter an exchange rate above 0 on the Upload step."] } });
     renderMessages([quoteSessionDraftSynchronizationFailureMessage(failure)], "error");
   });
   const rate = await popup(page);
-  assert(rate.text === "Quote could not be saved. Enter an exchange rate above 0 on the Customer step. Code: NEEDS_INPUT.", "a rate refusal reads as a general failure", rate);
+  assert(rate.text === "Quote could not be saved. Enter an exchange rate above 0 on the Upload step. Code: NEEDS_INPUT.", "a rate refusal reads as a general failure", rate);
   await page.locator("#stepMessagePopupClose").click();
   result.rateRefusal = rate.text;
 
@@ -461,8 +459,8 @@ try {
   const review = await popup(page);
   check(review.shown && review.error && review.text.startsWith("Pricing review required") && review.text.endsWith(" Code: PRICING_REFERENCE_UNAVAILABLE."), "the pricing review error did not show", review);
   if (review.shown) await page.locator("#stepMessagePopupClose").click();
-  await run.openPanel(page, "customer");
-  await page.locator("#clientAttentionEditor").fill("Synthetic Reviewer Two");
+  await run.openPanel(page, "images");
+  await page.locator("#knownDetails").fill("Synthetic detail two");
   await page.evaluate(() => syncControlStates());
   const afterClose = { ...(await popup(page)), writes: await page.evaluate(() => window.__stepMessageWrites) };
   check(!afterClose.shown && afterClose.writes <= 2, "a closed review error came back or was announced again", afterClose);
@@ -626,7 +624,7 @@ try {
   if ((await popup(page)).shown) await page.locator("#stepMessagePopupClose").click();
 
   // 9b. Next on Upload with no files says why on every press, and the message goes once a file is added (10).
-  await pressBlocked("Upload", /^This step is blocked\. Add reference files before opening this step\. Code: DESIGN_REQUIRED\.$/);
+  await pressBlocked("Upload", /^AI analysis blocked\. Add at least one reference file before starting analysis\. Code: DESIGN_REQUIRED\.$/);
 
   // 10. A wrong file in Upload says so in the popup, every time, and goes once a right one is added.
   const secretName = "Example Customer Pte Ltd FAKE-KEY-0123456789.txt";
