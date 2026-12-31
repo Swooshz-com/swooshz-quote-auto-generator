@@ -789,6 +789,7 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 (panels, "13A socket next to it", "Access panels next to 13A socket, to be reviewed"),
                 (doors, "60 kg closers", "60kg closer glass doors, client to confirm"),
                 (panels, "each has 2 locks", "Access panels with 2 locks each, to be reviewed"),
+                (doors, "the width is 900mm", "900mm wide glass doors, client to confirm"),
                 ("Access panels with 2 locks each", "2 locks in black each", "Access panels with 2 black locks each"),
                 (hall, "hall 6 instead of 5", "Hall 6: 36 sqm carpet to be confirmed"),
                 (hall, "swap 36 for 42", "Hall 5: 42 sqm carpet to be confirmed")):
@@ -806,7 +807,12 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 ("bill it at 10 m", "10m long access panels to be reviewed"), ("make it 10 m", "10m access panels to be reviewed"),
                 ("make it 10pr", "10pr access panels to be reviewed"),
                 ("add a 4th panel, on the 5th floor", "5th floor access panels to be reviewed"),
-                ("make it 40 sqm", "Access panels, 40 sqm, to be reviewed")):
+                ("make it 40 sqm", "Access panels, 40 sqm, to be reviewed"),
+                ("hang the frame at 6m", "6m access panels to be reviewed"),
+                # The number of a place and the same number again, for the size.
+                ("quote for hall 2 and 2 access panels please", "Access panels for hall 2, to be reviewed"),
+                ("for hall 2 and 2 sets", "Access panels for hall 2, to be reviewed"),
+                ("6 panels between grid 4 and 6", "Access panels between grids 4 and 6, to be reviewed")):
             with self.subTest(message=message, words=words):
                 self.assert_refused(self.drafted(panels, **count), message, words)
         # The size of the words or the size to bill: the message does not say.
@@ -826,8 +832,15 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                         if size or not time:
                             line = self.revise(note, asked + time, words, quantity=10, unit="nos")
                             self.assertEqual((line["text"], line["quantity"], line["unit"]), (words, 10, "nos"))
+        for asked, wrong in (("it's 10 for hall 2", 2), ("20 white ones, order from supplier 3", 3), ("for zone 7 or 8 and 20 white ones", 8),
+                             ("level 5, 7x", 5), ("3 units, 900 x 2100mm", 900), ("qty 12, 240V lock", 240), ("on the 5th floor and 20 white ones", 5),
+                             ("6 units, 3 coats of varnish", 3), ("make it 8 m, 48 hours notice", 48), ("we need 10 by 2 January", 2)):
+            with self.subTest(message=asked):
+                self.assert_refused(self.drafted(panels, quantity=4, unit="nos"), asked, panels, quantity=wrong, unit="nos")
         # The size is the one staff ask for, whatever else they give a number.
         for message, right in (("should be 5 not 3, 2 m high", 5), ("by 5 January quantity 2", 2), ("notice of 24 hours, 10 pcs", 10), ("supply 10, unit no. 12", 10),
+                               ("8 white ones, should be 2.4m tall", 8), ("total is 10, height 2.4m", 10), ("2 white ones, on the 5th floor", 2),
+                               ("for zones 7 or 8 and 6 instead of 3", 6), ("quote for the booth 36 pcs, 2 coats", 36),
                                ("6 white ones, lot no. 9", 6), ("mount at 1.2m, qty 2", 2), ("make the panels 4, each 10 kg", 4), ("add a 4th panel, 10 hinges", 4)):
             with self.subTest(message=message):
                 self.assertEqual(self.revise(self.drafted(panels, quantity=3, unit="nos"), message, panels, quantity=right, unit="nos")["quantity"], right)
