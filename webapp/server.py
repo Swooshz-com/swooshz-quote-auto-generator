@@ -22171,7 +22171,7 @@ def payload_with_saved_pictures(
     A picture that brings its contents stays as it was sent, and a request with nothing else asks storage nothing. An Excel
     or PDF needs only what was recorded of a picture; an analysis needs its bytes, and gets them here, before any AI money
     is claimed. A Re asks about a line's words and sends the AI no file: its page gives only the name and type of each, a page
-    left open over an update still sends contents or keys, and either way they stay as they came, whatever became of the
+    left open over an update still sends contents or keys, and either way its pictures stay as they came, whatever became of the
     files. Only a second 3D file stops it, when its contents or its key came with it."""
     if job_type == "draft" and design_entries(payload):
         raise refused_design("staff_model_not_read")
