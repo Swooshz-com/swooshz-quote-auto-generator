@@ -4,9 +4,10 @@ A small, locked-down service that turns one 3D file into four pictures, a list o
 SQAG's own `.glb` reader (`webapp/model_intake.py`, `read_design`) then reads that `.glb`, so every 3D
 format ends in the same design evidence as a design package or a bare `.glb`.
 
-Status: built and tested in CI only. Nothing in the app calls it yet (the staff Upload change and the API's
-`create` will, as a background job, never in the request thread), and it is not deployed anywhere. Running it
-on rehearsal or live is a separate step with its own owner OK.
+Status: built and tested in CI only. The staff analysis job calls it when `SQAG_BLENDER_HELPER_URL` and
+`SQAG_BLENDER_HELPER_SIGNING_KEY` are both set, never in the request thread; staff cannot add a 3D file on the page yet,
+and the Quotation API's `create` does not call it. It is not deployed anywhere: running it on rehearsal or live is a
+separate step with its own owner OK.
 
 ## What it takes and gives back
 

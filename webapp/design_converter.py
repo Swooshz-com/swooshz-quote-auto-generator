@@ -1,4 +1,5 @@
-"""The shared conversion step for 3D files the app cannot read itself (.blend, .fbx, .3ds, .obj).
+"""The shared conversion step for 3D files the app cannot read itself (.blend, .fbx, .3ds, .obj), and for the
+pictures of a .glb that comes alone.
 
 model_intake.read_design(data, converter=...) sends such a file to a DesignConverter and reads the .glb it
 gets back like any other, so staff Upload and the Quotation API end in the same DesignEvidence.
@@ -31,6 +32,7 @@ from webapp.model_intake import LIMITS, IntakeRefused, View
 URL_SETTING = "SQAG_BLENDER_HELPER_URL"
 KEY_SETTING = "SQAG_BLENDER_HELPER_SIGNING_KEY"
 CONVERTED_KINDS = frozenset({"blend", "fbx", "3ds", "obj"})
+SENT_KINDS = CONVERTED_KINDS | {"glb"}  # the app reads a .glb itself; the helper only makes its pictures
 VIEW_NAMES = ("front", "left", "right", "top")
 VIEW_BYTES = 1024 * 1024  # the helper's own cap per picture
 # The helper runs one conversion at a time, stopped at 600 s, and lets two files wait (blender_helper/service.py,
@@ -72,7 +74,7 @@ class ConvertedDesign:
 
 class DesignConverter(Protocol):
     def convert(self, kind: str, data: bytes) -> ConvertedDesign:
-        """Converts one file of a kind in CONVERTED_KINDS, or raises IntakeRefused."""
+        """Converts one file of a kind in SENT_KINDS, or raises IntakeRefused."""
 
 
 class NoConverter:
@@ -86,7 +88,10 @@ class HelperConverter:
     """Converts through the Blender helper: one signed call, one overall deadline, the answer re-checked."""
 
     def __init__(self, url: str, key: bytes, *, deadline: float = DEADLINE_SECONDS, transport=helper_client.convert):
-        parts = urllib.parse.urlsplit(url)
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:  # its words can hold the address
+            parts = urllib.parse.urlsplit("")
         if parts.scheme != "http" or not parts.hostname or parts.query or parts.fragment:
             raise ValueError(f"{URL_SETTING} must be the helper's internal http:// address")
         if not isinstance(key, bytes) or len(key) < MIN_KEY_CHARS:
@@ -100,7 +105,7 @@ class HelperConverter:
         return f"HelperConverter(url={self._url!r}, deadline={self._deadline!r})"  # never the key
 
     def convert(self, kind: str, data: bytes) -> ConvertedDesign:
-        if kind not in CONVERTED_KINDS:
+        if kind not in SENT_KINDS:
             raise IntakeRefused("model_unsupported")
         try:
             status, answer = self._transport(self._url, self._key, kind, data, timeout=self._deadline)
