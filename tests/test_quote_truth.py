@@ -105,11 +105,14 @@ class PageSaysWhatHoldsTest(unittest.TestCase):
             reference, payload = self.price_list(["Floors", "Lighting", "Rentals"], step)
             confirmed = [{**line, **({"category_order": line["category_order"] // 10 * step} if "item_order" in line else {})} for line in rows if step == 1 or line["description"] != "rug"]
             moved = [[{**line, "section": sections.get(line["description"], line["section"])} for line in confirmed] for _name, sections, _order in cases]
-            for (name, _sections, order), now, shown in zip(cases, moved, self.shown([{"reference": reference, "rows": now, "confirmed": confirmed} for now in moved])):
+            shown_now, shown_older = (self.shown([{"reference": reference, "rows": now, "confirmed": confirmed, "older": older} for now in moved]) for older in (False, True))
+            self.assertEqual(shown_older, shown_now)
+            for (name, _sections, order), now, shown in zip(cases, moved, shown_now):
                 with self.subTest(name, step=step):
                     order = [name for name in order if name in {line["description"] for line in now}]
                     printed = self.printed(payload, sorted(now, key=lambda line: shown.index(line["description"])), confirmed)
                     self.assertEqual((shown, [line["description"] for line in printed]), (order, order))
+                    self.assertEqual([line["description"] for line in self.printed(payload, now, confirmed)], order, "sent as Quote Basis has them")
                     self.assertEqual(sorted(self.headings(printed)), sorted({line["section"] for line in now}))
 
     def test_lines_that_share_an_id_are_not_taken_for_moved(self):

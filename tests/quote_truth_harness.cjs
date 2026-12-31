@@ -154,7 +154,8 @@ const cases = {
       state, currentPricingReference: () => reference, PricingReferenceMemory: referenceMemory(), canonicalPricingAuthorityText: (value) => String(value || "") });
     process.stdout.write(JSON.stringify(quotes.map((quote) => {
       reference = quote.reference;
-      state.originalOutputRows = quote.confirmed || [];
+      // An older Output, whose Quote Basis changed since, keeps the rows of its Confirm beside it.
+      Object.assign(state, { originalOutputRows: quote.older ? [] : quote.confirmed || [], heldOutput: quote.older ? { confirmedRows: quote.confirmed } : null });
       return app.sortOutputRows(quote.rows).map((row) => row.description);
     })));
   },

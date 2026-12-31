@@ -10729,7 +10729,7 @@ def rows_with_moved_row(
         at = max((index for index, row in enumerate(placed, start=1) if 0 < row[2] <= place), default=0) if place else len(placed)
         while 0 < at < len(placed) and titles[at - 1] == titles[at]:
             at += 1
-    return [*placed[:at], ((*order[:2], no_item, *order[3:]), item, place), *placed[at:]]
+    return [*placed[:at], entry, *placed[at:]]
 
 
 def quote_basis_line_order(

@@ -14932,7 +14932,7 @@ function outputRowsGivenAnotherSection(rows) {
 // row of it in the quote it stands where the list has the section, or after all rows for one the list does not have (server.py
 // `rows_with_moved_row`). Of each entry: its row, its order (pricingReferenceOrder) and its section's place in the list.
 function placeMovedOutputRow(entries, entry) {
-  const NO_ITEM = 999999;
+  const NO_ITEM = 999999; // Moved rows come one by one in their own order, so one put in before never stands after this one.
   const titles = entries.map(({ row }) => normalizeCategoryTitle(row.section)), title = normalizeCategoryTitle(entry.row.section);
   let at = titles.indexOf(title);
   if (at >= 0) {
@@ -14941,7 +14941,6 @@ function placeMovedOutputRow(entries, entry) {
     at = entry.place ? 1 + entries.findLastIndex(({ place }) => place && place <= entry.place) : entries.length;
     while (at > 0 && at < entries.length && titles[at - 1] === titles[at]) at += 1;
   }
-  entry.order[2] = NO_ITEM;
   entries.splice(at, 0, entry);
 }
 
