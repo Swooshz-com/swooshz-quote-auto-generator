@@ -184,7 +184,7 @@ def serve(storage: str) -> int:
     class OwnerUatHandler(HarnessHandler):
         def do_POST(self):
             webapp.CLASHING_WORDS_MAX_SECONDS = -1 if words_time_is_up.exists() else 600
-            webapp.MAX_DRAFT_PDF_PAGES = sys.maxsize if before_page_limit.exists() else page_limit
+            webapp.MAX_DRAFT_PDF_PAGES = 1000 if before_page_limit.exists() else page_limit
             vars(webapp).update(rules)
             for flag, earlier in earlier_rules.items():
                 if (scenario_path.parent / flag).exists():

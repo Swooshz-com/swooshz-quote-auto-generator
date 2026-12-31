@@ -98,12 +98,16 @@ class UploadEnvelope:
     def decode(self):
         from webapp import server
 
+        with server.pdf_pages.PdfWork(server.pdf_pages.FOR_A_REQUEST) as pdfs:
+            return self._decoded(server, pdfs)
+
+    def _decoded(self, server, pdfs):
         sources = []
         remaining = server.MAX_DRAFT_SOURCE_BYTES
         pdf_pages = []
-        pdf_wait = server.PdfiumWait(server.PDF_COUNT_WAIT_SECONDS)
         for item in self.files:
             if item.model:
+                pdfs.end_counting()  # reading a 3D file takes long, and others wait for the place
                 kind, model_limit = _MODEL_TYPES[item.media_type]
                 data = _decode(item.encoded, min(remaining, model_intake.LIMITS[model_limit]))
                 try:
@@ -117,7 +121,7 @@ class UploadEnvelope:
                 data = _decode(item.encoded, limit)
                 try:
                     server.validate_draft_media(f"data:{item.media_type};base64,{item.encoded}", limit,
-                                                pdf_page_counts=pdf_pages, pdf_wait=pdf_wait)
+                                                pdf_page_counts=pdf_pages, pdfs=pdfs)
                 except server.OpenAIAnalysisError:
                     raise ServiceError("DESIGN_REQUIRED") from None
                 if sum(pdf_pages) > server.MAX_DRAFT_PDF_PAGES:

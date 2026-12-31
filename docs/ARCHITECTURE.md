@@ -499,6 +499,87 @@ the CSRF header. It resolves the exact run, reads and hashes the stored files
 again when the run lists any, and writes audit events. Each minute allows 12
 detail reads, 30 status changes and 6 evidence reads.
 
+## Reading uploaded PDFs
+
+The server never opens an uploaded PDF itself. PDFium cannot be stopped inside a page, so
+`webapp/pdf_pages.py` runs it as a program of its own that the server ends at a time limit.
+Three owners hold the state:
+
+- `PdfUser` (`FOR_A_REQUEST`, `FOR_AN_ANALYSIS`): the places, memory and time of one kind of work.
+- `PdfWork`: one request's or one draft's time left, page counts and counting program. A staff
+  request makes one in `read_json`; a draft has one in `DraftImageCopies`.
+- `PdfProgram`: one running program and the place it takes, given back together by `end()`.
+
+| | Save, size check, API upload | Analysis (staff and API) |
+| --- | --- | --- |
+| Places | 2 | 2, for counting and drawing together |
+| Memory of one program (Linux) | 192 MiB | 384 MiB |
+| Time for all its PDFs | 5 seconds, waiting for a place included | 180 seconds, waiting not included |
+| Time for one PDF or page | what is left of the 5 seconds | 10 seconds to count, 60 to draw a page |
+| Programs | one counts all its PDFs | one counts all its PDFs, then one draws each |
+
+The four programs take at most 1,152 of the container's 2,048 MiB, which leaves 896 MiB for the
+server. One save with 127 MiB of pictures needs at most 574 MiB of it: an upper bound, because the
+sender and the test storage ran in the same process when it was measured. So the 384 MiB stay: a plan
+of a million strokes needs about 570 MiB, and two such programs beside two counts (1,584 MiB) would
+leave the server 464 MiB, while two saves can run at once. The programs of an analysis run at lower
+priority than the server.
+
+PDFium leaves a picture out of the page without a word when it is refused memory for it. So no memory
+is refused: a page is drawn whole, or its program ends (`pdf_memory_limit`).
+
+- A thread in the program looks every 5 milliseconds at the memory asked for and ends the program above
+  its limit, or when it cannot tell (`end_when_over`). Do not add a limit of the system (`RLIMIT_DATA`)
+  as a second net: it would refuse memory.
+- PDFium gives unpacked pictures back once a page holds more than 100 MiB of them, instead of
+  keeping all until the page is closed (`answer_pdfs`). Up to 100 MiB nothing changes. Photos inside a
+  form (a placed page or a group) still all stay.
+
+A program that crashes leaves no crash dump, which would hold the staff's PDF (`limit_program`).
+
+What each does with each kind of PDF (`test_what_each_kind_of_work_does_with_each_kind_of_pdf`
+in `tests/test_pdf_reference_limits.py` runs every cell):
+
+| PDF | Save | Size check of a large request | API upload | Analysis |
+| --- | --- | --- | --- | --- |
+| Ordinary | passes | passes | passes | drawn |
+| Over the page limit | refused, 413 | refused, 413 | `DESIGN_REQUIRED` | `pdf_page_limit` |
+| Damaged | passes | refused as unreadable | `DESIGN_REQUIRED` | refused as unreadable |
+| Slow to count | passes, logged | passes, logged | passes, logged | `pdf_time_limit` |
+| Slow to draw | passes | passes | passes | `pdf_time_limit` |
+| Ends the program when counted (too much memory, or a crash) | passes, logged | passes, logged | passes, logged | `pdf_memory_limit` |
+| Ends the program when drawn | passes | passes | passes | `pdf_memory_limit` |
+| The program or its clock cannot start | passes, logged | passes, logged | passes, logged | fails as the server's fault |
+
+A PDF that passes a save or an upload without its count is checked in full by the analysis,
+before any AI call. The log says `pdf_not_counted` for a PDF that took too long or too much memory,
+and `pdf_program_not_started` for a server that could not start the program. An API job ends as
+`DESIGN_REQUIRED` at the first `pdf_time_limit` or `pdf_memory_limit`; when the program cannot
+start, the job is tried again later. Staff read that the PDF is too large or too detailed to read
+here, and can upload the pages they need as pictures.
+
+A program ends when its work is done, at its time limit, and when its input closes. The input
+closes when the server is gone, however it ended, so no program outlives it. The program gets only
+the settings Python needs to start, no key and no database address, and what it says about an error
+is thrown away.
+
+Known limits: an analysis holds its place while its files are checked, and again for each whole
+PDF it draws. While two analyses with crafted or very long PDFs run, a third one with a PDF waits
+without a message, for up to 180 seconds of PDF work of the one that ends first plus the time the
+server takes to write its pages. Saves, uploads and analyses without a PDF do not wait. The export
+of an API quote with a PDF checks its files again and waits for the same two places, also without a
+limit. The 180 seconds leave out the start of each program, which may take up to 60 seconds. A page
+that needs more than 384 MiB is refused as `pdf_memory_limit`, measured on Linux:
+
+- more than about 650,000 separate strokes with widths and greys of their own, or 1,200,000 plain ones
+  (CI draws 300,000 and refuses 2 million);
+- more than 9 photos of 12 megapixels in one form;
+- one very large progressive JPEG, which PDFium must hold whole: from about 110 megapixels in the usual
+  kind (4:2:0), 60 in full colour detail (4:4:4), 44 in CMYK and 185 in grey. A baseline JPEG of that
+  size is drawn.
+
+Windows, used for development only, has no memory limit or lower priority for the program.
+
 ## Draft files, publication and generation records
 
 In object artifact mode a draft's reference files are stored objects, and the
