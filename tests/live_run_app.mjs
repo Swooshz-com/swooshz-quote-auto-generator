@@ -84,6 +84,22 @@ export class StaffsApp {
     fs.mkdirSync(this.work, { recursive: true });
   }
 
+  // Saves copies of Standard until the workspace holds as many templates as it may. Returns what takes them away again.
+  async fillTemplates() {
+    const { admin } = this.pages;
+    const route = "/api/settings/quote-templates";
+    const list = async () => (await admin.request.get(this.run.server.baseUrl + route)).json();
+    const write = async (...request) => {
+      const { status, body } = await this.run.api(admin, ...request);
+      assert.equal(status, 200, `${request[0]} ${request[1]}: ${JSON.stringify(body).slice(0, 300)}`);
+      return body;
+    };
+    const { templates: [standard], saved_count: saved, limit } = await list();
+    const made = [];
+    for (let at = saved; at < limit; at += 1) made.push((await write("POST", route, { definition: { ...standard.definition, name: `Planted template ${at + 1}` } })).template.id);
+    return async () => { for (const { id, save_number: save } of (await list()).templates) if (made.includes(id)) await write("DELETE", `${route}/${id}?save_number=${save}`); };
+  }
+
   // Everything either person can see, as the server sends it.
   async everything() {
     const read = async (seat, route) => {

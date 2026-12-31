@@ -6,6 +6,7 @@ import path from "node:path";
 import { AI_DRAFT_RESERVE_USD, AI_PRICING_ENRICHMENT_USD } from "./ai-budget.mjs";
 import { pdfFontNames, unexpectedPdfFonts, validatePdf } from "./artifact-checks.mjs";
 import { showDrawnBooth } from "./drawn-booth.mjs";
+import { answerOf, saysGone } from "./live-run-answer.mjs";
 import { must, mustBeSameRows, SAVE_MS } from "./live-run-page.mjs";
 import { asIssued, syntheticPdf } from "./synthetic-quote-run.mjs";
 
@@ -14,6 +15,29 @@ const decisionOf = ({ tag, undecided }) => ({ tag, undecided });
 
 // A line that could not be run, with the reason a person reads. Never counted as a pass.
 export class NotRun extends Error {}
+
+// The checks of a file that a valid template can fail though the app is right: its fonts, words of its own, a block it leaves
+// out, a narrow column. The run's own template is a copy of Standard, so with it each of them is a fault. With the workspace's
+// own, live's settings decide: the step does all its other checks, and then ends NOT RUN.
+class LayoutChecks {
+  #open = [];
+
+  constructor({ runsTemplate }) { this.runsTemplate = runsTemplate; }
+
+  // part: what is checked, as the reason names it. Nothing of the file is in that.
+  must(ok, part, message, detail) {
+    if (ok) return;
+    must(!this.runsTemplate, message, detail);
+    this.#open.push(part);
+  }
+
+  // The last thing a step does. held: what it did check, so that nobody reads the reason as "no file was made".
+  async end(app, held) {
+    if (!this.#open.length) return;
+    await app.mustEndWithNoBox();
+    throw new NotRun(`the workspace's own template lays this file out, and may be why this does not hold: ${this.#open.join(", ")}. Checked and right: ${held}`);
+  }
+}
 
 // The made-up price list: section, description, unit, cost, markup, remarks.
 export const PRICES = [["Flooring", "TEST needle punch carpet", "sqm", 10, 2, "carpet floor"], ["Flooring", "TEST raised platform", "sqm", 20, 2, "platform"],
@@ -149,13 +173,17 @@ function rowsMissing(rows, words, letters = Infinity) {
 // Whether a cell of the Excel has a row's amount as Output shows it, or the words in its place, such as Included.
 const isAmount = (cell, shown) => (/\d/.test(shown) ? /^[\d.]+$/.test(cell) && Math.abs(Number(cell) - amount(shown)) < 0.006 : squash(cell) === squash(shown));
 
-// How many of the rows' amounts the Excel leaves out, wherever its template puts them. A cell counts for one row, and a
-// total's for none.
+// How many of the rows' amounts the Excel leaves out, whichever column its template puts them in. A template has one such
+// column, with the totals in it, so all of them must stand in the same: the Unit price of a row with a quantity of 1 is no
+// amount. A cell counts for one row, and a total's for none.
 function amountsMissing(amounts, places, formulas) {
-  const left = Object.values(places);
-  const take = (matches) => { const at = left.findIndex(matches); if (at >= 0) left.splice(at, 1); return at >= 0; };
-  for (const { value } of formulas) take((cell) => cell !== "" && Number(cell) === Number(value));
-  return amounts.filter((shown) => !take((cell) => isAmount(cell, shown))).length;
+  const columns = {};
+  for (const [place, cell] of Object.entries(places)) (columns[place.replace(/\d/g, "")] ??= []).push(cell);
+  return Math.min(...Object.values(columns).map((left) => {
+    const take = (matches) => { const at = left.findIndex(matches); if (at >= 0) left.splice(at, 1); return at >= 0; };
+    for (const { value } of formulas) take((cell) => cell !== "" && Number(cell) === Number(value));
+    return amounts.filter((shown) => !take((cell) => isAmount(cell, shown))).length;
+  }));
 }
 
 // For a template that is a copy of Standard: how many rows of Output do not stand in the Excel with their own quantity and
@@ -176,11 +204,10 @@ function rowsAstray(rows, amounts, places) {
   }).length;
 }
 
-// The PDF's words have every row of Output, by the start of its words, and every amount and total as a whole amount: 234.50
-// is not in 1,234.50. Two rows of one amount need it twice.
-export function mustBeInThePdf(words, { rows, amounts, subtotal, total }) {
-  const missing = rowsMissing(rows, words, 18);
-  must(!missing, "a row is missing from the PDF", { rows: rows.length, missing });
+// The PDF's words have every amount and total as a whole amount: 234.50 is not in 1,234.50. Two rows of one amount need it
+// twice. They also have every row of Output, by the start of its words. A narrow column can break those over lines, with other
+// cells between them: such a row is still there if its amount is, or each word in its place, such as Included.
+export function mustBeInThePdf(words, { rows, amounts, subtotal, total }, layout = new LayoutChecks({ runsTemplate: true })) {
   const printed = words.match(/\d[\d,]*\.\d{2}(?!\d)/g) ?? [];
   const lost = (sums) => sums.filter((sum) => {
     const at = printed.indexOf(sum.toLocaleString("en-US", { minimumFractionDigits: 2 }));
@@ -190,6 +217,13 @@ export function mustBeInThePdf(words, { rows, amounts, subtotal, total }) {
   must(!lost([subtotal, total]), "the PDF does not show the app's totals");
   const gone = lost(amounts.filter((sum) => /\d/.test(sum)).map(amount));
   must(!gone, "the PDF does not show each row's amount", { rows: rows.length, missing: gone });
+  const missing = rowsMissing(rows, words, 18);
+  if (!missing) return;
+  const detail = { rows: rows.length, missing };
+  const left = words.split(/\s+/);
+  const inPlace = amounts.filter((sum) => !/\d/.test(sum)).flatMap((sum) => sum.trim().split(/\s+/));
+  must(inPlace.every((word) => { const at = left.indexOf(word); if (at >= 0) left.splice(at, 1); return at >= 0; }), "a row is missing from the PDF", detail);
+  layout.must(false, "the start of each row's words", "a row is missing from the PDF", detail);
 }
 
 // The subtotal is the sum of the rows, with nothing for one that is Included or priced later.
@@ -244,11 +278,14 @@ async function readExcel(app, bytes, { runsTemplate }) {
 }
 
 // A file made for the customer holds the words that look like formulas as words, and nothing internal.
-function mustBeForCustomers(words, file, texts = []) {
+function mustBeForCustomers(words, file, texts, layout) {
+  const internal = `the ${file} shows something a customer must not see`;
+  // The price list's own remarks are in no template.
   const remarks = PRICES.map((row) => row[5]).filter((remark) => remark.includes(" "));
-  must(!OTHER_UNITS.test(words) && !/markup|\bcost\b|supplier/i.test(words) && !remarks.some((remark) => words.includes(remark)), `the ${file} shows something a customer must not see`);
+  must(!remarks.some((remark) => words.includes(remark)), internal);
+  layout.must(!OTHER_UNITS.test(words) && !/markup|\bcost\b|supplier/i.test(words), "no word that a customer must not see", internal);
   const missing = texts.filter((text) => !squash(words).includes(squash(text)));
-  must(!missing.length, `the ${file} does not show what was typed as it was typed`, missing.length);
+  layout.must(!missing.length, "each typed text as it was typed", `the ${file} does not show what was typed as it was typed`, missing.length);
 }
 
 // A new quote with the four files and the picked price list, saved up to Quote Company.
@@ -566,7 +603,8 @@ const onFiles = (seat, which, texts = []) => [
     must(boxes.includes("Regenerating Excel|Building the workbook from the current reviewed rows."), "the box of the Excel has other words", boxes);
     await page.locator("#excelGeneratingModal").waitFor({ state: "hidden" });
     await app.idle();
-    const { cells, words, formulas, rows, subtotal, total, later } = await readExcel(app, bytes, { runsTemplate: Boolean(kit.have.tagged) });
+    const layout = new LayoutChecks({ runsTemplate: Boolean(kit.have.tagged) });
+    const { cells, words, formulas, rows, subtotal, total, later } = await readExcel(app, bytes, layout);
     must(kit.have.typed !== id || !squash(words).includes(squash(LIGHT)), "the line with an X is in the Excel");
     // Its formulas are sums of cells and a rate times a cell: no typed words among them.
     must(formulas.every(({ formula }) => /^=?(SUM\([A-Z\d:,]+\)|ROUND\([A-Z]+\d+\*[\d.]+,2\))$/.test(squash(formula))), "typed words became a formula", formulas.length);
@@ -574,10 +612,11 @@ const onFiles = (seat, which, texts = []) => [
       must(cells.includes(kit.have.label), "the Excel does not use the price list's template");
       kit.have.labelled = { id, rows, subtotal, total };
     }
-    mustBeForCustomers(words, "Excel", texts);
+    mustBeForCustomers(words, "Excel", texts, layout);
     must(!OTHER_UNITS.test(await app.text("#outputSidePanel")), "Output does not say sqm for square metres");
     must((await app.server(id)).exports?.xlsx?.stale === false, "the Excel is not stored with the quote");
     kit.have.excel ??= id;
+    await layout.end(app, "the Excel has every row, its amount and the totals as formulas, and is stored with the quote");
     return { rows: rows.length, prices_typed: typed, priced_later: later, bytes: bytes.length, seconds, formulas: formulas.length, ...(texts.length ? { formula_words_as_text: texts.length } : {}) };
   }, { skips: { ...(texts.length ? { "RU-02": "the app's pages other than Output", "RU-04": "a line's text through Re" } : {}), "XP-03": `how the sheet looks (logo, bold, centred, how amounts are written), the order of its parts${which === "typed" ? "" : ", an X'd row"}` } }),
   step(seat, texts.length ? "XP-02 XP-06 RU-02 RU-03 RU-04" : "XP-02 XP-06", "View the PDF in a new tab: every row, the expected fonts", async (kit, app) => {
@@ -602,16 +641,18 @@ const onFiles = (seat, which, texts = []) => [
     const file = path.join(app.run.runRoot, "quote.pdf");
     await fs.writeFile(file, bytes);
     const { pages } = await validatePdf(file);
+    const layout = new LayoutChecks({ runsTemplate: Boolean(kit.have.tagged) });
     const odd = unexpectedPdfFonts(await pdfFontNames(file));
-    must(!odd.length, "the PDF uses other fonts", odd);
+    layout.must(!odd.length, "the fonts", "the PDF uses other fonts", odd);
     const seconds = Math.round((Date.now() - started) / 1000);
     const words = (await app.readFile("pdf", bytes)).lines.join(" ");
     // Without the words that look like formulas: one of them holds the template's label too.
     const printed = texts.reduce((left, text) => left.replaceAll(squash(text), "|"), squash(words));
     const shown = await onScreen(app);
-    mustBeInThePdf(words, shown);
+    mustBeInThePdf(words, shown, layout);
     if (kit.have.tagged && kit.have.label) must(printed.includes(kit.have.label), "the PDF does not use the price list's template");
-    mustBeForCustomers(words, "PDF", texts);
+    mustBeForCustomers(words, "PDF", texts, layout);
+    await layout.end(app, "the PDF opens in a new tab and has each row's amount and the totals");
     return { pages, bytes: bytes.length, seconds, rows: shown.rows.length };
   }, { skips: { ...(texts.length ? { "RU-04": "a line's text through Re" } : {}), "XP-06": "a row's words after the first 18 letters, its quantity, that its amount stands beside it, a blank page, the signature's place" } }),
 ];
@@ -666,7 +707,9 @@ const onFinishedQuote = (seat) => [
     if (kit.have.typed === id) return { copies: kit.have.copies.length, rows: rows.length };
     const { cells } = await app.workbook(bytes);
     const terms = TERMS.filter((term) => cells.includes(term)).length;
-    must(terms === TERMS.length, "a payment term has no cell of its own in the copy's Excel", terms);
+    const layout = new LayoutChecks({ runsTemplate: Boolean(kit.have.tagged) });
+    layout.must(terms === TERMS.length, "each payment term in a cell of its own", "a payment term has no cell of its own in the copy's Excel", terms);
+    await layout.end(app, "both copies have the quote's rows, and one has an Excel of its own");
     return { copies: kit.have.copies.length, rows: rows.length, payment_terms: terms };
   }, { skips: "a copy of a quote left at Quote Basis or re-analysed, a line X'd and ticked back before the copy, the notes that a copy shows, a line left to price later in a copy, a copy's PDF" }),
   step(seat, "DB-09 XP-08 RU-05", "The Dashboard's file links: current, stale and none", async (kit, app) => {
@@ -869,6 +912,10 @@ export const CORE_STEPS = [
   step("admin", "QT-02", "Copy the Standard template; a name is needed", async (kit, app) => {
     const { page } = app;
     const name = kit.named("template");
+    // Nobody can save one more on a full list, so Make a copy is off there.
+    const { saved_count: saved, limit } = await answerOf(await page.request.get(`${app.window.baseUrl}/api/settings/quote-templates`));
+    must([saved, limit].every(Number.isInteger), "the app does not say how many templates are saved and how many can be");
+    if (saved >= limit) throw new NotRun(`the workspace's list of quote templates is full (${saved} saved, ${limit} allowed), so Make a copy is off`);
     await app.home();
     await app.settings("templates");
     await app.templateRow("Standard").getByRole("button", { name: "Make a copy", exact: true }).click();
@@ -1154,8 +1201,14 @@ export const CORE_STEPS = [
     must(maker.get(kit.have.typed) && listed.every((quote) => maker.get(quote) === maker.get(kit.have.typed)), "staff see a quote that another person made");
     const { url } = (await kit.admin.server(id)).exports.xlsx;
     const answers = [];
-    for (const address of [`/api/quote-sessions/${id}`, url]) answers.push((await app.page.request.get(new URL(address, app.window.baseUrl).href)).status());
-    must(answers.every((status) => [403, 404].includes(status)), "staff can read the admin's quote or file", answers);
+    const refused = [];
+    for (const address of [`/api/quote-sessions/${id}`, url]) {
+      const answer = await app.page.request.get(new URL(address, app.window.baseUrl).href);
+      answers.push(answer.status());
+      refused.push(answer.status() === 403 || await saysGone(answer));
+    }
+    must(!answers.includes(200), "staff can read the admin's quote or file", answers);
+    must(refused.every(Boolean), "the app does not refuse staff the admin's quote and file in its own words", answers);
     return { own_listed: listed.length, others_listed: 0, by_address: answers };
   }),
   step("admin", "XP-05", "The price list back on Default: the same quote's Excel has the same rows and totals, and nothing of the run's template", async (kit, app) => {
@@ -1201,8 +1254,7 @@ export const DELETE_STEPS = [
     const ids = [second, kit.need("quote", "the run's analysed quote")];
     const { page } = app;
     const excel = seat === "staff" && kit.have.excel === ids[1] ? new URL((await app.server(ids[1])).exports.xlsx.url, app.window.baseUrl).href : null;
-    const answers = async () => (await page.request.get(excel)).status();
-    const before = excel && await answers();
+    const before = excel && (await page.request.get(excel)).status();
     must(!excel || before === 200, "the quote's Excel does not open by its address", before);
     await app.home();
     await page.locator("#dashboardSelectModeButton").click();
@@ -1213,9 +1265,11 @@ export const DELETE_STEPS = [
     await page.locator("#confirmQuoteSessionDeleteButton").click();
     await page.waitForFunction((gone) => !state.quoteSessionDeleteBusy && gone.every((id) => !state.quoteSessions.some((quote) => quote.session_id === id)), ids);
     for (const id of ids) must(!(await app.server(id)), "a quote is still on the server");
-    const after = excel && await answers();
-    must(!excel || after === 404, "a deleted quote's Excel still opens by its address", after);
-    return { deleted: ids.length, ...(excel ? { excel_by_address: [before, after] } : {}) };
+    if (!excel) return { deleted: ids.length };
+    const answer = await page.request.get(excel);
+    must(answer.status() !== 200, "a deleted quote's Excel still opens by its address", answer.status());
+    must(await saysGone(answer), "the app does not say that a deleted quote's Excel is gone", answer.status());
+    return { deleted: ids.length, excel_by_address: [before, answer.status()] };
   }, { skips: { "DB-13": "Select all visible, the count's words, the x on a listed quote, a quote deleted in another tab" } })),
   step("admin", "QT-08", "Delete the template: Cancel, then Delete", async (kit, app) => {
     const { page } = app;

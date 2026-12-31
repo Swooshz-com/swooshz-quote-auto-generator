@@ -1,0 +1,17 @@
+// What the app's answer to a read says, for everyone in a live feature run who asks: the guard, clean-up, the AI ledger and
+// the steps. Clean-up never looks again for an item that reads as gone, so only the app's own words say that.
+
+export const jsonOf = async (response) => response.json().catch(() => null);
+
+// The app says exactly this of what is not there. What stands in front of it may answer 404 in plain text or JSON of its own.
+export const saysGone = async (response) => response.status() === 404 && (await jsonOf(response))?.error === "Not found";
+
+// What a read gave. item: the part that holds what was asked for, where that may be gone: null then says that it is. Any
+// other answer is an error, also a 200 without that part.
+export async function answerOf(response, item = null) {
+  if (item && await saysGone(response)) return null;
+  const status = response.status();
+  const body = status === 200 ? await jsonOf(response) : null;
+  if (!body || (item && !body[item])) throw new Error(`the app answered ${status}${body ? ` without ${item}` : ""} to a read the run needs`);
+  return body;
+}
