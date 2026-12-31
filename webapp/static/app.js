@@ -10913,9 +10913,6 @@ function normalizePossiblePricingMatches(value = []) {
       section: normalizeCategoryTitle(entry.section || entry.reference_section || ""),
       unit: normalizeUnit(entry.unit || ""),
     };
-    if (entry.catalog_unit_price !== undefined && entry.catalog_unit_price !== null && String(entry.catalog_unit_price).trim() !== "") {
-      match.catalog_unit_price = entry.catalog_unit_price;
-    }
     const score = Number(entry.score);
     if (Number.isFinite(score)) match.score = score;
     matches.push(match);
@@ -16593,16 +16590,29 @@ function listPriceText(price, unit) {
   return `${formatAmount(price)} ${selectedPricingReferenceCurrency()}${unit ? ` per ${unit}` : ""}`;
 }
 
-// The words of each offer: the item's name and, only while two of them read alike, its list price and then its section.
+// The price and unit an offered item has now in the price list in use: what its button says and what the line gets when staff press
+// it (#446 row 75). No price where the item is no longer listed or has none.
+function possibleMatchPrice(match) {
+  const item = pricingReferenceCatalogItem(currentPricingReference(), match.pricing_keyword);
+  const price = item && pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price);
+  return price === null ? { price, unit: match.unit } : { price, unit: normalizeUnit(item.unit || item.unit_hint || "") };
+}
+
+// The words of each offer: the item's name, its price and unit, and its section only while two offers read alike.
 function possibleMatchTexts(matches) {
-  const details = [(match) => (numberOrNull(match.catalog_unit_price) === null ? match.unit : listPriceText(match.catalog_unit_price, match.unit)), (match) => match.section];
-  // Names that differ only in capitals, stops or a unit in front, sold by one unit, are one name to the server, and to a reader.
-  const read = (text, match) => [comparableCatalogueReferenceKey(text), ...(text.match(/[^\x00-\x7f]+/g) || []), match.unit].join(" ");
-  return details.reduce((texts, detailOf) => texts.map((text, index) => {
+  const priceText = ({ price, unit }) => (price === null ? unit : listPriceText(price, unit));
+  const texts = matches.map((match) => [match.description, priceText(possibleMatchPrice(match))].filter(Boolean).join(", "));
+  // Names that differ only in capitals, stops, hyphens (any dash is one), brackets or a unit in front, sold by one unit, are one name to the
+  // server (ItemsNamedByTheReply.shown), and to a reader. Another script and a minus sign tell two apart.
+  const read = (text, match) => {
+    const plain = text.replace(/[\u2010-\u2015\u2212]/g, "-");
+    return [comparableCatalogueReferenceKey(plain), ...(plain.match(/[^\x00-\x7f]+|(?<![\p{L}\p{N}_])-(?=\d)/gu) || []), match.unit].join(" ");
+  };
+  return texts.map((text, index) => {
     const alike = texts.some((other, at) => at !== index && (other.toLowerCase() === text.toLowerCase()
       || read(other, matches[at]) === read(text, matches[index])));
-    return [text, alike ? detailOf(matches[index]) : ""].filter(Boolean).join(", ");
-  }), matches.map((match) => match.description));
+    return [text, alike ? matches[index].section : ""].filter(Boolean).join(", ");
+  });
 }
 
 function basisPossibleMatchesHtml(section, line, index) {
@@ -17728,9 +17738,7 @@ function applyPossiblePricingMatch(sectionId, lineIndex, matchIndex) {
     return ["m", "m length", "m run"].includes(canonical) ? "length:metre" : canonical;
   };
   if (match.unit && quantityBasis(currentLine.unit) && quantityBasis(currentLine.unit) === quantityBasis(match.unit)) nextLine.unit = match.unit;
-  if (match.catalog_unit_price !== undefined && match.catalog_unit_price !== null && String(match.catalog_unit_price).trim() !== "") {
-    nextLine.catalog_unit_price = match.catalog_unit_price;
-  }
+  nextLine.catalog_unit_price = possibleMatchPrice(match).price; // Never an earlier item's: null where this one has none.
   delete nextLine.custom_pricing;
   delete nextLine.custom_confirmed;
   delete nextLine.custom;
