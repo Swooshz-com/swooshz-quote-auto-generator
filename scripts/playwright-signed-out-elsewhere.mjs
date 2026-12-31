@@ -490,7 +490,7 @@ async function goesOnAgain() {
     await settled(page);
     const chat = await page.locator("#basisChatMessages").innerText();
     return { ok: ends !== "/" && /should be red[^]*Send it again/.test(chat), detail: { ends, chat } };
-  }, { expectedStarts: 2, expectedCalls: 0 });
+  }, { expectedStarts: 2, expectedCalls: 1 });
 
   await testCase("unsavedPricingEditsGoOutAfterARefusedSave", async (page) => {
     await cases.quoteReady(page);

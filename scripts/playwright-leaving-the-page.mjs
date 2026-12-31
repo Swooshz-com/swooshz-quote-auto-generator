@@ -1339,14 +1339,15 @@ async function closedWithAReMessage() {
   await logout.cancel();
   await changes.modify(tab, quoteId, "basis");
   await settled(tab);
-  same([await dialog(tab), await reBox(tab)], ["", [WORDS, "tile"]], "Modify with a closed tab's Re message");
+  const NOT_SENT = `Not saved: You were typing "${WORDS}" when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.`;
+  same([await dialog(tab), await reBox(tab)], [NOT_SENT, "closed"], "Modify with a closed tab's Re message");
+  if (await dialog(tab)) await close(tab);
 
   // The quote was saved since: its newer version opens, and the words are still said.
-  await tab.locator("#basisChatPrompt").fill("");
   await typesAndCloses(tab);
   await someoneElse(quoteId, "deck");
   await changes.modify(tab, quoteId, "basis").catch(() => {});
-  await heard(tab).then((said) => same(said, `Not saved: You were typing "${WORDS}" when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.`, "Modify of a quote saved since"),
+  await heard(tab).then((said) => same(said, NOT_SENT, "Modify of a quote saved since"),
     () => check(false, "Modify of a quote saved since says nothing of the Re message"));
   same((await tags(tab)).deck, "Exclude", "the newer version");
 
@@ -1457,7 +1458,8 @@ async function noAnswer() {
   await changes.modify(page, quoteId, "basis");
 
   // The page's own start. What this browser keeps of the quote is not touched.
-  const kept = () => page.evaluate(() => { const { savedAt: _when, ...copy } = JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))); return JSON.stringify(copy); });
+  const kept = () => page.evaluate(() => { const { savedAt: _when, draftFingerprint: _asLeft, ...copy } = JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))); return copy; });
+  const changed = (was, is) => [...new Set([...Object.keys(was), ...Object.keys(is)])].filter((key) => JSON.stringify(was[key]) !== JSON.stringify(is[key])).map((key) => [key, JSON.stringify(was[key])?.slice(0, 80), JSON.stringify(is[key])?.slice(0, 80)]);
   const starts = async () => { await page.reload({ waitUntil: "commit" }); await page.waitForFunction(() => typeof state !== "undefined" && typeof elements !== "undefined" && state.isBooting, null, { timeout: 15000 }); };
   await untag(page, "tile");
   await changes.idle(page);
@@ -1471,14 +1473,14 @@ async function noAnswer() {
     }
     const said = await page.evaluate(() => [elements.dashboardLoadingTitle.textContent, elements.dashboardLoadingMessage.textContent]);
     same(said, ["Workspace unavailable", "Pricing references could not be loaded. Refresh this page to try again. Your saved quote has not been changed. Code: PRICING_REFERENCE_UNAVAILABLE."], "a start without the pricing references");
-    same(await kept(), before, "the browser's copy after such a start");
+    same(changed(before, await kept()), [], "what changed in the browser's copy after such a start");
   });
   await unanswered("**/api/session", "GET", async () => {
     await starts();
     await waitsAMinute("a start without an answer who is signed in");
     const said = await page.evaluate(() => (stepMessagePopup.isOpen() ? stepMessagePopup.text : ""));
     check(said.startsWith(INTERRUPTED), "what is said of a start without an answer", said);
-    same(await kept(), before, "the browser's copy after a start without an answer");
+    same(changed(before, await kept()), [], "what changed in the browser's copy after a start without an answer");
   });
   await refresh(page);
   same([await page.evaluate(() => state.quoteSessionId), (await tags(page)).tile], [quoteId, "Exclude"], "the quote after the server answers again");

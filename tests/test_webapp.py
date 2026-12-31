@@ -30244,7 +30244,8 @@ async function act() {
 })().catch(error => {
   console.error(JSON.stringify({ scenario, counts: { session_posts: calls.filter(call => call.url === "/api/quote-sessions").length,
     job_posts: calls.filter(call => call.url === "/api/jobs").length, ai: "switched off", exports: 0 } }));
-  console.error(error.stack); process.exitCode = 1;
+  // A save left waiting still has its minute to go: the answer is known, so nothing waits for it.
+  process.stderr.write(error.stack + "\n", () => process.exit(1));
 });
 `);
 """
