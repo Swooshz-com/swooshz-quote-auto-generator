@@ -173,7 +173,7 @@
   "tests/test_own_currency_rate.py": 17.0,
   "tests/test_owner_harness_lifecycle.py": 0.6,
   "tests/test_owner_uat_contract.py": 24.7,
-  "tests/test_pdf_reference_limits.py": 10.8,
+  "tests/test_pdf_reference_limits.py": 52.9,
   "tests/test_phone_quote_actions_browser.py": 62.8,
   "tests/test_phone_screens_browser.py": 36.8,
   "tests/test_pictures_by_name.py": 6.0,
