@@ -222,18 +222,19 @@ async function whileMade(checks, change, ways, { totalStays = false } = {}) {
 
 const refresh = (flow) => flow.refresh();
 const toDashboard = (flow) => flow.toDashboard();
+const REFRESHED_AFTER_IT = { "a change, then a refresh, while it was made": { after: true, then: { "a refresh": refresh } } };
 const LEAVING = {
   "a change": { then: { "Back to Dashboard": toDashboard } },
-  "a change, then a refresh, while it was made": { after: true, then: { "a refresh": refresh } },
+  ...REFRESHED_AFTER_IT,
   "a refresh, then a change, while it was made": { before: true, then: { "a refresh": refresh, "Back to Dashboard": toDashboard } },
 };
 
 const listChanged = (checks) => whileMade(checks, async () => { await checks.changeReference(); return () => {}; }, LEAVING);
 const listDeleted = (checks) => whileMade(checks, () => checks.deleteReference(), LEAVING);
-// A quote that is not asked to choose its deleted company profile again has no pricing review.
+// A deleted company profile makes no pricing review: only a page that was opened after it is gone saves the quote without it.
 async function profileDeleted(checks) {
   await checks.makeProfile();
-  await whileMade(checks, async () => { await checks.deleteProfile(); return () => checks.makeProfile(); }, LEAVING, { totalStays: true });
+  await whileMade(checks, async () => { await checks.deleteProfile(); return () => checks.makeProfile(); }, REFRESHED_AFTER_IT, { totalStays: true });
 }
 
 // The company profile of a finished quote is deleted.
