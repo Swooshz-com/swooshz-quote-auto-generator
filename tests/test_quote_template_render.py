@@ -7,6 +7,7 @@ import base64
 import copy
 import json
 import os
+import random
 import re
 import struct
 import sys
@@ -105,6 +106,47 @@ EQUIVALENCE_CASES = {
         "person_label": "Person", "stamp_label": "Stamp", "date_label": "Date:",
     }), synthetic_lines(20, sections=4)),
 }
+
+
+class CountedRow(ET.Element):
+    """A row, or another part, of a sheet being written; counts how often its number or another attribute is read."""
+
+    reads = 0
+
+    @property
+    def attrib(self):
+        CountedRow.reads += 1
+        return super().attrib
+
+
+class SheetRowsTest(unittest.TestCase):
+    """Every cell written read the sheet's rows from the top: 1,000 lines took 22 seconds and 200 long ones 19 (#445)."""
+
+    def reads(self, work):
+        CountedRow.reads = 0
+        with mock.patch.object(quote.ET, "Element", CountedRow):
+            work()
+        return CountedRow.reads
+
+    def test_a_row_is_found_or_put_in_its_place_by_reading_a_few_others(self):
+        sheet, numbers = ET.Element("sheetData"), list(range(1, 1001))
+        random.Random(4).shuffle(numbers)
+        made = {}
+        reads = self.reads(lambda: made.update((number, quote.get_or_create_row(sheet, number)) for number in numbers))
+        self.assertLess(reads, 12 * len(numbers))
+        self.assertEqual([row.get("r") for row in sheet], [str(number) for number in range(1, 1001)])
+        reads = self.reads(lambda: self.assertTrue(all(quote.get_or_create_row(sheet, number) is row for number, row in made.items())))
+        self.assertLess(reads, 12 * len(numbers))
+        self.assertEqual(len(sheet), 1000)
+
+    def test_twice_the_lines_read_about_twice_the_rows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            standard = qt.parse_quote_template_json(qt.STANDARD_TEMPLATE_PATH.read_bytes())
+            for name, write in (("template", lambda path, lines: quote.write_template_quote_xlsx(standard, path, synthetic_brief(), lines)),
+                                ("bundled layout", lambda path, lines: quote.write_quote_layout_xlsx(BUNDLED_LAYOUT, path, synthetic_brief(), lines))):
+                with self.subTest(layout=name):
+                    reads = [self.reads(lambda: write(Path(folder) / "quotation.xlsx", synthetic_lines(count, sections=4))) for count in (150, 300)]
+                    self.assertLess(reads[1] / reads[0], 2.6, reads)
 
 
 def workbook_summary(path, grid_columns=None):

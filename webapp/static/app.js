@@ -14608,9 +14608,11 @@ function outputRowBasisMatchRank(row = {}, basisEntry = null, basisSourceIds = n
   if (!line) return 0;
   const lineIds = [line.id, line.source_line_item_id].map((value) => String(value || "").trim()).filter(Boolean);
   const sourceId = String(row.source_basis_line_id || "").trim();
+  const namesThisLine = Boolean(sourceId) && lineIds.includes(sourceId);
+  // Asked first: comparing the sections of every row with every line held the page at Confirm of a long quote (#445).
+  if (sourceId && !namesThisLine && basisSourceIds.has(sourceId)) return 0;
   const sectionMatches = outputRowSectionMatchesBasis(row, sectionTitle);
-  if (sourceId && lineIds.includes(sourceId)) return sectionMatches || uniqueSourceIds.has(sourceId) ? 4 : 0;
-  if (sourceId && basisSourceIds.has(sourceId)) return 0;
+  if (namesThisLine) return sectionMatches || uniqueSourceIds.has(sourceId) ? 4 : 0;
   // A server-admitted selection can use the catalogue section instead of its reference section.
   // Stable row identity owns that mapping; heuristic matches still require the same section.
   if (!sectionMatches) return 0;
