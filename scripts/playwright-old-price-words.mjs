@@ -1,6 +1,7 @@
 // A saved quote whose lines an earlier Re gave words their price list items do not have, X'd and ticked back in: the message that
 // the old price was not put back names the words that do not fit, for one line and for five,
-// and follows each line, also the one without a word to name, as it is X'd or changed.
+// and follows each line, also the one without a word to name, as it is X'd or changed. With 24 lines refused at once it names
+// the first and counts the rest, so its X stays on the screen of a phone and a computer, however long their names are.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow, cannedDraft } from "./lib/quote-flow-steps.mjs";
 import fs from "node:fs/promises";
@@ -17,8 +18,15 @@ const STOOL = "nos. bar stool, white";
 const TABLE = "nos. round table, 80cm, glass top";
 const CARPET = "sqm carpet tile, grey";
 const ARCH = "nos. entrance arch panel";
-const catalogueItems = [item("platform", floors, PLATFORM, "sqm", 40), item("deck", floors, DECK, "sqm", 55), item("carpet", floors, CARPET, "sqm", 15),
-  item("stool", seats, STOOL, "nos", 25), item("table", seats, TABLE, "nos", 45), item("arch", arches, ARCH, "nos", 90, ["arch_panel"]), item("garden-arch", arches, "nos. garden arch", "nos", 70, ["arch"])];
+const SIDE_ARCH = "nos. side arch panel";
+// An item with a name of about 200 letters, which the message gives in full.
+const LONG = "sqm raised platform with aluminum edging, " + "built in panels of one metre by one metre on adjustable feet, levelled on site, joined from below and covered on every open side with painted boards";
+// Two with names longer than the message has room for, in capitals, the widest letters a price list is written in.
+const HUGE = `sqm raised platform with aluminum edging, ${"BUILT IN PANELS OF ONE METRE BY ONE METRE, ".repeat(10)}`.replace(/, $/, "");
+const HUGE_ARCH = `${ARCH}, ${"PAINTED ON EVERY OPEN SIDE AND JOINED FROM BELOW, ".repeat(9)}`.replace(/, $/, "");
+const catalogueItems = [item("long", floors, LONG, "sqm", 60), item("huge", floors, HUGE, "sqm", 65), item("platform", floors, PLATFORM, "sqm", 40), item("deck", floors, DECK, "sqm", 55), item("carpet", floors, CARPET, "sqm", 15),
+  item("stool", seats, STOOL, "nos", 25), item("table", seats, TABLE, "nos", 45), item("arch", arches, ARCH, "nos", 90, ["arch_panel"]),
+  item("huge-arch", arches, HUGE_ARCH, "nos", 95, ["arch_panel"]), item("side-arch", arches, SIDE_ARCH, "nos", 80, ["arch_panel"]), item("garden-arch", arches, "nos. garden arch", "nos", 70, ["arch"])];
 const line = (id, section, text, quantity, unit) => ({ id, section, text, quantity, unit, keyword: id });
 const lines = [line("platform", floors, PLATFORM, 36, "sqm"), line("deck", floors, DECK, 20, "sqm"), line("carpet", floors, CARPET, 12, "sqm"),
   line("stool", seats, STOOL, 4, "nos"), line("table", seats, TABLE, 1, "nos"), line("arch", arches, ARCH, 2, "nos")];
@@ -33,6 +41,15 @@ const DETAILS = {
   table: "<b>Square</b> top, for the lounge",
   arch: "Arch over main entrance",
 };
+// The second quote: 14 lines with a word to name, the first of the long item, and 10 without one. The names that are too
+// long come second of each, as the page keeps the order of the price list.
+const MANY = 24;
+const manyLines = Array.from({ length: MANY }, (_, at) => {
+  const [text, keyword] = { 0: [LONG, "long"], 1: [HUGE, "huge"], 14: [ARCH, "arch"], 15: [HUGE_ARCH, "huge-arch"] }[at]
+    || (at < 14 ? [PLATFORM, "platform"] : [SIDE_ARCH, "side-arch"]);
+  return { id: `many-${at + 1}`, section: at < 14 ? floors : arches, text, quantity: at + 1, unit: at < 14 ? "sqm" : "nos", keyword };
+});
+const manyDetails = Object.fromEntries(manyLines.map(({ id, keyword }) => [id, keyword.endsWith("arch") ? DETAILS.arch : "Wooden edging"]));
 const DECISION = "Rows need a decision. ";
 const CODE = " Code: NEEDS_INPUT.";
 const ONE = "Change the line with Re, exclude it, or confirm again and enter its price in Output.";
@@ -42,20 +59,32 @@ const WITHOUT_WORDS = (name) => `The old price could not be restored for "${name
 const result = {};
 try {
   await run.start(cannedDraft(lines), { catalogueItems });
-  const maker = await run.signedInPage();
-  await run.buildToBasis(maker);
-  await run.tickOpenLines(maker);
-  const making = new QuoteFlow(run, maker);
-  await making.confirmPricing();
-  const quoteId = await making.quoteId();
-  await making.toDashboard();
-  await maker.context().close();
-  const record = await run.record(quoteId);
-  for (const saved of record.draft_state.quoteBasisSections.flatMap((section) => section.lines)) {
-    if (DETAILS[saved.id]) saved.text = `[ ${lines.find(({ id }) => id === saved.id).text} ] - ${DETAILS[saved.id]}`;
-  }
-  delete record.draft_state.quoteBasis; // The same words by heading; the page rebuilds it from the lines.
-  await fs.writeFile(run.recordPath(quoteId), JSON.stringify(record, null, 2));
+  // A confirmed quote of these lines; its lines get the details an earlier Re left once the server is down.
+  const madeQuote = async (made) => {
+    const maker = await run.signedInPage();
+    await run.buildToBasis(maker);
+    while (await maker.evaluate(() => unresolvedConfirmLines().length)) await run.tickOpenLines(maker);
+    const making = new QuoteFlow(run, maker);
+    await making.confirmPricing();
+    const id = await making.quoteId();
+    await making.toDashboard();
+    await maker.context().close();
+    return { id, made };
+  };
+  const leaveDetails = async ({ id: savedId, made }, details) => {
+    const record = await run.record(savedId);
+    for (const saved of record.draft_state.quoteBasisSections.flatMap((section) => section.lines)) {
+      if (details[saved.id]) saved.text = `[ ${made.find(({ id }) => id === saved.id).text} ] - ${details[saved.id]}`;
+    }
+    delete record.draft_state.quoteBasis; // The same words by heading; the page rebuilds it from the lines.
+    await fs.writeFile(run.recordPath(savedId), JSON.stringify(record, null, 2));
+  };
+  const first = await madeQuote(lines);
+  await run.setScenario(cannedDraft(manyLines));
+  const second = await madeQuote(manyLines);
+  await leaveDetails(first, DETAILS);
+  await leaveDetails(second, manyDetails);
+  const quoteId = first.id;
   await run.restartServer();
 
   const page = await run.signedInPage();
@@ -134,6 +163,47 @@ try {
   assert(result.left === `${DECISION}${parts.stool}, so its old price was not put back. ${ONE}${CODE}`, "the message does not follow the lines left", result.left);
   await changeWithRe("stool", `[ ${STOOL} ] - Seat with backrest`);
   assert(await said() === "", "the message still names words the line no longer has", await said());
+
+  // 4. 24 lines at once: the first are named, the rest counted, and the X is there to press on a phone and on a computer.
+  await flow.toDashboard();
+  await run.openDashboardQuote(page, second.id);
+  const manyIds = manyLines.map(({ id }) => id);
+  const counted = (text, name) => ({ named: text.split(name).length - 1, left: Number(text.match(/" and (\d+) more/)?.[1] || 0) });
+  const parted = (text) => {
+    const [clashing, plain] = text.split(" The old price could not be restored for ");
+    return { words: counted(clashing, "does not fit"), plain: counted(plain || "", `"${ARCH}"`) };
+  };
+  const refusedOf = ({ named, left }) => named + left;
+  result.heights = {};
+  for (const [width, height] of [[375, 667], [360, 640], [1280, 800]]) {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await tickedBackIn(manyIds);
+    const text = await refused();
+    const parts = parted(text);
+    assert(refusedOf(parts.words) === 14 && refusedOf(parts.plain) === 10 && parts.words.named >= 1 && parts.plain.named >= 1
+      && parts.words.named + parts.plain.named <= 5, "the lines named and left out are not the lines refused", { parts, text });
+    assert(text.includes(`"${LONG}"`), "the long name is cut", text);
+    assert(text.includes(` and ${parts.words.left} more, so their old prices were not put back. ${MORE}`) && text.includes(`"${ARCH}" and ${parts.plain.left} more. Exclude the line,`)
+      && !text.includes(", and"), "the message does not end each list with what it leaves out", text);
+    await page.setViewportSize({ width, height });
+    if (width === 360) {
+      // The numbers follow as named lines and one that is only counted are X'd, and now the names that are too long come first.
+      for (const id of ["many-1", "many-15", "many-24"]) await run.tag(page, id, "Exclude");
+      const later = await said();
+      const [words, plain] = [HUGE, HUGE_ARCH].map((name) => later.match(new RegExp(`"${name.slice(0, 100)}[^"]*\\.\\.\\."`))?.[0] || "");
+      assert(later.includes(`"Wooden" does not fit ${words} and 12 more, so`) && later.includes(`restored for ${plain} and 7 more. Exclude`) && words && plain,
+        "the names that are too long are not cut, or the numbers do not follow the lines that are X'd", later);
+      result.longest = `"Wooden" does not fit ${words}${plain}`.length;
+    }
+    const close = page.locator("#stepMessagePopupClose");
+    const [place, x] = await Promise.all([popup, close].map((element) => element.boundingBox()));
+    result.heights[`${width}x${height}`] = { message: Math.round(place.height), top: Math.round(place.y), named: [parts.words.named, parts.plain.named] };
+    assert(place.y >= 0 && x.y >= 0 && x.y + x.height <= height && x.x + x.width <= width, "the X of a long message is off the screen", { place, x });
+    await page.screenshot({ path: path.join(run.runRoot, `many-${width}.png`) });
+    const { x: left, y: top, width: wide, height: high } = await close.boundingBox();
+    await page.mouse.click(left + wide / 2, top + high / 2);
+    await popup.waitFor({ state: "hidden", timeout: 5000 });
+  }
 
   // The words are the customer's: none of them in a log.
   const logged = [];

@@ -79,7 +79,8 @@ function load(name) {
   vm.runInContext(body, path);
 }
 ["normalizeBasisLines", "basisLineAllowsOutput", "outputRowFromBasisEntry", "outputRowsToLineItems", "normalizeLineItem",
-  "outputRowsValid", "outputHeaderStatus", "matchSummaryStats", "revisedQuoteRowForApply", "leadingQuantityPrefix"].forEach(load);
+  "outputRowsValid", "outputHeaderStatus", "matchSummaryStats", "revisedQuoteRowForApply", "leadingQuantityPrefix",
+  "pricingAuthorityContextMatches", "sameWordsButTheirSize"].forEach(load);
 vm.runInContext(`
   const size = (row) => row && { description: row.description, quantity: row.quantity, unit: row.unit };
   result = {
@@ -93,6 +94,13 @@ vm.runInContext(`
       };
     }),
     row_readings: (input.row_readings || []).map((row) => size(normalizeLineItem(row))),
+    cleaned_texts: (input.cleaned_texts || []).map((text) => cleanCustomerQuoteLineText(text)),
+    counted_texts: (input.counted_texts || []).map(({ text, quantity, unit }) => normalizedLineTextQuantityParts(text, quantity, unit).text),
+    // Whether a price given for a row in the first words holds for it in the second, and whether they are one line's words.
+    same_words: (input.same_words || []).map(([saved, now]) => [
+      pricingAuthorityContextMatches({ context: pricingAuthorityContext({ description: saved }) }, { description: now }),
+      sameWordsButTheirSize(saved, now, "nos"),
+    ]),
     leading_sizes: (input.leading_sizes || []).map((text) => leadingQuantityPrefix(text)),
     revised_rows: (input.revisions || []).map(({ row, before, line }) =>
       size(normalizeLineItem(revisedQuoteRowForApply(row, before, line)))),
