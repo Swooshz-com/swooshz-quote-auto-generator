@@ -151,7 +151,7 @@ const SECOND_COPY_FAULT = `
 ;(() => { const real = saveSessionState; saveSessionState = function (...values) { real.apply(this, values); JSON.stringify(buildSessionSnapshot()); }; })();
 `;
 // A slow browser: the save due 650 ms after a new logo goes out when only the last field is left, whose words are the
-// app's own. It holds the whole quote, so going to the Dashboard has nothing more to send.
+// app's own. It holds the whole quote, so Next has nothing more to send.
 const AUTOSAVE_WHILE_TYPING = `
 ;document.querySelector("#stampLabelEditor").addEventListener("input", async () => {
   const last = document.querySelector("#dateLabelEditor");
@@ -189,7 +189,7 @@ async function loggingProxy(upstream) {
     // How long the answer to this request waits: read once the whole request has come in.
     const held = () => {
       if (!isSave || !Object.keys(state.holdSaves).length) return 0;
-      const from = JSON.parse(Buffer.concat(sent).toString("utf8")).draft_state?.activeSidePanel;
+      const from = JSON.parse(Buffer.concat(sent).toString("utf8")).draft_state?.firstUnfinishedStep;
       const ms = state.holdSaves[from] ?? 0;
       delete state.holdSaves[from];
       return ms;
@@ -402,7 +402,7 @@ async function runAllProfiles(t, storage) {
     if (storage === "file") {
       front.state.addedCode = AUTOSAVE_WHILE_TYPING;
       // The saves behind the first quote's two Next presses, as slow as on CI's run 50603363045 (20 Dec 2026).
-      front.state.holdSaves = { customer: 33000, quote_company: 17000 };
+      front.state.holdSaves = { quote_company: 33000, output: 17000 };
     }
     const seed = await result("seed", aiFlags);
     front.state.addedCode = "";
@@ -434,7 +434,7 @@ async function runAllProfiles(t, storage) {
       const refused = await result("seed", aiFlags, "seed-refused", { code: 1 });
       front.state.refuseSaves = false;
       const { error } = refused.parsed.steps.find((entry) => entry.status === "fail");
-      assert.match(error, /#sideNextButton did not lead to #customerDetailsPanel\.is-active \(refused\)\. Saves since the click: 1 sent, answers: 503\./);
+      assert.match(error, /#sideNextButton did not lead to #analysisConfirmModal:not\(\[hidden\]\) \(refused\)\. Saves since the click: 1 sent, answers: 503\./);
       assert.ok(Date.now() - started < 60000, "a refused save was waited for");
     }
     assert.ok(seed.parsed.seed.excel_only_session_id && /^[0-9a-f]{64}$/.test(seed.parsed.seed.excel_only_xlsx_sha256), "seed made no Excel-only quote");
@@ -518,18 +518,15 @@ async function runAllProfiles(t, storage) {
     const probed = clickSteps[0].detail;
     assert.ok([seed.parsed.seed.published_session_id, seed.parsed.seed.excel_only_session_id].includes(probed.id));
     assert.ok(probed.samples.length >= 4 && probed.samples.every((sample) => sample.clicks === 1 && sample.indexed_db_puts === 0 && sample.rebuilt_rows === 0), JSON.stringify(probed.samples));
-    // On the copy Quote Basis opens locked: the probe records why (field names only) and
-    // presses Next in Customer as a user there would, its save answered in the browser.
-    const copyLock = { locked: true, customer_next: true, saved_checkpoint: true, differs: ["recoveryScope"], current_unavailable: [], reference_pending: false, save_busy: false, copy_only: true };
-    for (const entry of clickSteps) {
-      const { next_saves: nextSaves, ...lock } = entry.detail.basis_lock;
-      assert.deepEqual(lock, { ...copyLock, unlocked_by: "customer_next" }, JSON.stringify(entry.detail.basis_lock));
-      // Counted around the Next press alone, so the measured clicks' saves are not in it.
-      assert.ok(Number.isInteger(nextSaves) && nextSaves >= 1, `Next in Customer did not reach the probe's save stub: ${nextSaves}`);
-    }
-    // Every walked quote's lock is recorded, not only the probed ones'.
-    assert.deepEqual(published.basis_lock, copyLock);
-    for (const n of [2, 3]) assert.equal(typeof step(passA.parsed, `quote ${n} reopens read-only`).detail.basis_lock?.locked, "boolean");
+    // On the copy Quote Basis opens; Quote Company and Output wait for Next in Customer, and the probe records why (field
+    // names only).
+    const copyLock = { basis_locked: false, customer_next: true, saved_checkpoint: true, differs: ["recoveryScope"], current_unavailable: [], reference_pending: false, save_busy: false, copy_only: true };
+    for (const entry of clickSteps) assert.deepEqual(entry.detail.customer_step, copyLock);
+    // Every walked quote's step is recorded, not only the probed ones'. The draft has no Customer details yet.
+    assert.deepEqual(published.customer_step, copyLock);
+    assert.deepEqual(step(passA.parsed, "quote 2 reopens read-only").detail.customer_step, copyLock);
+    const draftStep = step(passA.parsed, "quote 3 reopens read-only").detail.customer_step;
+    assert.deepEqual([draftStep.customer_next, draftStep.saved_checkpoint, draftStep.current_unavailable], [false, false, ["customer_details"]], JSON.stringify(draftStep));
     // A reopened quote's browser copy holds the draft and its restore key; the budgets come from those sizes.
     for (const { detail } of clickSteps) {
       assert.deepEqual([detail.failures, detail.page_errors], [[], []]);
@@ -581,8 +578,8 @@ async function runAllProfiles(t, storage) {
     assert.ok(fonts.length > 0);
     await result("reopen", ["--seed-file", seed.file]);
     // A quote whose Customer step was changed after its last Next (show name, saved without Next)
-    // locks on live too. On the copy that lock is more than the copy's own secret, so the click
-    // probe must fail with its facts, not press Next through it. The other quote is probed all the
+    // has its Output locked on live too. On the copy that lock is more than the copy's own secret, so the click
+    // probe must fail with its facts. The other quote is probed all the
     // same; the app serialises each browser copy twice there, which must fail every click that changes
     // the quote, however small it is. Runs last: it changes the quote.
     const changed = seed.parsed.seed.excel_only_session_id;
@@ -611,11 +608,11 @@ async function runAllProfiles(t, storage) {
     assert.match(lockedStep.error, /"copy_only":false/);
     assert.ok(!JSON.stringify(lockedStep).includes("Changed by the test"), "the failure holds the changed value");
     // A failed step keeps its facts: the lock's, and for the other quote its sizes, samples and every failure, uncut.
-    assert.deepEqual(lockedStep.detail.basis_lock, { ...copyLock, differs: ["customer.project.show_name", "recoveryScope"], copy_only: false, unlocked_by: null, next_saves: 0 });
-    assert.deepEqual(lockedA.parsed.steps.find((entry) => entry.detail?.id === changed && /reopens/.test(entry.name)).detail.basis_lock.copy_only, false);
+    assert.deepEqual(lockedStep.detail.customer_step, { ...copyLock, differs: ["customer.project.show_name", "recoveryScope"], copy_only: false });
+    assert.deepEqual(lockedA.parsed.steps.find((entry) => entry.detail?.id === changed && /reopens/.test(entry.name)).detail.customer_step.copy_only, false);
     const doubled = failedSteps.find((entry) => entry !== lockedStep);
     assert.equal(doubled.detail.id, seed.parsed.seed.published_session_id);
-    assert.equal(doubled.detail.basis_lock.unlocked_by, "customer_next");
+    assert.deepEqual(doubled.detail.customer_step, copyLock);
     assert.ok(doubled.detail.quote_bytes > 0 && doubled.detail.budget.serialisedBytesPerClick > 0 && doubled.detail.samples.length >= 4, JSON.stringify(doubled.detail));
     const changing = [...doubled.detail.samples, ...doubled.detail.bursts].filter((sample) => sample.clicks_that_changed > 0);
     assert.ok(changing.length >= 2, JSON.stringify(doubled.detail.samples));
@@ -762,7 +759,7 @@ describe("the walks on a local synthetic server", { concurrency: WALKS_AT_ONCE }
       assert.deepEqual(front.log.filter((line) => !/^(GET|HEAD) /.test(line)), ["POST /login"], "Pass A sent a write to the server");
       const step = (name) => passA.steps.find((entry) => entry.name === name);
       const viewed = step("quote 1 reopens read-only").detail;
-      assert.deepEqual([viewed.id, viewed.view_only, viewed.basis_lock, viewed.files.xlsx.downloaded], [others.published_session_id, true, undefined, true]);
+      assert.deepEqual([viewed.id, viewed.view_only, viewed.customer_step, viewed.files.xlsx.downloaded], [others.published_session_id, true, undefined, true]);
       assert.equal(step("quote 2 reopens read-only").detail.view_only, undefined);
       assert.deepEqual(step("click budget leaves view-only quotes")?.detail, { view_only: 1 });
       const probed = passA.steps.filter((entry) => /^click budget on quote [0-9]+$/.test(entry.name));

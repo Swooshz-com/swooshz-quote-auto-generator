@@ -200,9 +200,9 @@ async function refreshing() {
   same([await dialog(page), (await saved(quoteId)).vinyl[1]], ["", "19"], "the first change after that refresh");
 
   // The save arrived unheard, and staff put the old words back: the server still has the new ones, so that is a change.
-  const title = page.locator("#projectTitleEditor");
-  const onServer = async () => (await run.record(quoteId)).customer_summary.project_name;
-  await run.openPanel(page, "customer");
+  const title = page.locator("#knownDetails");
+  const onServer = async () => (await run.record(quoteId)).draft_state.quoteDetails.project.known_details;
+  await run.openPanel(page, "images");
   await title.fill("Synthetic title one");
   await changes.idle(page);
   const unheardTitle = async (words) => {
@@ -222,21 +222,21 @@ async function refreshing() {
   await cutOff(page);
   await title.fill("Synthetic title one");
   await refresh(page);
-  same([await dialog(page), await title.innerText(), await onServer()], ["", "Synthetic title one", "Synthetic title one"], "the old words put back and a refresh after a lost answer");
+  same([await dialog(page), await title.inputValue(), await onServer()], ["", "Synthetic title one", "Synthetic title one"], "the old words put back and a refresh after a lost answer");
 
   // Put back to what the quote was when staff opened it, and left another way before the next save: Back, a closed tab
   // opened again with Modify quote, and Logout. Each keeps the last words typed.
   const putBack = async (tabOf, words) => {
     await changes.toDashboard(tabOf);
-    await changes.modify(tabOf, quoteId, "customer");
+    await changes.modify(tabOf, quoteId, "images");
     await freshPace(tabOf);
     const over = await unheard(tabOf);
-    await tabOf.locator("#projectTitleEditor").fill(words);
+    await tabOf.locator("#knownDetails").fill(words);
     await heard(tabOf);
     await over();
     same(await onServer(), words, "a save whose answer was lost did not arrive");
   };
-  const typeOldWords = (tabOf) => tabOf.locator("#projectTitleEditor").fill("Synthetic title one");
+  const typeOldWords = (tabOf) => tabOf.locator("#knownDetails").fill("Synthetic title one");
   await putBack(page, "Synthetic title four");
   await usedPace(page);
   await typeOldWords(page);
@@ -259,9 +259,9 @@ async function refreshing() {
   check((await keptOf(tab, closedId)).copies > 0, "the old words put back in a closed tab are gone after three days");
   await logoutAsks("three days later");
   await changes.toDashboard(tab);
-  await changes.modify(tab, quoteId, "customer");
+  await changes.modify(tab, quoteId, "images");
   await settled(tab);
-  same([await dialog(tab), await tab.locator("#projectTitleEditor").innerText(), await onServer()], ["", "Synthetic title one", "Synthetic title one"], "the old words put back in a closed tab, then Modify quote");
+  same([await dialog(tab), await tab.locator("#knownDetails").inputValue(), await onServer()], ["", "Synthetic title one", "Synthetic title one"], "the old words put back in a closed tab, then Modify quote");
   await putBack(tab, "Synthetic title six");
   await usedPace(tab);
   await typeOldWords(tab);
@@ -823,10 +823,7 @@ async function later() {
   await fresh.locator("#newQuoteButton").click();
   await fresh.locator("#imageInput").setInputFiles({ name: "synthetic-new.png", mimeType: "image/png", buffer: await run.png(fresh, 320, 200) });
   await fresh.locator("#fileList .file-item").first().waitFor({ state: "visible" });
-  await fresh.locator('button[data-side-panel="customer"]').first().click();
-  await fresh.locator("#projectTitleEditor").fill("Synthetic new quote");
-  for (const id of ["clientNameEditor", "clientAttentionEditor", "clientTitleEditor", "clientAddressEditor", "showName", "projectNumberEditor"]) await fresh.locator("#" + id).fill("Synthetic");
-  await fresh.locator("#quoteDate").fill("2026-01-15");
+  await fresh.locator("#knownDetails").fill("Synthetic new quote");
   await fresh.locator("#sideNextButton").click();
   await heard(fresh);
   await fresh.waitForFunction(() => state.quoteSessionDraftSaveStarted && !quoteSessionDraftSavePromise && !quoteSessionDraftSaveTimer, null, { timeout: 30000 });
@@ -841,7 +838,7 @@ async function later() {
   await fresh.context().route(SAVE_ROUTE, (route) => (route.request().method() === "POST" ? route.abort() : route.fallback()));
   await fresh.goBack();
   await settled(fresh);
-  same([await fresh.evaluate(() => [state.activeAppView, state.quoteSessionId, state.images.length]), await fresh.locator("#projectTitleEditor").innerText()],
+  same([await fresh.evaluate(() => [state.activeAppView, state.quoteSessionId, state.images.length]), await fresh.locator("#knownDetails").inputValue()],
     [["quote", newId, 1], "Synthetic new quote"], "a new quote not saved yet, days later");
   // Its tab is never opened again: the customer's name and the picture do not stay in this browser for ever.
   await fresh.goto("about:blank");
@@ -938,7 +935,7 @@ async function confirming() {
   for (let tries = 0; tries < 100 && !release; tries += 1) await page.waitForTimeout(50);
   await changes.typeSize(page, "deck", "23");
   await page.waitForFunction(() => !quoteSessionDraftSaveTimer, null, { timeout: 10000 });
-  await run.confirm(page);
+  await run.confirm(page, { goOn: false });
   await page.waitForTimeout(300);
   release();
   await asked;
@@ -965,7 +962,7 @@ async function confirming() {
   await changes.idle(page);
   await run.tag(page, "carpet", "Include");
   await page.context().route(CONFIRM, async (route) => { await route.fetch(); return route.abort(); }, { times: 1 });
-  await run.confirm(page);
+  await run.confirm(page, { goOn: false });
   await page.waitForFunction(() => !elements.excelGeneratingModal.hidden && !appIsBusy(), null, { timeout: 30000 }).catch(() => {});
   const said = await dialog(page);
   check(!said.includes(CHANGED_ELSEWHERE), "a Confirm whose answer was lost is called another tab's change", said);
@@ -1173,22 +1170,22 @@ async function typingOn() {
   check(said.startsWith("Some changes to the quote you copied are not saved, so the copy does not have them."), "Duplicate with a closed tab's change", said);
 
   await changes.toDashboard(page);
-  await changes.modify(page, copyId, "customer");
+  await changes.modify(page, copyId, "images");
   await someoneElse(copyId, "carpet");
-  const title = page.locator("#projectTitleEditor");
+  const title = page.locator("#knownDetails");
   await title.fill("");
   await freshPace(page);
   await title.pressSequentially("Synthetic", { delay: 20 });
   await page.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 15000 });
   await page.waitForTimeout(200);
   await page.keyboard.type(" title two", { delay: 20 });
-  same([(await title.innerText()).trim(), (await dialog(page)).includes(CHANGED_ELSEWHERE)], ["Synthetic title two", true], "typing on under the message");
+  same([(await title.inputValue()).trim(), (await dialog(page)).includes(CHANGED_ELSEWHERE)], ["Synthetic title two", true], "typing on under the message");
   // Tab goes to the message, and Escape closes nothing but the message.
   await page.keyboard.press("Tab");
   same(await page.evaluate(() => document.activeElement?.id), "saveAsNewQuoteButton", "Tab from the box to the message");
   await title.focus();
   await page.keyboard.press("Escape");
-  same([await dialog(page), (await title.innerText()).trim()], ["", "Synthetic title two"], "Escape while typing");
+  same([await dialog(page), (await title.inputValue()).trim()], ["", "Synthetic title two"], "Escape while typing");
 
   // The quote is deleted meanwhile, so its Re box cannot open again.
   const gone = await newTab(page);

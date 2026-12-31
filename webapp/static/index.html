@@ -252,6 +252,17 @@
                 </span>
                 <span>Upload</span>
               </button>
+              <button class="rail-button" type="button" id="quoteBasisButton" data-side-panel="basis">
+                <span class="rail-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" focusable="false">
+                    <path d="M5 4h14v16H5V4Z"></path>
+                    <path d="M8 9h8"></path>
+                    <path d="M8 13h8"></path>
+                    <path d="m8 17 2 2 4-5"></path>
+                  </svg>
+                </span>
+                <span>Quote Basis</span>
+              </button>
               <button class="rail-button" type="button" id="customerDetailsButton" data-side-panel="customer">
                 <span class="rail-icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" focusable="false">
@@ -274,17 +285,6 @@
                   </svg>
                 </span>
                 <span>Quote Company</span>
-              </button>
-              <button class="rail-button" type="button" id="quoteBasisButton" data-side-panel="basis">
-                <span class="rail-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" focusable="false">
-                    <path d="M5 4h14v16H5V4Z"></path>
-                    <path d="M8 9h8"></path>
-                    <path d="M8 13h8"></path>
-                    <path d="m8 17 2 2 4-5"></path>
-                  </svg>
-                </span>
-                <span>Quote Basis</span>
               </button>
               <button class="rail-button" type="button" id="outputButton" data-side-panel="output">
                 <span class="rail-icon" aria-hidden="true">
@@ -317,25 +317,24 @@
               </div>
               <div class="workspace-pane-scroll">
               <section class="image-intake side-panel-card side-panel-section is-active" id="imageIntake" data-side-panel-content="images" aria-label="Reference uploads">
-                <label class="dropzone" for="imageInput">
-                  <input id="imageInput" type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.pdf" multiple>
-                  <svg class="drop-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true">
-                    <path d="M14 34h20v-8h4a8 8 0 0 0 .5-16A10 10 0 0 0 24 6a10 10 0 0 0-9.5 7A8 8 0 0 0 6 21a8 8 0 0 0 8 5h0" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-                    <path d="M24 22v16M18 28l6-6 6 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-                  </svg>
-                  <span class="drop-title" id="dropTitle">Drag and drop reference images or PDFs here</span>
-                  <span class="drop-meta" id="dropMeta">JPG, PNG, WebP, or PDF. Up to 8 references, up to 48 MiB each and 128 MiB in total. PDFs up to 96 pages in total across PDFs.</span>
-                  <span class="drop-action">Choose Files</span>
-                </label>
-                <p class="image-upload-status" id="imageUploadStatus" aria-live="polite"></p>
-                <div class="file-list" id="fileList" aria-live="polite"></div>
-                <label class="field-control known-details-control" for="knownDetails">
-                  Known details (optional)
-                  <textarea id="knownDetails" rows="3" maxlength="2000" placeholder="Booth is 93 sqm, 2 open sides, max height 4 m"></textarea>
-                </label>
-              </section>
-
-              <section class="side-panel-card side-panel-section quote-details-panel" id="customerDetailsPanel" data-side-panel-content="customer">
+                <div class="image-intake-files">
+                  <label class="dropzone" for="imageInput">
+                    <input id="imageInput" type="file" accept="image/png,image/jpeg,image/webp,application/pdf,.pdf" multiple>
+                    <svg class="drop-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+                      <path d="M14 34h20v-8h4a8 8 0 0 0 .5-16A10 10 0 0 0 24 6a10 10 0 0 0-9.5 7A8 8 0 0 0 6 21a8 8 0 0 0 8 5h0" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                      <path d="M24 22v16M18 28l6-6 6 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                    <span class="drop-title" id="dropTitle">Drag and drop reference images or PDFs here</span>
+                    <span class="drop-meta" id="dropMeta">JPG, PNG, WebP, or PDF. Up to 8 references, up to 48 MiB each and 128 MiB in total. PDFs up to 96 pages in total across PDFs.</span>
+                    <span class="drop-action">Choose Files</span>
+                  </label>
+                  <p class="image-upload-status" id="imageUploadStatus" aria-live="polite"></p>
+                  <div class="file-list" id="fileList" aria-live="polite"></div>
+                  <label class="field-control known-details-control" for="knownDetails">
+                    Known details (optional)
+                    <textarea id="knownDetails" rows="3" maxlength="2000" placeholder="Booth is 93 sqm, 2 open sides, max height 4 m"></textarea>
+                  </label>
+                </div>
                 <div class="pricing-reference-panel">
                   <div class="pricing-reference-copy">
                     <div class="pricing-reference-heading">
@@ -347,7 +346,7 @@
                   <div class="pricing-reference-controls">
                     <div class="pricing-reference-control-group pricing-reference-card">
                       <label class="compact-control">
-                        Quote Pricing Reference
+                        <span class="sr-only">Quote Pricing Reference</span>
                         <select id="profileSelect"></select>
                       </label>
                       <div class="pricing-reference-baseline" aria-label="Pricing reference baseline">
@@ -407,7 +406,9 @@
                     </div>
                   </div>
                 </div>
+              </section>
 
+              <section class="side-panel-card side-panel-section quote-details-panel" id="customerDetailsPanel" data-side-panel-content="customer">
                   <div class="section-band first-band quote-form-section">
                    <h3>Client block</h3>
                    <div class="form-grid">
@@ -790,7 +791,7 @@
                 <section class="basis-review-surface" id="basisReviewSurface" aria-live="polite">
                   <div class="basis-empty-state">
                     <strong>Quotation basis draft</strong>
-                    <p>Load images, complete Customer and Quote Company, then start analysis to review the draft here.</p>
+                    <p>Add reference files on Upload, then press Start Analysis there to review the draft here.</p>
                   </div>
                 </section>
               </section>
@@ -1376,7 +1377,7 @@
           <div class="profile-load-body">
             <div class="profile-load-warning" id="resetDraftConfirmText">
               <strong>Your changes on this step will be lost.</strong>
-              <span id="resetDraftConfirmDetail" hidden>This also clears Quote Basis and Output.</span>
+              <span id="resetDraftConfirmDetail" hidden></span>
             </div>
           </div>
           <div class="modal-actions profile-load-actions">
@@ -1395,6 +1396,7 @@
             </div>
           </header>
           <p>AI analysis can take a while and cannot be stopped from this app once it starts. Do you want to continue?</p>
+          <p id="analysisConfirmPrices"></p>
           <div class="modal-actions analysis-mode-actions">
             <button class="secondary-button sample-button" type="button" id="analysisConfirmHighQualityButton">Run High Quality (3 credits)</button>
             <button class="secondary-button" type="button" id="analysisConfirmCancelButton">Cancel</button>

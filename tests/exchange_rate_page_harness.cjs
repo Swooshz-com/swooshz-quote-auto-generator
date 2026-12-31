@@ -103,7 +103,7 @@ const steps = {
   pick(id) { fields.profileSelect.value = "local::" + id; handleProfileSelectionChange(); },
   take() { applyPendingPricingReferenceSelection(); },
   dashboard() { showDashboard({ load: false }); },
-  customerReset() { clearCustomerDetails(); }, // Reset Draft on Customer
+  uploadReset() { resetImagesDraft(); }, // Reset Draft on Upload
   // The page reads the pricing references again and this one is gone, or it could not read them the first time.
   deleted(id) { state.pricingReferences = state.pricingReferences.filter((entry) => entry.id !== id); renderProfileOptions(); },
   notRead() { const { pricingReferences } = state; [[], pricingReferences].forEach((read) => { state.pricingReferences = read; renderProfileOptions(); }); },
@@ -123,7 +123,7 @@ const steps = {
   },
   // Staff press something that leaves Customer, such as a step's tab or Dashboard.
   leave() { return { left: commitActiveOutputEditor() !== "blocked", bubble: fields.quoteCurrency.bubble }; },
-  async next(options) { Object.assign(state, { activeSidePanel: "customer", images: [{ name: "synthetic.png", type: "image/png", size: 1 }] }); await goToNextSidePanel(options || {}); },
+  async next(options) { Object.assign(state, { activeSidePanel: "images", images: [{ name: "synthetic.png", type: "image/png", size: 1 }] }); await goToNextSidePanel(options || {}); },
   // The server says that the pricing reference changed; staff choose it again, and only Next reads that it went to this currency.
   async nextReads(currency) {
     const page = { loadProfiles, showQuoteNotSavedModal, waitForUiPaint }, { pricingReferenceId: id } = state;
@@ -270,7 +270,7 @@ saveDraftAsNewQuote = async (draft, files, sourceId, targetId) => {
   return { session: { session_id: targetId } };
 };
 ["renderQuoteDashboard", "scrollDashboardSessionIntoView", "setDashboardLoadingState"].forEach((name) => { globalThis[name] = () => {}; });
-const shown = () => { const messages = said; said = []; return { asks: Boolean(untypedRateOfOneMessage()), recorded: state.quoteCommercialSnapshot?.presence.exchange_rate, currency: collectQuoteCurrency(), tax: fields.quoteTaxRate.value, payee: collectQuoteDetails().quote_text.cheque_payee, next: missingCustomerFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, list: shownPricingReferenceValue().replace("local::", ""), total: matchSummaryStats(state.outputRows).total, taxed: Number((matchSummaryStats(state.outputRows).total * (1 + collectTaxDetails().rate)).toFixed(2)), price: outputCellDisplayValue(state.outputRows[0] || {}, "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages, window: stepMessagePopup.isOpen() ? stepMessagePopup.text : "" }; };
+const shown = () => { const messages = said; said = []; return { asks: Boolean(untypedRateOfOneMessage()), recorded: state.quoteCommercialSnapshot?.presence.exchange_rate, currency: collectQuoteCurrency(), tax: fields.quoteTaxRate.value, payee: collectQuoteDetails().quote_text.cheque_payee, next: missingUploadFields().includes("Exchange rate above 0"), box: fields.quoteExchangeRate.value, rate: collectQuoteDetails().exchange_rate, list: shownPricingReferenceValue().replace("local::", ""), total: matchSummaryStats(state.outputRows).total, taxed: Number((matchSummaryStats(state.outputRows).total * (1 + collectTaxDetails().rate)).toFixed(2)), price: outputCellDisplayValue(state.outputRows[0] || {}, "quoted_unit_price"), uncounted: uncountedTypedPricesMessage(), excel: downloadFileIsFresh(), said: messages, window: stepMessagePopup.isOpen() ? stepMessagePopup.text : "" }; };
 (async () => {
   const results = {};
   for (const [name, { life, currency, walk, reference: own }] of Object.entries(JSON.parse(input))) {

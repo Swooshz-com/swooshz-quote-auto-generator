@@ -44,7 +44,8 @@ const fillTemplate = async () => {
   const id = await page.evaluate(() => state.quoteSessionId);
   const read = await page.request.get(run.server.baseUrl + "/api/quote-sessions/" + id);
   const { customer_summary, quote_company_profile, pricing_reference, commercials, draft_state } = (await read.json()).quote_session;
-  template = { customer_summary, quote_company_profile, pricing_reference, commercials, draft_state: { ...draft_state, images: [], headerLogo: null } };
+  // Its title is typed on Customer, after the analysis these cases do not need.
+  template = { customer_summary: { ...customer_summary, project_name: "Synthetic Project" }, quote_company_profile, pricing_reference, commercials, draft_state: { ...draft_state, images: [], headerLogo: null } };
   await page.context().close();
 };
 const visit = async (name, count, customer = (index) => `Synthetic ${name} ${index}`) => {

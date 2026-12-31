@@ -690,11 +690,24 @@ class StepsCases:
             world.runner.run_once()
             self.assertEqual(outcome(world, rid), ("needs_input", "PRICING_REFERENCE_UNAVAILABLE"))
             world.authority.pricing_reference_id = reference
+            # A company profile that lacks a detail is refused where the details are read, before any send.
+            class Unavailable(dict):
+                def __deepcopy__(self, memo):
+                    raise quote_steps.QuoteDetailsUnavailable("synthetic")
+            world.details = Unavailable()
+            rid = world.create().request_id
+            world.runner.run_once()
+            self.assertEqual(outcome(world, rid), ("needs_input", "PRICING_REFERENCE_UNAVAILABLE"))
+            self.assertEqual(world.provider.call_count, 0)
+
+    def test_a_blank_client_stops_the_file_and_not_the_analysis(self):
+        # The analysis comes before the client's details (#732): it runs without them, and only the export asks for them.
+        with self.world() as world:
             world.details["client"] = {**world.details["client"], "name": ""}
             rid = world.create().request_id
             world.runner.run_once()
-            self.assertEqual(outcome(world, rid), ("needs_input", "NEEDS_INPUT"))
-            self.assertEqual(world.provider.call_count, 0)
+            self.assertGreater(world.provider.call_count, 0)
+            self.assertNotEqual(outcome(world, rid)[0], "needs_input")
 
     def test_a_provider_that_gave_no_answer_needs_recovery_and_is_never_called_again(self):
         # The real analysis, gateway and transport; only the HTTPS opener is fake. No reply (a

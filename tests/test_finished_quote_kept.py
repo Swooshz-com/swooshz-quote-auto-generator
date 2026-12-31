@@ -234,7 +234,7 @@ class FinishedQuoteKeptTest(unittest.TestCase):
 
     def test_every_field_that_is_not_the_pages_own_counts(self):
         # The page's own: where it is, when it saved, how it sorts the rows and what it says of them; and the second copy of the rows.
-        own = {"savedAt", "activeAppView", "activeSidePanel", "workflowStage", "outputSortMode", "outputErrors", "pricingMatches", "quoteCommercialReview"}
+        own = {"savedAt", "activeAppView", "activeSidePanel", "firstUnfinishedStep", "workflowStage", "outputSortMode", "outputErrors", "pricingMatches", "quoteCommercialReview"}
         flow = self.flow()
         with flow.case(self.modes[0]):
             self.finished(flow)

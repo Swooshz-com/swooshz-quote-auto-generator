@@ -374,69 +374,15 @@ async function main() {
     ];
     await page.locator("#imageInput").setInputFiles({ name: originalUploads[0].name, mimeType: originalUploads[0].type, buffer: renderBuffer });
     await page.locator("#fileList .file-item").filter({ hasText: "synthetic-booth-render.png" }).waitFor({ state: "visible", timeout: 15000 });
-    await page.locator("#sideNextButton").click();
-    await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 15000 });
     await page.locator("#profileSelect").selectOption({ label: referenceConfig.label });
-    const customerFields = [
-      ["#clientNameEditor", expectedCustomer], ["#clientAttentionEditor", "Alpha Review Team"],
-      ["#clientTitleEditor", "Synthetic Project Lead"], ["#clientAddressEditor", "Synthetic workspace, Singapore"],
-      ["#projectTitleEditor", expectedProject], ["#showName", "Synthetic Alpha Showcase"],
-      ["#projectNumberEditor", expectedProjectNumber],
-    ];
-    for (const [selector, value] of customerFields) await page.locator(selector).fill(value);
-    await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
-    await page.locator("#sideNextButton").click();
-    await page.locator("#quoteCompanyPanel").waitFor({ state: "visible", timeout: 15000 });
-    const customerCheckpoint = await page.evaluate(() => ({ current: customerStepCheckpointIsCurrent(),
-      checkpoint: state.customerStepCheckpoint, reference: currentPricingReference() }));
-    assert(customerCheckpoint.current && customerCheckpoint.reference?.id === referenceConfig.id
-      && customerCheckpoint.reference.source === "local", "Customer Next did not commit the selected pricing reference.");
-    await page.locator("#headerLogoInput").setInputFiles({ name: originalUploads[1].name, mimeType: originalUploads[1].type, buffer: logoBuffer });
-    const companyFields = [
-      ["#headerDetailsEditor", "Synthetic Internal Alpha | Singapore"],
-      ["#quoteCompanyNameEditor", "Synthetic Alpha Fabrication"],
-      ["#acceptanceTextEditor", "Synthetic approval for testing"],
-      ["#companySignatoryEditor", "Synthetic Authorized Signatory"],
-      ["#companyTitleEditor", "Project Manager"], ["#companyDateLabelEditor", "Date:"],
-      ["#personLabelEditor", "Name:"], ["#stampLabelEditor", "Company stamp"], ["#dateLabelEditor", "Date:"],
-    ];
-    for (const [selector, value] of companyFields) await page.locator(selector).fill(value);
-    const enteredCompanyDetails = await page.evaluate(() => {
-      const details = collectQuoteDetails();
-      return {
-        state: { quoteSessionDraftSaveStarted: state.quoteSessionDraftSaveStarted, sessionId: Boolean(state.quoteSessionId), logo: Boolean(state.headerLogo?.data_url) },
-        dom: { headerDetails: document.querySelector("#headerDetailsEditor")?.innerText || "", companyName: document.querySelector("#quoteCompanyNameEditor")?.innerText || "", signatory: document.querySelector("#companySignatoryEditor")?.innerText || "", signatoryTitle: document.querySelector("#companyTitleEditor")?.innerText || "" },
-        collected: { headerDetails: details.company?.header_details || "", companyName: details.company?.name || "", signatory: details.signature?.company_signatory || "", signatoryTitle: details.signature?.company_title || "" },
-      };
-    });
-    const expectedSignature = {
-      company_signatory: companyFields.find(([selector]) => selector === "#companySignatoryEditor")[1],
-      company_title: companyFields.find(([selector]) => selector === "#companyTitleEditor")[1],
-    };
-    const requireExactSignature = (signature) => {
-      for (const key of Object.keys(expectedSignature)) {
-        assert(signature?.[key] === expectedSignature[key], "Quote Company signature field differs: " + key);
-      }
-    };
-    requireExactSignature({ company_signatory: enteredCompanyDetails.collected.signatory,
-      company_title: enteredCompanyDetails.collected.signatoryTitle });
     const createSaveBeforeDashboard = trace.quoteSaveRequests.length;
+    // Start Analysis saves the quote and asks first; Cancel, as this run asks no AI.
+    await page.locator("#sideNextButton").click();
+    await page.locator("#analysisConfirmCancelButton").click();
     await page.locator("#topbarBrandButton").click();
     await page.locator("#quoteDashboardPanel.is-active").waitFor({ state: "visible", timeout: 20000 });
-    const hasCompanyDetails = (item) => {
-      const details = item.payload?.draft_state?.quoteDetails || {};
-      const company = details.company || {};
-      const signature = details.signature || {};
-      return Boolean(
-        (company.logo_session_file_key || company.logo_data_url)
-        && String(company.header_details || "").trim()
-        && String(company.name || "").trim()
-        && String(signature.company_signatory || "").trim()
-        && String(signature.company_title || "").trim()
-      );
-    };
-    await waitUntil(() => trace.quoteSaves.some((item) => item.sequence > createSaveBeforeDashboard && item.status === 200 && item.body?.quote_session?.session_id && hasCompanyDetails(item)), "post-form UI quote-session save with entered Quote Company details");
-    const createdSave = [...trace.quoteSaves].reverse().find((item) => item.sequence > createSaveBeforeDashboard && item.status === 200 && item.body?.quote_session?.session_id && hasCompanyDetails(item));
+    await waitUntil(() => trace.quoteSaves.some((item) => item.sequence > createSaveBeforeDashboard && item.status === 200 && item.body?.quote_session?.session_id), "UI quote-session save of the Upload step");
+    const createdSave = [...trace.quoteSaves].reverse().find((item) => item.sequence > createSaveBeforeDashboard && item.status === 200 && item.body?.quote_session?.session_id);
     const sessionId = createdSave.body.quote_session.session_id;
     assert(createdSave.payload?.pricing_reference?.id === referenceConfig.id && createdSave.payload?.pricing_reference?.source === "local", "UI-created quote did not retain the selected pricing authority.");
     const authSession = await getJson(await api.get(`${baseUrl}/api/session`), "Authenticated session continuity before fixture setup");
@@ -445,10 +391,9 @@ async function main() {
     assertBrowserAuthorityUnchanged(authorityBeforeQuote, browserAuthority(authSession, createdProfileData));
     assert(createdProfileData.workspace?.workspace?.id === workspaceId, "Authenticated workspace changed after quote creation.");
     const beforeSeed = await quoteSessionDetail(api, baseUrl, sessionId);
-    assert(beforeSeed.session_id === sessionId && beforeSeed.customer_summary?.customer_name === expectedCustomer, "Created quote identity or customer context is incorrect.");
+    assert(beforeSeed.session_id === sessionId, "Created quote identity is incorrect.");
     assert(beforeSeed.pricing_reference?.id === referenceConfig.id && beforeSeed.pricing_reference?.source === "local", "Created quote lost its selected pricing authority.");
-    requireCustomerCheckpoint(beforeSeed, customerCheckpoint);
-    requireOriginalUploadBytes(beforeSeed, originalUploads);
+    requireOriginalUploadBytes(beforeSeed, originalUploads.slice(0, 1)); // the logo comes with Quote Company
 
     // This is only the deterministic basis fixture for a local synthetic run. The edit and generation actions still use normal UI controls and real application routes.
     const basisSections = fixtureItems.map((item, index) => ({
@@ -492,17 +437,6 @@ async function main() {
     assert(seedResponse.ok(), "Authenticated synthetic basis fixture save returned HTTP " + seedResponse.status() + ": " + seedError);
     assert(seededBody.status === "saved" && seededBody.quote_session?.session_id === sessionId, "Initial synthetic basis fixture was not persisted.");
     const seededReadback = await quoteSessionDetail(api, baseUrl, sessionId);
-    const savedDetails = seededReadback.draft_state?.quoteDetails || {};
-    const savedCompany = savedDetails.company || {};
-    const savedSignature = savedDetails.signature || {};
-    const detailPresence = { logo: Boolean(savedCompany.logo_session_file_key || savedCompany.logo_data_url), headerDetails: Boolean(String(savedCompany.header_details || "").trim()), companyName: Boolean(String(savedCompany.name || "").trim()), signatory: Boolean(String(savedSignature.company_signatory || "").trim()), signatoryTitle: Boolean(String(savedSignature.company_title || "").trim()) };
-    const requestDetails = createdSave.payload?.draft_state?.quoteDetails || {};
-    const requestCompany = requestDetails.company || {};
-    const requestSignature = requestDetails.signature || {};
-    requireExactSignature(savedSignature);
-    requireExactSignature(requestSignature);
-    const requestPresence = { draftState: Boolean(createdSave.payload?.draft_state), logo: Boolean(requestCompany.logo_session_file_key || requestCompany.logo_data_url), headerDetails: Boolean(String(requestCompany.header_details || "").trim()), companyName: Boolean(String(requestCompany.name || "").trim()), signatory: Boolean(String(requestSignature.company_signatory || "").trim()), signatoryTitle: Boolean(String(requestSignature.company_title || "").trim()) };
-    assert(Object.values(detailPresence).every(Boolean), "UI-entered synthetic Quote Company details did not persist: " + JSON.stringify({ enteredCompanyDetails, readback: detailPresence, request: requestPresence }));
     assert(seededReadback.draft_state?.outputRows?.length === 0, "Fixture setup unexpectedly injected output rows.");
     assert(seededReadback.draft_state?.quoteBasisSections?.length === fixtureItems.length, "Initial basis fixture did not persist.");
     assert(seededReadback.draft_state?.draftSource === "edited" && seededReadback.draft_state?.aiFailed === false && seededReadback.draft_state?.lineItems?.length === fixtureItems.length, "Initial deterministic basis fixture did not persist in a non-failed state.");
@@ -548,6 +482,86 @@ async function main() {
       assert(row?.pricing_authority?.variant === "catalog" && row.pricing_authority.catalog_item_id === item.id
         && Number(row.catalog_unit_price) === item.price, "Normalization lost authoritative catalogue identity or price.");
     }
+
+    // Customer and Quote Company come after Confirm.
+    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
+    const customerFields = [
+      ["#clientNameEditor", expectedCustomer], ["#clientAttentionEditor", "Alpha Review Team"],
+      ["#clientTitleEditor", "Synthetic Project Lead"], ["#clientAddressEditor", "Synthetic workspace, Singapore"],
+      ["#projectTitleEditor", expectedProject], ["#showName", "Synthetic Alpha Showcase"],
+      ["#projectNumberEditor", expectedProjectNumber],
+    ];
+    for (const [selector, value] of customerFields) await page.locator(selector).fill(value);
+    await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
+    await page.locator("#sideNextButton").click();
+    await page.locator("#quoteCompanyPanel").waitFor({ state: "visible", timeout: 15000 });
+    const customerCheckpoint = await page.evaluate(() => ({ current: customerStepCheckpointIsCurrent(),
+      checkpoint: state.customerStepCheckpoint, reference: currentPricingReference() }));
+    assert(customerCheckpoint.current && customerCheckpoint.reference?.id === referenceConfig.id
+      && customerCheckpoint.reference.source === "local", "Customer Next did not commit the selected pricing reference.");
+    await page.locator("#headerLogoInput").setInputFiles({ name: originalUploads[1].name, mimeType: originalUploads[1].type, buffer: logoBuffer });
+    const companyFields = [
+      ["#headerDetailsEditor", "Synthetic Internal Alpha | Singapore"],
+      ["#quoteCompanyNameEditor", "Synthetic Alpha Fabrication"],
+      ["#acceptanceTextEditor", "Synthetic approval for testing"],
+      ["#companySignatoryEditor", "Synthetic Authorized Signatory"],
+      ["#companyTitleEditor", "Project Manager"], ["#companyDateLabelEditor", "Date:"],
+      ["#personLabelEditor", "Name:"], ["#stampLabelEditor", "Company stamp"], ["#dateLabelEditor", "Date:"],
+    ];
+    for (const [selector, value] of companyFields) await page.locator(selector).fill(value);
+    const enteredCompanyDetails = await page.evaluate(() => {
+      const details = collectQuoteDetails();
+      return {
+        state: { quoteSessionDraftSaveStarted: state.quoteSessionDraftSaveStarted, sessionId: Boolean(state.quoteSessionId), logo: Boolean(state.headerLogo?.data_url) },
+        dom: { headerDetails: document.querySelector("#headerDetailsEditor")?.innerText || "", companyName: document.querySelector("#quoteCompanyNameEditor")?.innerText || "", signatory: document.querySelector("#companySignatoryEditor")?.innerText || "", signatoryTitle: document.querySelector("#companyTitleEditor")?.innerText || "" },
+        collected: { headerDetails: details.company?.header_details || "", companyName: details.company?.name || "", signatory: details.signature?.company_signatory || "", signatoryTitle: details.signature?.company_title || "" },
+      };
+    });
+    const expectedSignature = {
+      company_signatory: companyFields.find(([selector]) => selector === "#companySignatoryEditor")[1],
+      company_title: companyFields.find(([selector]) => selector === "#companyTitleEditor")[1],
+    };
+    const requireExactSignature = (signature) => {
+      for (const key of Object.keys(expectedSignature)) {
+        assert(signature?.[key] === expectedSignature[key], "Quote Company signature field differs: " + key);
+      }
+    };
+    requireExactSignature({ company_signatory: enteredCompanyDetails.collected.signatory,
+      company_title: enteredCompanyDetails.collected.signatoryTitle });
+    const detailsSavedAfter = trace.quoteSaveRequests.length;
+    await page.locator("#sideNextButton").click();
+    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 30000 });
+    const hasCompanyDetails = (item) => {
+      const details = item.payload?.draft_state?.quoteDetails || {};
+      const company = details.company || {};
+      const signature = details.signature || {};
+      return Boolean(
+        (company.logo_session_file_key || company.logo_data_url)
+        && String(company.header_details || "").trim()
+        && String(company.name || "").trim()
+        && String(signature.company_signatory || "").trim()
+        && String(signature.company_title || "").trim()
+      );
+    };
+    const withDetails = (item) => item.sequence > detailsSavedAfter && item.status === 200 && item.body?.quote_session?.session_id === sessionId && hasCompanyDetails(item);
+    await waitUntil(() => trace.quoteSaves.some(withDetails), "quote-session save with entered Quote Company details");
+    const detailsSave = [...trace.quoteSaves].reverse().find(withDetails);
+    const detailsReadback = await quoteSessionDetail(api, baseUrl, sessionId);
+    assert(detailsReadback.customer_summary?.customer_name === expectedCustomer, "The saved customer context is incorrect.");
+    requireCustomerCheckpoint(detailsReadback, customerCheckpoint);
+    requireOriginalUploadBytes(detailsReadback, originalUploads);
+    const savedDetails = detailsReadback.draft_state?.quoteDetails || {};
+    const savedCompany = savedDetails.company || {};
+    const savedSignature = savedDetails.signature || {};
+    const detailPresence = { logo: Boolean(savedCompany.logo_session_file_key || savedCompany.logo_data_url), headerDetails: Boolean(String(savedCompany.header_details || "").trim()), companyName: Boolean(String(savedCompany.name || "").trim()), signatory: Boolean(String(savedSignature.company_signatory || "").trim()), signatoryTitle: Boolean(String(savedSignature.company_title || "").trim()) };
+    const requestDetails = detailsSave.payload?.draft_state?.quoteDetails || {};
+    const requestCompany = requestDetails.company || {};
+    const requestSignature = requestDetails.signature || {};
+    requireExactSignature(savedSignature);
+    requireExactSignature(requestSignature);
+    const requestPresence = { draftState: Boolean(detailsSave.payload?.draft_state), logo: Boolean(requestCompany.logo_session_file_key || requestCompany.logo_data_url), headerDetails: Boolean(String(requestCompany.header_details || "").trim()), companyName: Boolean(String(requestCompany.name || "").trim()), signatory: Boolean(String(requestSignature.company_signatory || "").trim()), signatoryTitle: Boolean(String(requestSignature.company_title || "").trim()) };
+    assert(Object.values(detailPresence).every(Boolean), "UI-entered synthetic Quote Company details did not persist: " + JSON.stringify({ enteredCompanyDetails, readback: detailPresence, request: requestPresence }));
     await page.locator("#pricingMatchesBody tr").nth(fixtureItems.length - 1).waitFor({ state: "visible", timeout: 15000 });
 
     const pricedItem = fixtureItems[0];

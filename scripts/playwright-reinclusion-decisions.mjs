@@ -159,9 +159,10 @@ const revise = async (page, id, message, replacement = null) => {
 const reExclude = (page, id) => revise(page, id, "Remove this line");
 // One Confirm: a refusal here means the old price was refused by name.
 const confirmOnce = async (where, page) => {
-  await run.confirm(page);
+  await run.confirm(page, { goOn: false });
   await page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
-  if (await page.evaluate(() => state.activeSidePanel) !== "output") {
+  if (await page.evaluate(() => state.activeSidePanel) === "customer") await run.finishDetails(page);
+  else {
     broken.push(where + ", Confirm refused: " + (await page.locator("#stepMessagePopupMessages").innerText()).replace(/\s+/g, " "));
     await confirmToOutput(page);
   }
@@ -250,15 +251,15 @@ try {
     || !lineSaves.every((entry) => entry.bytes < 4096)) broken.push("tick and X saves: " + JSON.stringify(lineSaves));
   await other.context().close();
   // #209: the first browser's tick and X were each saved on their own, so its copy holds nothing the server lacks.
-  // A third browser renames the project and saves (Next on Customer); F5 in the first browser then loads that newer
+  // A third browser changes Known details and saves (Next on Upload); F5 in the first browser then loads that newer
   // copy with no "Quote not saved".
   const savedVersion = async () => (await (await page.request.get(run.server.baseUrl + "/api/quote-sessions/" + sessionId)).json()).quote_session?.draft_version;
   const ownLineSave = { version: await page.evaluate(() => state.pricingDraftVersion), clean: await page.evaluate(() => recoveryCleanDraftVersion()) };
   const third = await onBasis(sessionId);
-  await run.openPanel(third, "customer");
-  await third.locator("#projectTitleEditor").fill("Synthetic Renamed Project");
+  await run.openPanel(third, "images");
+  await third.locator("#knownDetails").fill("Synthetic changed details");
   await third.locator("#sideNextButton").click();
-  await third.waitForFunction(() => state.activeSidePanel === "quote_company" && !appIsBusy(), null, { timeout: 30000 });
+  await third.waitForFunction(() => state.activeSidePanel === "basis" && !appIsBusy(), null, { timeout: 30000 });
   await idle(third);
   const newerVersion = await savedVersion();
   await third.context().close();
@@ -304,7 +305,7 @@ try {
   ({ page, sessionId } = await build({ knownDetails: "Booth is 93 sqm" }));
   await fs.writeFile(run.scenarioPath, JSON.stringify(scenario));
   await run.tag(page, "banner", "Exclude");
-  await run.openPanel(page, "customer");
+  await run.openPanel(page, "images");
   await idle(page);
   await run.openPanel(page, "basis");
   await run.tag(page, "banner", "Include");
@@ -342,7 +343,7 @@ try {
   expect("after a stale tab", await tagsOf(page), draftEnds);
   // In one sitting, straight through to Confirm: X, leave the step (saved), come back, tick.
   await run.tag(page, "table", "Exclude");
-  await run.openPanel(page, "customer");
+  await run.openPanel(page, "images");
   await idle(page);
   await run.openPanel(page, "basis");
   await run.tag(page, "table", "Include");

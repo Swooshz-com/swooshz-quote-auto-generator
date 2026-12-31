@@ -60,7 +60,7 @@ ARTIFACT_FILES = {"xlsx": ("quotation.xlsx", "application/vnd.openxmlformats-off
 # The draft core's refusal categories (`quote_job_preflight`, `quote_job_admission`), each a v1 code.
 DRAFT_REFUSALS = {
     "known_details_invalid": "NEEDS_INPUT",
-    "quote_details_missing": "NEEDS_INPUT",
+    "quote_details_missing": "NEEDS_INPUT",  # generation guard; a draft never reaches it (#732)
     "images_missing": "DESIGN_REQUIRED",
     "image_limit": "DESIGN_REQUIRED",
     "pricing_reference_unavailable": "PRICING_REFERENCE_UNAVAILABLE",

@@ -89,13 +89,13 @@ async function keptAnalysis() {
     });
   }
 
-  // Only questions so far: Next from Customer and from Quote Company moves on and keeps them, also after a refresh and
+  // Only questions so far: Next on Upload goes back to them and keeps them, also after a refresh and
   // on another computer, as no file changed. A file added since is asked about first.
-  const nextFrom = async (page, panel) => {
-    await run.openPanel(page, panel);
+  const nextOnUpload = async (page) => {
+    await run.openPanel(page, "images");
     await page.locator("#sideNextButton").click();
-    await page.waitForFunction((from) => !elements.quoteDependencyConfirmModal.hidden || !elements.analysisConfirmModal.hidden
-      || (state.activeSidePanel !== from && !appIsBusy()), panel, { timeout: 30000 });
+    await page.waitForFunction(() => !elements.quoteDependencyConfirmModal.hidden || !elements.analysisConfirmModal.hidden
+      || (state.activeSidePanel !== "images" && !appIsBusy()), null, { timeout: 30000 });
     const seen = await page.evaluate(() => ({ asked: elements.quoteDependencyConfirmModal.hidden ? "" : elements.quoteDependencyConfirmTitle.textContent.trim(),
       panel: state.activeSidePanel, questions: state.blockingClarificationQuestions.length }));
     if (seen.asked) await page.keyboard.press("Escape");
@@ -113,7 +113,7 @@ async function keptAnalysis() {
       const references = long ? [{ name: longName, mimeType: "image/png", buffer: await run.png(page, 640, 480) }] : [];
       await cases.askQuestions(page, () => cases.start(page, { references }));
       if (elsewhere) {
-        await run.openPanel(page, "customer");
+        await run.openPanel(page, "images");
         await settled(page);
         const quote = await page.evaluate(() => state.quoteSessionId);
         page = await run.signedInPage();
@@ -130,11 +130,11 @@ async function keptAnalysis() {
       page.on("request", (request) => {
         if (request.method() === "POST" && new URL(request.url()).pathname === "/api/quote-sessions" && request.postDataJSON()?.draft_files) filesSent.push(where);
       });
-      const steps = [await nextFrom(page, "customer"), await nextFrom(page, "quote_company")];
+      const steps = [await nextOnUpload(page)];
       await settled(page);
       const after = await outcome(page);
       if (page !== firstPage) await page.context().close();
-      return { ok: steps.every((step) => !step.asked && step.questions === 1) && after.questions.length === 1
+      return { ok: steps.every((step) => !step.asked && step.questions === 1 && step.panel === "basis") && after.questions.length === 1
         && !filesSent.length && (!long || name === (elsewhere ? longName.slice(0, 180) : longName)), detail: { steps, after, name, filesSent } };
     });
   }
@@ -150,13 +150,13 @@ async function keptAnalysis() {
     await addRender(page);
     await run.openPanel(page, "basis");
     await cases.askQuestions(page, () => cases.reAnalyse(page));
-    const steps = [await nextFrom(page, "customer"), await nextFrom(page, "quote_company")];
-    return { ok: steps.every((step) => !step.asked && step.questions === 1), detail: { steps } };
+    const steps = [await nextOnUpload(page)];
+    return { ok: steps.every((step) => !step.asked && step.questions === 1 && step.panel === "basis"), detail: { steps } };
   }, { expectedStarts: 2 });
   await testCase("questionsOnlyNextAsksNothing:fileAddedIsAsked", async (page) => {
     await cases.askQuestions(page);
     await addRender(page);
-    const step = await nextFrom(page, "customer");
+    const step = await nextOnUpload(page);
     return { ok: step.asked === "Apply changed reference files?" && step.questions === 1, detail: { step } };
   });
 
@@ -177,8 +177,9 @@ async function keptAnalysis() {
     await page.locator("#imageIntake").waitFor({ state: "visible" });
     await page.locator("#imageInput").setInputFiles({ name: "next-render.png", mimeType: "image/png", buffer: await run.png(page, 640, 480) });
     await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+    await page.locator("#knownDetails").fill("Next synthetic details");
     await page.locator("#sideNextButton").click();
-    await page.locator("#clientNameEditor").fill("Next Synthetic Customer");
+    await page.locator("#analysisConfirmCancelButton").click();
     await page.waitForFunction(() => state.quoteSessionId && state.pricingDraftVersion !== "create", null, { timeout: 30000 });
     const next = await savedList(page);
     return { ok: asked.questions === 1 && asked.list.includes(":sha256:") && next.quote !== asked.quote && next.questions === 0 && next.list === "", detail: { asked, next } };
@@ -305,7 +306,7 @@ async function reMessages() {
     await openRe(page);
     const limit = await closedToLimit(page);
     if (limit.usable) {
-      await run.openPanel(page, "customer");
+      await run.openPanel(page, "images");
       await run.openPanel(page, "basis");
     }
     await lineOf(page).click();
@@ -409,7 +410,7 @@ async function reMessages() {
     await page.locator("#basisChatCloseButton").click();
     await settled(page);
     await page.context().clearCookies();
-    await page.locator('button[data-side-panel="customer"]').first().click();
+    await page.locator('button[data-side-panel="images"]').first().click();
     await toSignIn(page);
     return arrivedFirst;
   };

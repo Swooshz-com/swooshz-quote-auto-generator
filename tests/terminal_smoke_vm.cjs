@@ -32,7 +32,7 @@ async function terminalRun(source, fault = '') {
     stopServer: async () => cleanups.push('server'), waitForHealth: async () => true,
     chromium: {launch: async () => ({close: async () => cleanups.push('browser')})},
     saveG3PricingReference: async () => ({ok: true, data: {status: 'saved'}}), g3PricingItems: () => [],
-    prepareTerminalQuote: async () => {}, currentQuoteSessionId: async () => 'owned-session',
+    prepareTerminalQuote: async () => {}, finishTerminalDetails: async () => {}, currentQuoteSessionId: async () => 'owned-session',
     // If the terminal branch disappears, run the rest safely, then reject the missing receipts.
     verifyPricingReferenceImmediateRefresh: async () => {}, verifyRun030DraftBoundary: async () => {},
     console: {log: value => {const data = JSON.parse(value); if (data.status === 'live_terminal_pass') receipts.push(data);}},
@@ -109,7 +109,7 @@ async function terminalRun(source, fault = '') {
         };
         page.evaluate = async fn => {
           const text = String(fn);
-          if (text.includes('await confirmBasis()')) return {panel: 'output'};
+          if (text.includes('await confirmBasis()')) return {panel: 'customer'};
           if (text.includes('localStorage.getItem')) return saved;
           if (text.includes('hideExcelGeneratingModal')) {
             active = saved = null; cleanups.push('job');

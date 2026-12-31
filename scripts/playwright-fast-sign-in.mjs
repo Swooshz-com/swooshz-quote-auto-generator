@@ -795,13 +795,13 @@ async function currency(checks) {
     await flow.confirmPricing();
   };
   const quote = await PicturedQuote.make(checks);
-  const choose = async (code) => { await run.openPanel(page, "customer"); await page.locator("#quoteCurrency").selectOption(code); };
+  const choose = async (code) => { await run.openPanel(page, "images"); await page.locator("#quoteCurrency").selectOption(code); };
   await run.openDashboardQuote(page, quote.id);
   await choose("USD");
   await page.locator("#quoteExchangeRate").fill("1");
   await page.locator("#quoteExchangeRate").press("Tab");
   await page.locator("#sideNextButton").click();
-  await page.waitForFunction(() => state.activeSidePanel === "quote_company" && !appIsBusy(), null, WAIT);
+  await page.waitForFunction(() => state.activeSidePanel === "basis" && !appIsBusy(), null, WAIT);
   await leave(checks);
   // As a quote saved before the page kept that staff typed the 1.
   const { draft_state: { rateOfOneMeant, ...draft }, ...now } = await checks.quote(quote.id);
@@ -832,7 +832,7 @@ async function currency(checks) {
   await page.waitForFunction(() => !appIsBusy(), null, WAIT);
   const { quoteDetails } = (await checks.quote(quote.id)).draft_state;
   checks.expect(await page.evaluate(() => [state.activeAppView, elements.quoteCurrency.value, elements.quoteExchangeRate.value, elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent]),
-    ["quote", "THB", "", "Quote could not be saved. Enter an exchange rate above 0 on the Customer step. Code: NEEDS_INPUT."], "a new sign-in drops a currency whose rate is still empty");
+    ["quote", "THB", "", "Quote could not be saved. Enter an exchange rate above 0 on the Upload step. Code: NEEDS_INPUT."], "a new sign-in drops a currency whose rate is still empty");
   checks.expect([quoteDetails.currency, quoteDetails.exchange_rate], ["USD", 1], "the saved quote took a rate nobody typed");
 }
 

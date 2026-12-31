@@ -101,7 +101,7 @@ const priced = ({ catalog_price: price, ...item }) => (price === undefined ? ite
 // An analysis through the page's own code: started by staff (handleDraftBasis) or picked up after a refresh
 // (resumeSavedJob). Only the requests are stood in for; "answer" is what the finished job returns.
 let answer = null;
-missingDetailFields = () => [];
+missingDetailFields = () => []; uploadBlockReason = () => "";
 const aiRequest = buildPayload; // what an analysis now would send the server
 buildPayload = () => ({});
 ensureQuoteSession = async () => "quote-standard-rows";

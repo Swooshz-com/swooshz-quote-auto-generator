@@ -105,8 +105,8 @@ function check(code) {
       companyFields: [['#companySignatoryEditor', correct.company_signatory],
         ['#companyTitleEditor', correct.company_title]],
       assert: (ok, message) => nodeAssert.ok(ok, message),
-      seededReadback: {draft_state: {quoteDetails: {signature: saved}}},
-      createdSave: {payload: {draft_state: {quoteDetails: {signature: request}}}},
+      detailsReadback: {draft_state: {quoteDetails: {signature: saved}}},
+      detailsSave: {payload: {draft_state: {quoteDetails: {signature: request}}}},
       xlsxJobRequest: {signature: job},
     });
   }

@@ -65,7 +65,7 @@ const newerSave = async (quote) => {
   await run.openDashboardQuote(page, quote);
   await run.openPanel(page, "basis");
   await run.tag(page, "spotlight", "Exclude");
-  await run.openPanel(page, "quote_company");
+  await run.openPanel(page, "images");
   await idle(page);
   return page.evaluate(() => state.pricingDraftVersion);
 };
@@ -75,7 +75,7 @@ const scenarioStep = async (name, act, holds) => {
   try {
     await run.buildToBasis(page);
     await run.tickOpenLines(page);
-    await run.openPanel(page, "quote_company");
+    await run.openPanel(page, "images");
     await idle(page);
     await propose(page);
     await act(page);

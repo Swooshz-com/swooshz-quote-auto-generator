@@ -19,9 +19,10 @@ const scenario = { raw: {
     { source_basis_line_id: id, section, description: text, quantity, unit, pricing_keyword: keyword })),
 } };
 const QUESTION = { eyebrow: "Reset Draft", title: "Reset this step?", lost: "Your changes on this step will be lost." };
-const CUSTOMER_DETAIL = "This also clears Quote Basis and Output.";
+const UPLOAD_DETAIL = "This clears the files and Known details, and sets currency, exchange rate and tax back to the pricing reference's. "
+  + "The later steps are kept, but amounts follow the currency, and they open again once you add files.";
 const RATE_MESSAGE = "Enter an exchange rate above 0.";
-const SERVER_RATE_MESSAGE = "Enter an exchange rate above 0 on the Customer step.";
+const SERVER_RATE_MESSAGE = "Enter an exchange rate above 0 on the Upload step.";
 const result = { steps: {} };
 
 const idle = (page) => page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 30000 });
@@ -42,7 +43,7 @@ const ask = async (page, buttonId, step) => {
   await page.locator("#resetDraftConfirmModal").waitFor({ state: "visible", timeout: 5000 });
   await page.waitForFunction(() => document.activeElement?.id === "cancelResetDraftButton", null, { timeout: 5000 });
   const seen = await dialog(page);
-  const wanted = { open: true, ...QUESTION, detail: step === "customer" ? CUSTOMER_DETAIL : "", focused: "cancelResetDraftButton" };
+  const wanted = { open: true, ...QUESTION, detail: step === "images" ? UPLOAD_DETAIL : "", focused: "cancelResetDraftButton" };
   assert(JSON.stringify(seen) === JSON.stringify(wanted), step + ": Reset Draft did not ask the owner's question", seen);
 };
 const CANCELS = {
@@ -83,8 +84,8 @@ try {
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
   await idle(page);
 
-  // Quote Company: a typed signatory. The currency, rate and tax are Customer's, so they and the total stay.
-  await run.openPanel(page, "customer");
+  // Quote Company: a typed signatory. The currency, rate and tax are Upload's, so they and the total stay.
+  await run.openPanel(page, "images");
   await page.locator("#quoteCurrency").selectOption("USD");
   for (const [selector, value] of [["#quoteExchangeRate", "0.74"], ["#quoteTaxRate", "8"]]) {
     await page.locator(selector).fill(value);
@@ -96,14 +97,6 @@ try {
     return { signatory: elements.companySignatory.value, money: [elements.quoteCurrency, elements.quoteExchangeRate, elements.quoteTaxRate].map((field) => field.value),
       total: matchSummaryStats(state.outputRows).total };
   });
-  await checkStep(page, {
-    step: "quote_company", panel: "quote_company", buttonId: "clearQuoteCompanyButton", cancel: "a click beside the dialog",
-    change: () => page.locator("#companySignatoryEditor").fill("Changed Synthetic Signatory"),
-    probe: company,
-    changed: ({ signatory, money, total }) => signatory === "Changed Synthetic Signatory" && money.join() === "USD,0.74,8" && total > 0,
-    cleared: ({ signatory, money, total }, before) => signatory !== "Changed Synthetic Signatory" && money.join() === "USD,0.74,8" && total === before.total,
-  });
-
   // Output: a typed quantity.
   await checkStep(page, {
     step: "output", panel: "output", buttonId: "resetOutputButton", cancel: "button",
@@ -119,34 +112,42 @@ try {
     cleared: (rows) => rows.some(([id, quantity]) => id === "carpet" && quantity === 36),
   });
 
-  // Quote Basis: a line X'd.
-  const basisTags = () => page.evaluate(() => Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines || [])
-    .map((line) => [line.id, normalizeBasisTag(line.tag)])));
+  // Quote Company comes after Output, which needs its details.
   await checkStep(page, {
-    step: "basis", panel: "basis", buttonId: "resetQuoteBasisButton", cancel: "Escape",
-    change: () => run.tag(page, "spotlight", "Exclude"),
-    probe: basisTags,
-    changed: (tags) => tags.spotlight === "Exclude",
-    // Reset returns every line, the standard rows too, to Confirm as the analysis left them.
-    cleared: (tags) => Object.values(tags).every((tag) => tag === "Confirm"),
+    step: "quote_company", panel: "quote_company", buttonId: "clearQuoteCompanyButton", cancel: "a click beside the dialog",
+    change: () => page.locator("#companySignatoryEditor").fill("Changed Synthetic Signatory"),
+    probe: company,
+    changed: ({ signatory, money, total }) => signatory === "Changed Synthetic Signatory" && money.join() === "USD,0.74,8" && total > 0,
+    cleared: ({ signatory, money, total }, before) => signatory !== "Changed Synthetic Signatory" && money.join() === "USD,0.74,8" && total === before.total,
   });
 
-  // Customer: a typed client name; its Reset Draft also clears Quote Basis and Output.
+  // Customer: a typed client name. Quote Basis and Output are not made from it, so they stay (INT-SQAG-202612260001).
+  const built = () => page.evaluate(() => [state.quoteBasisSections.flatMap((section) => section.lines || []).length, state.outputRows.length]);
+  const kept = await built();
+  assert(kept.every(Boolean), "there is no Quote Basis or Output to keep", kept);
+  const customer = async () => ({ client: await page.evaluate(() => elements.clientName.value), built: await built() });
   await checkStep(page, {
     step: "customer", panel: "customer", buttonId: "clearCustomerButton", cancel: "button",
     change: () => page.locator("#clientNameEditor").fill("Changed Synthetic Customer"),
-    probe: () => page.evaluate(() => ({ client: elements.clientName.value, basisLines: state.quoteBasisSections.flatMap((section) => section.lines || []).length })),
-    changed: (seen) => seen.client === "Changed Synthetic Customer" && seen.basisLines > 0,
-    cleared: (seen) => seen.client === "" && seen.basisLines === 0,
+    probe: customer,
+    changed: (seen) => seen.client === "Changed Synthetic Customer",
+    cleared: (seen) => seen.client === "" && String(seen.built) === String(kept),
   });
+  // A year typed as 27 stays the year 27, which no Excel can hold.
+  await page.locator("#quoteDate").fill("0027-06-06");
+  const year27 = await page.evaluate(() => elements.sideNextButton.title);
+  assert(year27.includes("Quote date with a year from 2000 to 2099"), "Next goes on with the year 27", year27);
+  await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
+  await idle(page);
+  await run.openPanel(page, "images");
   for (const width of [1440, 375]) {
     await page.setViewportSize({ width, height: width > 400 ? 900 : 812 });
-    await page.locator("#clearCustomerButton").click();
+    await page.locator("#resetImagesButton").click();
     await page.locator("#resetDraftConfirmModal").waitFor({ state: "visible", timeout: 5000 });
-    const file = path.join(run.runRoot, `reset-draft-customer-${width}.png`);
+    const file = path.join(run.runRoot, `reset-draft-upload-${width}.png`);
     await page.screenshot({ path: file });
     const box = await page.locator("#resetDraftConfirmModal .modal-panel").boundingBox();
-    assert(box && box.x >= 0 && box.x + box.width <= width, "the dialog does not fit at " + width + " px", box);
+    assert(box && box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= page.viewportSize().height, "the dialog does not fit at " + width + " px", box);
     await page.locator("#cancelResetDraftButton").click();
     result.screenshots = { ...(result.screenshots || {}), [width]: file };
   }
@@ -187,12 +188,52 @@ try {
   await page.locator("#cancelResetDraftButton").click();
   result.afterLogoutQuestion = logoutQuestion;
 
-  // Upload: the reference file, Known details, and the sizes taken from them, which would go along with the next analysis.
-  const upload = () => page.evaluate(() => ({ files: state.images.length, details: elements.knownDetails.value, size: state.boothDimensions.booth_size,
+  // Upload: the reference file, Known details, and the currency, rate and tax. What the later steps hold stays, amounts in
+  // the pricing reference's currency again, and they open again once there are files.
+  const upload = () => page.evaluate(() => ({ files: state.images.length, details: elements.knownDetails.value,
+    money: [elements.quoteCurrency, elements.quoteExchangeRate, elements.quoteTaxRate].map((field) => field.value).join(),
     source: state.boothDimensions.dimension_source, card: Boolean(state.knownDetailsSize.proposal || state.knownDetailsSize.decision) }));
-  const noUpload = (seen) => seen.files === 0 && seen.details === "" && seen.source === "default" && !seen.card;
+  const cleared = (seen) => seen.files === 0 && seen.details === "" && seen.money === "SGD,1,9";
   await checkStep(page, {
     step: "images", panel: "images", buttonId: "resetImagesButton", cancel: "Escape",
+    change: () => page.locator("#knownDetails").fill("Old booth 10 m x 10 m, two floors"),
+    probe: async () => ({ ...await upload(), built: await built() }),
+    changed: (seen) => seen.files === 1 && seen.details.startsWith("Old booth") && seen.money === "USD,0.74,8",
+    cleared: (seen) => cleared(seen) && String(seen.built) === String(kept),
+  });
+  const locked = () => page.evaluate(() => ["basis", "customer", "output"].map((step) => sidePanelBlockReason(step)));
+  assert((await locked()).every((reason) => reason === "Add reference files before opening this step."), "the later steps open without a file", await locked());
+  await page.reload();
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
+  result.resetUploadRefreshed = { view: await page.evaluate(() => state.activeAppView), ...await upload() };
+  assert(result.resetUploadRefreshed.view === "quote" && cleared(result.resetUploadRefreshed), "a refresh brought back what Reset Draft on Upload cleared", result.resetUploadRefreshed);
+  const addFile = async () => {
+    await page.locator("#imageInput").setInputFiles({ name: "rate-render.png", mimeType: "image/png", buffer: await run.png(page, 800, 600) });
+    await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+  };
+  await addFile();
+  assert((await locked())[0] === "", "Quote Basis does not open again once there is a file", await locked());
+
+  // Quote Basis: a line X'd.
+  const basisTags = () => page.evaluate(() => Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines || [])
+    .map((line) => [line.id, normalizeBasisTag(line.tag)])));
+  await checkStep(page, {
+    step: "basis", panel: "basis", buttonId: "resetQuoteBasisButton", cancel: "Escape",
+    change: () => run.tag(page, "spotlight", "Exclude"),
+    probe: basisTags,
+    changed: (tags) => tags.spotlight === "Exclude",
+    // Reset returns every line, the standard rows too, to Confirm as the analysis left them.
+    cleared: (tags) => Object.values(tags).every((tag) => tag === "Confirm"),
+  });
+  await page.context().close();
+
+  // A quote not analysed yet: the booth size goes too, which would else go along with the next analysis.
+  page = await run.signedInPage();
+  await page.locator("#newQuoteButton").click();
+  assert(await page.locator("#resetImagesButton").isDisabled(), "Reset Draft is not greyed out with nothing to clear");
+  await addFile();
+  await checkStep(page, {
+    step: "images", panel: "images", buttonId: "resetImagesButton", cancel: "button",
     change: async () => {
       await page.locator("#knownDetails").fill("Old booth 10 m x 10 m, two floors");
       await page.evaluate(() => {
@@ -202,39 +243,18 @@ try {
       });
     },
     probe: upload,
-    changed: (seen) => seen.files === 1 && seen.details.startsWith("Old booth") && seen.source !== "default" && seen.card,
-    cleared: noUpload,
+    changed: (seen) => seen.files === 1 && seen.source !== "default" && seen.card,
+    cleared: (seen) => cleared(seen) && seen.source === "default" && !seen.card,
   });
-  await page.reload();
-  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting, null, { timeout: 60000 });
-  result.resetUploadRefreshed = { view: await page.evaluate(() => state.activeAppView), ...await upload() };
-  assert(result.resetUploadRefreshed.view === "quote" && noUpload(result.resetUploadRefreshed), "a refresh brought back what Reset Draft on Upload cleared", result.resetUploadRefreshed);
-  await page.context().close();
+  result.steps.newUpload = result.steps.images;
 
-  // Exchange rate: a foreign currency needs a rate above 0 before Customer Next, and the server refuses one too.
-  page = await run.signedInPage();
-  await page.locator("#newQuoteButton").click();
-  await page.locator("#imageInput").setInputFiles({ name: "rate-render.png", mimeType: "image/png", buffer: await run.png(page, 800, 600) });
-  await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
-  await page.locator("#sideNextButton").click();
-  await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-  for (const [selector, value] of [["#clientNameEditor", "Synthetic Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"],
-    ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Synthetic Project"],
-    ["#showName", "Synthetic Show"], ["#projectNumberEditor", "SQ-RATE-" + Date.now().toString(36).toUpperCase()]]) {
-    await page.locator(selector).fill(value);
-  }
-  await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
+  // Exchange rate: a foreign currency needs a rate above 0 before Upload's Next, and the server refuses one too.
+  await addFile();
   const next = async () => {
     await page.waitForFunction(() => !appIsBusy() && !state.customerStepCheckpointSaveBusy, null, { timeout: 30000 });
     return page.evaluate(() => ({ disabled: elements.sideNextButton.getAttribute("aria-disabled") === "true", reason: elements.sideNextButton.title,
       field: elements.quoteExchangeRate.validationMessage, rate: collectQuoteExchangeRate() }));
   };
-  // A year typed as 27 stays the year 27, which no Excel can hold.
-  const today = await page.locator("#quoteDate").inputValue();
-  await page.locator("#quoteDate").fill("0027-06-06");
-  const year27 = await next();
-  assert(year27.disabled && year27.reason.includes("Quote date with a year from 2000 to 2099"), "Next goes on with the year 27", year27);
-  await page.locator("#quoteDate").fill(today);
   const sameCurrency = await next();
   assert(!sameCurrency.disabled && sameCurrency.rate === 1, "the reference currency does not keep a rate of 1", sameCurrency);
   await page.locator("#quoteCurrency").selectOption("USD");
@@ -246,7 +266,7 @@ try {
     await rate.blur();
     const seen = await next();
     assert(seen.disabled && seen.reason.includes("Exchange rate above 0") && seen.field === RATE_MESSAGE && seen.rate === null,
-      "Customer Next took an exchange rate of " + JSON.stringify(typed), seen);
+      "Next on Upload took an exchange rate of " + JSON.stringify(typed), seen);
     result.refusedRates[typed || "blank"] = seen;
   }
   const refused = await run.api(page, "POST", "/api/quote-sessions", {
@@ -259,7 +279,7 @@ try {
   const accepted = await next();
   assert(!accepted.disabled && accepted.field === "" && accepted.rate === 1.35, "a rate of 1.35 was not accepted", accepted);
   await page.locator("#sideNextButton").click();
-  await page.locator("#quoteCompanyPanel").waitFor({ state: "visible", timeout: 30000 });
+  await page.locator("#analysisConfirmStartButton").waitFor({ state: "visible", timeout: 30000 });
   await idle(page);
   const sessionId = await page.evaluate(() => state.quoteSessionId);
   const saved = await run.record(sessionId);
