@@ -227,6 +227,14 @@ def programs_started():
         assert all(taken), "a place was not given back"
 
 
+def wait_for_programs(started, count):
+    """Until this many PDF programs are started, however busy the computer is; on code without them, 20 seconds."""
+    for _ in range(200):
+        if len(started) >= count:
+            break
+        time.sleep(0.1)
+
+
 def another_program(code):
     """In place of the real program, one that does this."""
     start = subprocess.Popen
@@ -371,10 +379,7 @@ class PdfReferenceLimitsTest(unittest.TestCase):
     def assert_others_go_on(self, started, crafted_program, crafted):
         """While one quote's crafted PDF is worked on, another quote's PDF is analysed and one more save is checked."""
         ordinary = reference(3)
-        for _ in range(200):
-            if len(started) > crafted_program:
-                break
-            time.sleep(0.1)
+        wait_for_programs(started, crafted_program + 1)
         analysis = InBackground(lambda: (server.validate_draft_references({"images": [ordinary]}),
                                          len(server.prepare_draft_media([ordinary]).single_send)))
         self.assertEqual(analysis.result(40)[1], 5)
@@ -398,10 +403,7 @@ class PdfReferenceLimitsTest(unittest.TestCase):
     def test_two_busy_analyses_leave_a_save_its_places(self):
         with programs_started() as started, mock.patch.object(pdf_pages, "PAGE_SECONDS", 150), more_request_time():
             crafted = [InBackground(lambda: server.prepare_draft_media([pdf_reference(ENDLESS_PAGE)])) for _ in range(2)]
-            for _ in range(300):
-                if len(started) == 2:
-                    break
-                time.sleep(0.1)
+            wait_for_programs(started, 2)
             save = InBackground(lambda: server.quote_save_limit_message(save_of(reference(97)), frozenset))
             try:
                 self.assertIn("96 pages", save.result(40))

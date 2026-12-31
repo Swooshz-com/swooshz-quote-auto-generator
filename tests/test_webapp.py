@@ -30296,7 +30296,7 @@ async function act() {
                                                     headers=headers)["status"], 200)
 
     def test_quote_save_counts_its_pdfs_while_another_quote_is_stuck_and_waits_only_briefly_for_its_own(self):
-        from tests.test_pdf_reference_limits import InBackground, more_request_time, pdf_reference, programs_started, slow_to_count_pdf
+        from tests.test_pdf_reference_limits import InBackground, more_request_time, pdf_reference, programs_started, slow_to_count_pdf, wait_for_programs
         from webapp import pdf_pages
 
         slow = pdf_reference(slow_to_count_pdf())
@@ -30313,7 +30313,7 @@ async function act() {
                     with (self.subTest(request_bytes=request_bytes), mock.patch.object(webapp, "MAX_REQUEST_BYTES", request_bytes),
                           mock.patch.object(pdf_pages, "COUNT_SECONDS", 150), programs_started() as started):
                         analysis = InBackground(lambda: webapp.validate_draft_references({"images": [slow]}))
-                        time.sleep(1)
+                        wait_for_programs(started, 1)
                         with more_request_time():
                             refused = self.http_json(runner, "POST", "/api/quote-sessions", body=body, headers=headers, timeout=60)
                         self.assertEqual(refused["status"], 413)
