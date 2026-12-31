@@ -23,7 +23,7 @@ import { OkLedger } from "../scripts/lib/live-run-ledger.mjs";
 import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/live-run-ok.mjs";
 import { AppPage } from "../scripts/lib/live-run-page.mjs";
 import { QuoteFlow } from "../scripts/lib/quote-flow-steps.mjs";
-import { CORE_STEPS, DELETE_STEPS, mustBeInThePdf, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
+import { CORE_STEPS, DELETE_STEPS, mustBeInThePdf, NotRun, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 import { StepView } from "../scripts/lib/live-run-view.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
 import { isPass, liveFeatureRun, parseArgs, RUN_FILES, withoutPrivate } from "../scripts/live-feature-run.mjs";
@@ -840,7 +840,8 @@ test("the guard's own files must be as they are in the release, or as they are o
 
 // Clean-up against the made-up app: a delete that passes the guard takes the item away, unless the app answers otherwise.
 // whileWaiting: what happens in the app during a wait. stuck: the app says a delete worked, and the item is still there.
-async function cleaning({ staff = true, answers = [], before = () => {}, whileWaiting = () => {}, stuck = false } = {}) {
+// front.answer: what a read of a quote gets while something stands in front of the app.
+async function cleaning({ staff = true, answers = [], before = () => {}, whileWaiting = () => {}, stuck = false, front = {} } = {}) {
   const run = await ready({ state: "RUN", staff });
   const waits = [];
   const windowOf = (seat, reader) => ({
@@ -857,6 +858,7 @@ async function cleaning({ staff = true, answers = [], before = () => {}, whileWa
   });
   const reader = run.app.reader();
   const withPath = { ...reader, item: async (kind, id) => {
+    if (kind === "quote" && front.answer) return new SeatReader(BASE, async () => front.answer).item(kind, id);
     const found = await reader.item(kind, id);
     const route = { quote: `/api/quote-sessions/${id}`, price_list: `${PRICES}/${id}?source=company`, template: `${TEMPLATES}/${id}?save_number=1`, profile: `${PROFILES}/${id}?revision=1` }[kind];
     return found && { ...found, remove: route };
@@ -955,17 +957,40 @@ test("a price list's delete names the version it was read at, and none on a serv
   assert.equal(await answering(null).item("price_list", OWN.price_list), null);
 });
 
-test("a 404 is the app's own only when it says so in the app's form: a gateway's leaves the item on the list, and clean deletes it", async () => {
-  // The app says {"error":"Not found"} to a read and {"status":"not_found"} to a delete; what stands in front of it says so in
-  // plain text, or in JSON of its own.
-  const answering = (body) => new SeatReader(BASE, async () => ({ status: () => 404, json: async () => { if (body === null) throw new SyntaxError("not JSON"); return body; } }));
-  for (const own of [{ error: "Not found" }, { status: "not_found" }]) {
-    assert.deepEqual([await answering(own).item("quote", OWN.quote), await answering(own).jobStatus("job-x")], [null, "missing"], JSON.stringify(own));
+// An answer to a read. body null: words that are no JSON.
+const answer = (status, body) => ({ status: () => status, json: async () => { if (body === null) throw new SyntaxError("not JSON"); return body; } });
+// What says nothing of whether a quote is there: a 404 in other words than the app's "Not found", and a 200 without the quote.
+const NO_ANSWER = [...[null, {}, [], "Not found", { message: "no route" }, { status: 404 }, { status: "not_found" }, { error: { code: 404 } }, { status: 404, error: "Not Found" }, { error: "no healthy upstream" }, { error: "Not found." }, { error: "" }].map((body) => answer(404, body)),
+  ...[null, {}, { quote_session: null }, { error: "Not found" }].map((body) => answer(200, body)), answer(410, { error: "Not found" })];
+const nameOf = async (one) => `${one.status()} ${await one.json().then(JSON.stringify, () => "no JSON")}`;
+
+test("an item is gone only in the app's own words: any other 404, or a 200 without it, leaves it on the list, and clean deletes it", async () => {
+  // The app says {"error":"Not found"} to a read. Its {"status":"not_found"} is only ever the answer to a delete, which is not believed.
+  const answering = (one) => new SeatReader(BASE, async () => one);
+  for (const own of [{ error: "Not found" }, { error: "Not found", error_code: "NOT_FOUND" }]) {
+    assert.deepEqual([await answering(answer(404, own)).item("quote", OWN.quote), await answering(answer(404, own)).jobStatus("job-x")], [null, "missing"], JSON.stringify(own));
   }
-  for (const other of [null, {}, [], "Not found", { message: "no route" }, { status: 404 }, { error: { code: 404 } }]) {
-    await assert.rejects(answering(other).item("quote", OWN.quote), /answered 404/, JSON.stringify(other));
-    await assert.rejects(answering(other).jobStatus("job-x"), /answered 404/, JSON.stringify(other));
+  // What is there is read as it is.
+  assert.deepEqual(await answering(answer(200, { quote_session: { view_only: true, ai_spend: { total: 0.4 } } })).item("quote", OWN.quote), { id: OWN.quote, viewOnly: true, aiTotal: 0.4, remove: `/api/quote-sessions/${OWN.quote}` });
+  assert.equal(await answering(answer(200, { status: "running" })).jobStatus("job-x"), "running");
+  for (const other of NO_ANSWER) {
+    const name = await nameOf(other);
+    await assert.rejects(answering(other).item("quote", OWN.quote), /the app answered \d+/, name);
+    await assert.rejects(answering(other).jobStatus("job-x"), /the app answered \d+/, name);
+    const front = { answer: other };
+    const behind = await cleaning({ front });
+    assert.deepEqual([behind.done, behind.left.map(({ kind, id }) => [kind, id]), behind.app.items.quote.has(OWN.quote)], [false, [["quote", OWN.quote]], true], name);
+    front.answer = null;
+    behind.items.close();
+    const items = RunItems.open(behind.file);
+    behind.guard.items = items;
+    const again = new CleanUp({ guard: behind.guard, items, windows: behind.windows, wait: async () => {} });
+    await again.run();
+    assert.deepEqual([again.removed, again.left, behind.app.items.quote.has(OWN.quote)], [[{ kind: "quote", id: OWN.quote }], [], false], name);
   }
+  // A price list is read twice: in the list of them all, and by itself for its version.
+  const listed = new SeatReader(BASE, async (url) => answer(200, new URL(url).pathname === PRICES ? { pricing_references: [{ id: OWN.price_list, label: NAME, source: "company" }] } : {}));
+  await assert.rejects(listed.item("price_list", OWN.price_list), /the app answered 200 without pricing_reference/);
   // The same for the answer to the delete itself: the third and the fourth of the run's items are asked twice.
   const away = await cleaning({ answers: [200, 200, 200, 404, 404] });
   assert.deepEqual([away.done, away.left.map(({ id }) => id), away.items.left().map(({ id }) => id)], [false, [OWN.quote], [OWN.quote]]);
@@ -1088,13 +1113,16 @@ test("a Duplicate refused by the request limit is tried again against the quote 
   };
   const terms = ["TEST half on order", "TEST a third before the build-up", "TEST the rest after the show"];
   app.cells = ["1.00", terms[0], "2.00", terms[1], "3.00", terms[2]];
-  const kit = { have: {}, need: () => OWN.quote };
+  const kit = { have: { tagged: true }, need: () => OWN.quote };
   const duplicate = CORE_STEPS.find(({ lines }) => lines.includes("DB-11"));
   await assert.rejects(duplicate.run(kit, app), /was not made/);
   assert.deepEqual(await duplicate.run(kit, app), { copies: 2, rows: 1, payment_terms: 3 });
   // Payment terms that ran together into one, as they did before 28 December 2026, are one cell.
   app.cells = ["1.00", terms.join(" ")];
   await assert.rejects(duplicate.run(kit, app), { message: "a payment term has no cell of its own in the copy's Excel: 0" });
+  // The workspace's own template may have no payment terms.
+  app.mustEndWithNoBox = async () => {};
+  await assert.rejects(duplicate.run({ ...kit, have: {} }, app), (error) => error instanceof NotRun && /: each payment term in a cell of its own\. Checked and right: both copies/.test(error.message));
 });
 
 test("a copy with other rows fails in words that say where, holds no word of the quote, and leaves both copies for the steps after it", async () => {
@@ -1249,13 +1277,46 @@ test("a PDF that nobody asked for, or a link that does not say whether there is 
   }
 });
 
+test("a step takes a deleted quote for gone only in the app's own words", async () => {
+  // Deletes as the page does it. What the server then answers to a read of the quote is "after".
+  const run = (line, after) => {
+    const gone = new Set();
+    let asked;
+    const press = (selector) => ({ click: async () => { if (selector === "#confirmQuoteSessionDeleteButton") gone.add(asked); }, evaluateAll: async () => ["copy 2", OWN.quote] });
+    const page = { on: () => {}, locator: press, waitForFunction: async (_, ids) => [ids].flat().forEach((id) => gone.add(id)),
+      request: { get: async (url) => { asked = url.split("/").at(-1); return gone.has(asked) ? after : answer(200, { quote_session: {} }); } } };
+    const app = Object.assign(new AppPage({ baseUrl: BASE }, page, ""), { home: async () => {}, card: () => ({ click: async () => {}, locator: () => ({ check: async () => {} }) }), action: () => ({ click: async () => {} }) });
+    return DELETE_STEPS.find(({ seat, lines }) => seat === "admin" && lines.includes(line)).run({ have: {}, need: (what) => (what === "copies" ? ["copy 1", "copy 2"] : OWN.quote) }, app);
+  };
+  for (const line of ["DB-12", "DB-13"]) {
+    assert.ok((await run(line, answer(404, { error: "Not found" }))).deleted, line);
+    for (const other of NO_ANSWER) await assert.rejects(run(line, other), /the app answered \d+/, `${line}: ${await nameOf(other)}`);
+    await assert.rejects(run(line, answer(200, { quote_session: {} })), /still on the server/, line);
+  }
+});
+
+test("staff are refused the admin's quote and file only by the app itself: a 403, or a 404 in its own words", async () => {
+  const run = (...answers) => {
+    const mine = { session_id: FRESH, created_by: "staff" };
+    const get = async (url) => (url.endsWith("/api/quote-sessions") ? answer(200, { quote_sessions: [mine, { session_id: OWN.quote, created_by: "admin" }] }) : answers.shift());
+    const app = { window: { baseUrl: BASE }, home: async () => {}, card: (id) => ({ count: async () => Number(id === FRESH) }), page: { request: { get }, locator: () => ({ evaluateAll: async () => [FRESH] }) } };
+    const admin = { ...app, server: async () => ({ exports: { xlsx: { url: "/files/x.xlsx" } } }) };
+    return CORE_STEPS.find(({ seat, lines }) => seat === "staff" && lines.includes("DB-02")).run({ admin, have: { typed: FRESH }, need: () => FRESH, as: () => ({ need: () => OWN.quote }) }, app);
+  };
+  const own = answer(404, { error: "Not found" });
+  assert.deepEqual((await run(own, own)).by_address, [404, 404]);
+  assert.deepEqual((await run(answer(403, null), own)).by_address, [403, 404]);
+  for (const [first, second] of [[answer(200, {}), own], [own, answer(200, null)]]) await assert.rejects(run(first, second), /staff can read the admin's quote or file/);
+  for (const [first, second] of [[answer(404, null), own], [own, answer(404, { error: "Not Found" })]]) await assert.rejects(run(first, second), /does not refuse staff the admin's quote and file in its own words/);
+});
+
 test("a deleted quote whose Excel still opens by its address is a fault, and so is one that never did", async () => {
-  const run = async (before, after) => {
+  const run = async (before, after, body = { error: "Not found" }) => {
     const gone = new Set();
     const asked = [];
     const app = { window: { baseUrl: BASE }, home: async () => {}, card: () => ({ locator: () => ({ check: async () => {} }) }), action: () => ({ click: async () => {} }),
       server: async (id) => (gone.has(id) ? null : { exports: { xlsx: { url: `/files/${id}.xlsx` } } }),
-      page: { waitForFunction: async (_, ids) => ids.forEach((id) => gone.add(id)), request: { get: async (url) => { asked.push(url); return { status: () => (gone.size ? after : before) }; } },
+      page: { waitForFunction: async (_, ids) => ids.forEach((id) => gone.add(id)), request: { get: async (url) => { asked.push(url); return answer(gone.size ? after : before, body); } },
         locator: () => ({ click: async () => {}, evaluateAll: async () => ["copy 2", OWN.quote] }) } };
     const have = { excel: OWN.quote };
     const saw = await DELETE_STEPS.find(({ seat, lines }) => seat === "staff" && lines.includes("DB-13")).run({ have, need: (what) => (what === "copies" ? ["copy 1", "copy 2"] : OWN.quote) }, app);
@@ -1264,6 +1325,7 @@ test("a deleted quote whose Excel still opens by its address is a fault, and so 
   assert.deepEqual(await run(200, 404), [{ deleted: 2, excel_by_address: [200, 404] }, Array(2).fill(`${BASE}/files/${OWN.quote}.xlsx`)]);
   await assert.rejects(run(200, 200), { message: "a deleted quote's Excel still opens by its address: 200" });
   await assert.rejects(run(404, 404), { message: "the quote's Excel does not open by its address: 404" });
+  for (const body of [null, { error: "Not Found" }]) await assert.rejects(run(200, 404, body), { message: "the app does not say that a deleted quote's Excel is gone: 404" });
 });
 
 test("Re: what a model's words decide is not run and leaves the line as it was, and only the app's own faults fail", async () => {
@@ -1313,6 +1375,89 @@ test("a row of the Excel whose quantity or amount is another row's, and a line w
   assert.equal((await run({ places: { B16: "", B19: "" }, tagged: false })).rows, 2);
 });
 
+// The Excel step of quoteShown's quote, and then its PDF step. words: what the file has besides its rows. typed: the quote with
+// words that look like formulas, which are "texts" here. box: one of the app is open at the end.
+const FORMULA_WORDS = ["=1+1 TEST - live check, please ignore", "+1 TEST booth", "-1 TEST payment terms", "@SUM(1) TEST note"];
+async function filesOf(line, { tagged = false, words = FORMULA_WORDS.join(" "), typed = FRESH, box = false, sheet = SHEET, formula = "SUM(A1:A2)", stale = false, fonts = ["Carlito"], pdf = null, label } = {}) {
+  const app = quoteShown();
+  const have = { typed, tagged, label };
+  const located = { waitFor: async () => {}, click: async () => {}, isVisible: async () => true };
+  const tab = { waitForFunction: async () => {}, url: () => "", close: async () => {} };
+  const bytes = Buffer.concat([syntheticPdf(1), Buffer.from(fonts.map((name) => `%/BaseFont /${name}\n`).join("") + "%".repeat(300))]);
+  Object.assign(app, { idle: async () => {}, text: async () => "", closeReady: async () => {}, run: { runRoot: fs.mkdtempSync(path.join(work, "files-")) }, readyBox: async () => "PDF ready|Your PDF is ready. Click Open PDF to view it in a new tab.|Close,Open PDF",
+    window: { ...app.window, context: { waitForEvent: async () => tab } }, boxesDuring: async () => ["made up", ["Regenerating Excel|Building the workbook from the current reviewed rows.", "Generating PDF|Building the workbook first, then preparing its PDF export."]],
+    page: { locator: () => located, waitForFunction: async () => {}, request: { get: async () => ({ body: async () => bytes }) } }, server: async () => ({ exports: { xlsx: { stale } } }),
+    readFile: async () => ({ lines: [pdf ?? `1.1 Planted words 3 nos 100.05 2.1 Other words 1 lot Included Total 100.05 GST 9.00 Grand total 109.05 ${words}`] }),
+    workbook: async () => ({ places: sheet, cells: Object.values(sheet), words: `${Object.values(sheet).join(" ")} ${words}`, formulas: [100.05, 109.05].map((value) => ({ formula, value })) }),
+    mustEndWithNoBox: async () => { if (box) throw new Error("a box of the app is open at its end"); } });
+  const step = CORE_STEPS.find(({ lines }) => lines.includes(line) && lines.includes("RU-03"));
+  const end = await step.run({ have, need: () => OWN.quote }, app).then(() => "PASS", (error) => `${error.constructor.name}: ${error.message}`);
+  return { end, have };
+}
+const byLayout = (part, held) => `NotRun: the workspace's own template lays this file out, and may be why this does not hold: ${part}. Checked and right: ${held}`;
+
+test("the workspace's own template can hold words of its own or leave a block out: the Excel step is then not run, and says what did hold", async () => {
+  const held = "the Excel has every row, its amount and the totals as formulas, and is stored with the quote";
+  assert.equal((await filesOf("XP-01")).end, "PASS");
+  assert.equal((await filesOf("XP-01", { tagged: true, sheet: SHEET })).end, "PASS");
+  for (const [words, part, fault] of [
+    ...["cost of storage", "Supplier", "markup", "per m2", "per sq m"].map((own) => [`${FORMULA_WORDS.join(" ")} ${own}`, "no word that a customer must not see", "Error: the Excel shows something a customer must not see"]),
+    [FORMULA_WORDS.slice(0, 2).join(" "), "each typed text as it was typed", "Error: the Excel does not show what was typed as it was typed: 2"],
+  ]) {
+    const { end, have } = await filesOf("XP-01", { words });
+    assert.deepEqual([end, have.excel], [byLayout(part, held), OWN.quote], words);
+    assert.equal((await filesOf("XP-01", { words, tagged: true })).end, fault, words);
+  }
+  assert.equal((await filesOf("XP-01", { words: "cost" })).end, byLayout("no word that a customer must not see, each typed text as it was typed", held));
+  // No template decides these: a fault, also beside a word that one does.
+  const words = "cost";
+  for (const [fault, end] of [[{ words: `cost carpet floor` }, /^Error: the Excel shows something a customer must not see$/], [{ words, formula: "1+1" }, /^Error: typed words became a formula/], [{ words, stale: true }, /^Error: the Excel is not stored/],
+    [{ words: "cost TEST LED arm light", typed: OWN.quote }, /^Error: the line with an X is in the Excel/], [{ words, box: true }, /^Error: a box of the app is open at its end/],
+    [{ words, sheet: { ...SHEET, C16: "Planted" } }, /^Error: a row is missing from the Excel/], [{ words, sheet: { ...SHEET, E16: "" } }, /^Error: the Excel does not have each row's amount/]]) {
+    assert.match((await filesOf("XP-01", fault)).end, end, JSON.stringify(fault));
+  }
+});
+
+test("the same for the PDF: its fonts, its words and a row broken over lines are not run, a row or an amount that is not there is a fault", async () => {
+  const held = "the PDF opens in a new tab and has each row's amount and the totals";
+  const all = FORMULA_WORDS.join(" ");
+  const broken = `1.1 Planted 3 nos 100.05 words 2.1 Other 1 lot Included words Total 100.05 GST 9.00 Grand total 109.05 ${all}`;
+  assert.equal((await filesOf("XP-02")).end, "PASS");
+  // Each has its file read by Python, so some at once.
+  await inTurns([
+    [{ fonts: ["Carlito", "Comic"] }, "the fonts", 'Error: the PDF uses other fonts: ["Comic"]'],
+    [{ words: `${all} cost` }, "no word that a customer must not see", "Error: the PDF shows something a customer must not see"],
+    [{ words: "" }, "each typed text as it was typed", "Error: the PDF does not show what was typed as it was typed: 4"],
+    [{ pdf: broken }, "the start of each row's words", 'Error: a row is missing from the PDF: {"rows":2,"missing":2}'],
+  ], 3, async ([file, part, fault]) => {
+    assert.equal((await filesOf("XP-02", file)).end, byLayout(part, held), part);
+    assert.equal((await filesOf("XP-02", { ...file, tagged: true })).end, fault, part);
+  });
+  await inTurns([[{ pdf: broken.replace(" 100.05 words", " words") }, /^Error: the PDF does not show each row's amount: /], [{ pdf: broken.replace("109.05", "") }, /^Error: the PDF does not show the app's totals/],
+    [{ pdf: broken.replace("Included", "") }, /^Error: a row is missing from the PDF: /], [{ pdf: broken, box: true }, /^Error: a box of the app is open at its end/]], 3, async ([fault, end]) => {
+    assert.match((await filesOf("XP-02", { fonts: ["Comic"], ...fault })).end, end, JSON.stringify(fault));
+  });
+});
+
+test("a full list of templates is not run, with both numbers and nothing pressed; an answer without them is a fault", async () => {
+  const run = async (one) => {
+    const pressed = [];
+    const app = { window: { baseUrl: BASE }, home: async () => { pressed.push("home"); throw new Error("went on"); }, page: { request: { get: async (url) => { assert.equal(url, BASE + TEMPLATES); return one; } } } };
+    const end = await CORE_STEPS.find(({ lines }) => lines.includes("QT-02")).run({ named: () => NAME, have: {} }, app).catch((error) => `${error.constructor.name}: ${error.message}`);
+    return [end, pressed];
+  };
+  for (const [saved, limit] of [[10, 10], [11, 10], [0, 0]]) {
+    assert.deepEqual(await run(answer(200, { saved_count: saved, limit })), [`NotRun: the workspace's list of quote templates is full (${saved} saved, ${limit} allowed), so Make a copy is off`, []]);
+  }
+  assert.deepEqual(await run(answer(200, { saved_count: 9, limit: 10 })), ["Error: went on", ["home"]]);
+  for (const body of [{}, { saved_count: 10 }, { limit: 10 }, { saved_count: "10", limit: 10 }]) assert.deepEqual(await run(answer(200, body)), ["Error: the app does not say how many templates are saved and how many can be", []], JSON.stringify(body));
+  for (const other of [answer(503, { saved_count: 10, limit: 10 }), answer(404, { error: "Not found" }), answer(200, null)]) {
+    const [end, pressed] = await run(other);
+    assert.match(end, /^Error: the app answered \d+ to a read the run needs$/);
+    assert.deepEqual(pressed, []);
+  }
+});
+
 test("the PDF has each row's amount as a whole one, twice where two rows have the same", () => {
   const shown = { rows: [{ description: "Planted words that go on" }, { description: "Other words" }, { description: "Third words" }], amounts: ["SGD 234.50", "SGD 234.50", "Included"], subtotal: 469, total: 511.21 };
   const pdf = (sums, total = "511.21") => `Planted words that go on ${sums[0]} Other words ${sums[1]} Third words Included Total 469.00 GST 42.21 Grand ${total}`;
@@ -1320,6 +1465,14 @@ test("the PDF has each row's amount as a whole one, twice where two rows have th
   for (const sums of [["234.50", ""], ["234.50", "1,234.50"], ["234.50", "234.500"]]) assert.throws(() => mustBeInThePdf(pdf(sums), shown), { message: 'the PDF does not show each row\'s amount: {"rows":3,"missing":1}' }, sums.join());
   assert.throws(() => mustBeInThePdf(pdf(["234.50", "234.50"], "1,511.21"), shown), /does not show the app's totals/);
   assert.throws(() => mustBeInThePdf("234.50 234.50 469.00 511.21", shown), /a row is missing from the PDF/);
+  // The workspace's own template broke the rows over lines: two that are Included need the word twice.
+  const open = [];
+  const own = { must: (ok, part) => { if (!ok) open.push(part); } };
+  const two = { ...shown, amounts: ["SGD 234.50", "Included", "Included"] };
+  assert.throws(() => mustBeInThePdf("234.50 Included 469.00 511.21", two, own), /a row is missing from the PDF/);
+  assert.deepEqual(open, []);
+  mustBeInThePdf("234.50 Included Included 469.00 511.21", two, own);
+  assert.deepEqual(open, ["the start of each row's words"]);
 });
 
 test("the same quote with another template: other rows, other totals or a word of the run's template are a fault", async () => {
@@ -1347,6 +1500,8 @@ const OTHER_LAYOUTS = {
   "no quantity column": { A14: "1.0", C14: "Structure", A16: "1.1", C16: "Planted words", E16: "100.05", A18: "2.0", C18: "Services", A20: "2.1", C20: "Lump sum for project management", E20: "250.0", A22: "2.2", C22: "Other words", E22: "Included" },
   "a narrow description": { A14: "1.0", C14: "Structure", A16: "1.1", B16: "3", C16: "Planted words", D16: "nos", E16: "100.05", A18: "2.0", C18: "Services", A20: "2.1", B20: "1", C20: "Lump sum for project", D20: "nos", E20: "250.0", C21: "management", A23: "2.2", B23: "1", C23: "Other words", D23: "lot", E23: "Included" },
 };
+// A row with a quantity of 1 has its amount in the Unit price column too.
+OTHER_LAYOUTS["a unit price column"] = { ...OTHER_LAYOUTS["no quantity column"], D16: "33.35", D20: "250.0", D22: "Included" };
 const LAYOUT_TOTALS = { D26: "Total", E26: "350.05", D27: "GST 9%", E27: "31.5", D28: "Grand total", E28: "381.55" };
 
 test("the workspace's default template may lay the table out in any valid way; a row or an amount that is not there is still a fault", async () => {
@@ -1367,7 +1522,7 @@ test("the workspace's default template may lay the table out in any valid way; a
   for (const [name, sheet] of Object.entries(OTHER_LAYOUTS)) {
     assert.equal((await run(sheet)).rows, 3, name);
     const [service, included] = sheet.E22 ? ["E20", "E22"] : ["E20", "E23"];
-    for (const fault of [{ E16: "" }, { E16: "100.06" }, { [service]: "" }, { [service]: "2500.0" }, { [included]: "" }]) {
+    for (const fault of [{ E16: "" }, { E16: "100.06" }, { [service]: "" }, { [service]: "2500.0" }, { [service]: "250.01" }, { [included]: "" }]) {
       await assert.rejects(run({ ...sheet, ...fault }), { message: 'the Excel does not have each row\'s amount: {"rows":3,"missing":1}' }, `${name} ${JSON.stringify(fault)}`);
     }
     // The total of the sheet is no row's amount.
@@ -1766,8 +1921,11 @@ test("R9: a step has no other way out: request object, its own routes, pop-ups, 
       await found.frame().page().request.delete(site.base + real);
     },
     "what a binding is called with": async (page) => {
-      const found = new Promise((resolve) => { page.exposeBinding("tell", resolve).then(() => page.evaluate(() => { window.tell(); })); });
-      await (await found).page.request.delete(site.base + real);
+      let found;
+      await page.exposeBinding("tell", (source) => { found = source; });
+      // Waited for: a question that is still open when its window closes fails the whole file.
+      await page.evaluate(() => window.tell());
+      await found.page.request.delete(site.base + real);
     },
     "headers of its own": (page) => page.setExtraHTTPHeaders({ "X-HTTP-Method-Override": "DELETE" }),
     "a pop-up": async (page) => {

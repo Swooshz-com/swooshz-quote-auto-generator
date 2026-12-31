@@ -45,7 +45,7 @@ const STAFF_REHEARSAL = { email: "SQAG_REHEARSAL_STAFF_LOGIN_EMAIL", password: "
 // This is every script the run loads or starts, the checklist that says which lines there are, and the drawing it uploads.
 export const RUN_FILES = ["docs/internal-uat.md", "scripts/lib/live-run-booth.svg", "scripts/read_quote_files.py", "scripts/live-feature-run.mjs", "scripts/internal-password-browser-test.mjs", "scripts/rehearsal-check.mjs", "scripts/synthetic-browser-boundary.mjs",
   ...["ai-budget", "artifact-checks", "basis-click-probe", "drawn-booth", "live-cases", "quote-flow-steps", "synthetic-quote-run"].map((name) => `scripts/lib/${name}.mjs`),
-  ...["ai", "browser", "checklist", "clean-up", "guard", "items", "ledger", "ok", "page", "steps", "view"].map((name) => `scripts/lib/live-run-${name}.mjs`)];
+  ...["ai", "answer", "browser", "checklist", "clean-up", "guard", "items", "ledger", "ok", "page", "steps", "view"].map((name) => `scripts/lib/live-run-${name}.mjs`)];
 // Every sign-in a script of this repository takes. Windows does not tell capitals from small letters in these names.
 const SIGN_IN_NAME = /^(SWOOSHZ_SQAG|SQAG_REHEARSAL)_.*LOGIN_(EMAIL|PASSWORD)$/i;
 const FLAGS = { run: ["--ok", "--steps", "--db-guard"], clean: ["--run"] };
@@ -203,8 +203,8 @@ class StepRunner {
       const boxes = app.notices.length;
       try {
         const saw = await item.run(kit, app);
-        // Its last save can still be refused. What it saw is then on this page only, so it is no pass.
-        must(!(await app.boxAtTheEnd()), "a box of the app is open at its end", app.notices.at(-1)?.title);
+        // Its last save can still be refused.
+        await app.mustEndWithNoBox();
         const seconds = Math.round((Date.now() - started) / 1000);
         const result = checklist.record(item, seat, { result: "PASS", seconds, ...(saw ? { saw } : {}) });
         return live.print(`${result.padEnd(8)} ${item.lines.join(" ")} (${seat}, ${seconds} s)  ${item.name}`);
