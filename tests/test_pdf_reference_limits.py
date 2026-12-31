@@ -2,6 +2,7 @@
 import base64
 import contextlib
 import dataclasses
+import io
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import unittest
 from unittest import mock
 import zlib
 
+from PIL import Image
 import pypdfium2 as pdfium
 
 from tests.test_openai_draft_request_contract import synthetic_pdf
@@ -106,15 +108,47 @@ def drawn_pdf(drawing, pages=1, box=b"0 0 800 600"):
     """A PDF whose pages all show the same packed drawing."""
     packed = zlib.compress(drawing, 9)
     kids = b" ".join(b"%d 0 R" % (number + 4) for number in range(pages))
-    objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[%s]/Count %d>>" % (kids, pages),
-               b"<</Length %d/Filter/FlateDecode>>\nstream\n" % len(packed) + packed + b"\nendstream",
-               *[b"<</Type/Page/Parent 2 0 R/MediaBox[%s]/Contents 3 0 R/Resources<<>>>>" % box] * pages]
+    return pdf_of([b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[%s]/Count %d>>" % (kids, pages),
+                   pdf_stream(b"/Filter/FlateDecode", packed),
+                   *[b"<</Type/Page/Parent 2 0 R/MediaBox[%s]/Contents 3 0 R/Resources<<>>>>" % box] * pages])
+
+
+def pdf_stream(head, content):
+    return b"<<%s/Length %d>>\nstream\n" % (head, len(content)) + content + b"\nendstream"
+
+
+def pdf_of(objects):
     raw, places = b"%PDF-1.5\n", []
     for number, content in enumerate(objects, 1):
         places.append(len(raw))
         raw += b"%d 0 obj\n" % number + content + b"\nendobj\n"
     table = b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1) + b"".join(b"%010d 00000 n \n" % place for place in places)
     return raw + table + b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, len(raw))
+
+
+PHOTO_COLOURS = [(20 + 18 * n, 235 - 16 * n, 60 + n * 53 % 180) for n in range(13)]
+
+
+def photo_board_pdf(in_form, on_page):
+    """One page of made-up 12-megapixel photos, four in a row, each of one colour; the first of them stand in a form."""
+    count = in_form + on_page
+    show = [b"q 280 0 0 200 %d %d cm /I%d Do Q\n" % (10 + n % 4 * 300, 910 - n // 4 * 230, n) for n in range(count)]
+    names = b"/Resources<</XObject<</F 5 0 R%s>>>>" % b"".join(b"/I%d %d 0 R" % (n, n + 6) for n in range(count))
+    return pdf_of([
+        b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 1200 1120]/Contents 4 0 R%s>>" % names,
+        pdf_stream(b"", b"/F Do\n" + b"".join(show[in_form:])),
+        pdf_stream(b"/Type/XObject/Subtype/Form/BBox[0 0 1200 1120]" + names, b"".join(show[:in_form])),
+        *[pdf_stream(b"/Type/XObject/Subtype/Image/Width 4000/Height 3000/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/FlateDecode",
+                     zlib.compress(bytes(colour) * 12_000_000, 1)) for colour in PHOTO_COLOURS[:count]]])
+
+
+def missing_photos(page_url, count):
+    """The numbers of the photos that are not at their place in the picture of a photo board that the AI gets."""
+    page = Image.open(io.BytesIO(base64.b64decode(page_url.partition(",")[2]))).convert("RGB")
+    size = page.width / 1200
+    seen = [page.getpixel((int((150 + n % 4 * 300) * size), int((110 + n // 4 * 230) * size))) for n in range(count)]
+    return [n + 1 for n, colour in enumerate(seen) if max(abs(a - b) for a, b in zip(colour, PHOTO_COLOURS[n])) > 12]
 
 
 # Under 5 KB, and minutes of drawing: a full page painted a hundred thousand times.
@@ -456,6 +490,22 @@ class PdfReferenceLimitsTest(unittest.TestCase):
             with self.assertRaises(server.DraftBatchError) as caught:
                 server.prepare_draft_media([pdf_reference(dense_plan_pdf(2_000_000))])
         self.assertEqual(caught.exception.diagnostics["batch_failure_reason"], "pdf_memory_limit")
+
+    def test_a_page_of_many_photos_never_passes_with_a_photo_missing(self):
+        # PDFium keeps a photo of 12 megapixels unpacked in 36 MB. Ten fill the 384 MiB, and it leaves out the next without
+        # a word: so 12 on one page. Photos inside a form all stay until the page is closed: 6 fit there, 12 do not. The
+        # one after the form makes PDFium give that memory back, so at the end of the page there is room again.
+        # Windows has no limit: there every page is drawn whole.
+        for in_form, on_page, must_be_drawn in ((0, 12, True), (6, 0, True), (12, 0, False), (12, 1, False)):
+            with self.subTest(in_form=in_form, on_page=on_page):
+                try:
+                    pages = server.pdf_page_copies(photo_board_pdf(in_form, on_page), 96, pdf_pages.PdfWork(pdf_pages.FOR_AN_ANALYSIS))
+                except server.DraftBatchError as refused:
+                    self.assertFalse(must_be_drawn)
+                    self.assertEqual(refused.diagnostics["batch_failure_reason"], "pdf_memory_limit")
+                    self.assertIn("too large or too detailed", server.draft_failure_message(refused.diagnostics))
+                else:
+                    self.assertEqual([missing_photos(page, in_form + on_page) for page in pages], [[]])
 
     def test_a_page_that_takes_too_long_is_stopped_and_staff_read_why(self):
         with programs_started(), mock.patch.object(pdf_pages, "PAGE_SECONDS", 3), self.assertRaises(server.DraftBatchError) as caught:

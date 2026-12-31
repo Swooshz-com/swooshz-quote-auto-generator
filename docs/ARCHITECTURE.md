@@ -518,10 +518,21 @@ Three owners hold the state:
 | Programs | one counts all its PDFs | one counts all its PDFs, then one draws each |
 
 The four programs take at most 1,152 of the container's 2,048 MiB, which leaves 896 MiB for the
-server. One save with 127 MiB of pictures alone was measured to need 574 MiB of it. So the 384 MiB stay:
-a plan of a million strokes needs about 570 MiB, and two such programs beside two counts (1,584 MiB)
-would leave the server 464 MiB, less than that one save. The programs of an analysis run at lower
+server. One save with 127 MiB of pictures needs at most 574 MiB of it: an upper bound, because the
+sender and the test storage ran in the same process when it was measured. So the 384 MiB stay: a plan
+of a million strokes needs about 570 MiB, and two such programs beside two counts (1,584 MiB) would
+leave the server 464 MiB, while two saves can run at once. The programs of an analysis run at lower
 priority than the server.
+
+PDFium leaves a picture out of the page without a word when it finds no memory for it. Two rules keep
+such a page from passing (`answer_pdfs`):
+
+- PDFium gives unpacked pictures back once a page holds more than 100 MiB of them, instead of
+  keeping all until the page is closed. Up to 100 MiB nothing changes. Photos inside a form (a placed
+  page or a group) still all stay.
+- A page passes only if 64 MiB of the 384 were free all the time (`memory_was_short`), more than any
+  colour picture PDFium unpacks in one piece. Linux keeps the most a program ever held, so memory
+  given back later hides nothing. Otherwise the program ends: `pdf_memory_limit`.
 
 What each does with each kind of PDF (`test_what_each_kind_of_work_does_with_each_kind_of_pdf`
 in `tests/test_pdf_reference_limits.py` runs every cell):
@@ -555,10 +566,11 @@ without a message, for up to 180 seconds of PDF work of the one that ends first 
 server takes to write its pages. Saves, uploads and analyses without a PDF do not wait. The export
 of an API quote with a PDF checks its files again and waits for the same two places, also without a
 limit. The 180 seconds leave out the start of each program, which may take up to 60 seconds. A page
-of more than about 650,000 separate strokes with widths and greys of their own, or 1.1 million plain
-ones, needs more than the 384 MiB and is refused as `pdf_memory_limit` (measured on Windows; on
-Linux CI draws 300,000 and refuses 2 million). Windows, used for development only, has no memory
-limit or lower priority for the program.
+that needs more than 320 MiB is refused as `pdf_memory_limit`: more than about 530,000 separate
+strokes with widths and greys of their own or 950,000 plain ones, or more than 8 photos of 12 megapixels
+in one form (measured on Linux; CI draws 300,000 strokes and refuses 2 million). A single see-through
+mask of more than 64 megapixels can still be left out without a word on a page that is nearly full.
+Windows, used for development only, has no memory limit or lower priority for the program.
 
 ## Draft files, publication and generation records
 

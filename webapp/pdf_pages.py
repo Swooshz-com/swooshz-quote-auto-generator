@@ -27,7 +27,11 @@ from typing import Any, Callable, Iterator
 
 MIB = 1024 * 1024
 COUNT_SECONDS = 10.0  # to open and count one PDF; an ordinary one takes well under a second
-PAGE_SECONDS = 60.0  # to draw one page; a dense plan of a million strokes takes about 21 s on a desktop computer
+PAGE_SECONDS = 60.0  # to draw one page; a dense plan of 650,000 strokes takes about 6 s on a desktop computer
+# A picture that finds no memory is left out of the page and PDFium says nothing. So a page passes only if this much of the
+# program's memory was free all the time it was drawn: more than PDFium takes in one piece for any colour picture it unpacks
+# whole (under 60,000,000 bytes, its kHugeImageSize; a larger one it reads line by line).
+FREE_BYTES = 64 * MIB
 START_SECONDS = 60.0  # for the program to be ready, half a second on a quiet server; past that the server is at fault, not the file
 
 # What the two sides say to each other. The server asks: length of the PDF, most pages, long edge of the drawn pages
@@ -283,6 +287,19 @@ class PdfDrawing:
 # The program itself, from here on.
 
 
+def memory_was_short() -> bool:
+    """Whether less than FREE_BYTES was free at any moment so far. Linux keeps the most a program ever held, so memory that
+    was given back since does not hide it."""
+    try:
+        import resource
+    except ImportError:
+        return False  # Windows: no limit, so nothing is refused
+    with open("/proc/self/status", encoding="ascii", errors="replace") as status:
+        held = {name: int(size.split()[0]) * 1024 for name, size in (line.split(":", 1) for line in status) if name.startswith("Vm")}
+    most_data = held["VmPeak"] - (held["VmSize"] - held["VmData"])  # the limit counts data only, not the program's code
+    return most_data + FREE_BYTES > resource.getrlimit(resource.RLIMIT_DATA)[0]
+
+
 def answer_pdfs(next_pdf: Callable[[], tuple[bytes, int, int]], answer: Callable[..., None]) -> None:
     """Answer one PDF after the other. This is the only place in the app that loads PDFium."""
     import pypdfium2 as pdfium
@@ -307,15 +324,21 @@ def answer_pdfs(next_pdf: Callable[[], tuple[bytes, int, int]], answer: Callable
             return
         answer(ANSWER.pack(True, pages, sizes_are_usable))
         for index in range(pages if admitted and long_edge else 0):
+            bitmap = None
             try:
                 page = document[index]
                 size = page.get_size()
                 if not usable(size):
                     raise ValueError("page size")
-                bitmap = page.render(scale=min(2.5, long_edge / max(size)), rotation=0)
+                # Without limit_image_cache PDFium keeps every unpacked picture until the page is closed; with it, 100 MiB.
+                bitmap = page.render(scale=min(2.5, long_edge / max(size)), rotation=0, limit_image_cache=True)
             except MemoryError:
                 raise
             except Exception:
+                pass
+            if memory_was_short():
+                raise MemoryError()
+            if bitmap is None:
                 answer(PAGE.pack(0, 0, 0))
                 break
             answer(PAGE.pack(bitmap.width, bitmap.height, bitmap.stride), bitmap.buffer)
