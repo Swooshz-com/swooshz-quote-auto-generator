@@ -161,7 +161,7 @@ const reviseAcrossReload = async (page, id, ask, message, replacement) => {
     { sent: sent.payload.basis_chat.continues_job_id, refused: refused.job_id });
   await page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "visible", timeout: 30000 });
   assert(JSON.stringify(await seenTurns()) === JSON.stringify([{ operator: ask.message, assistant: ask.question },
-    { operator: message, assistant: job.result.question.replace(/ Reference: .*$/, "") }]),
+    { operator: message, assistant: job.result.question.replace(/ Reference: .*$/, ""), refused: true }]),
     "the reply after the reload reached the AI without the question", await seenTurns());
   const card = (await page.locator("#basisChatProposal").innerText()).replace(/\s+/g, " ").trim();
   await page.locator("#basisChatApplyButton").click();
