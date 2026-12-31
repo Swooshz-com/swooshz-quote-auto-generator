@@ -5,8 +5,9 @@ Without it every test here is skipped with that reason, unless SQAG_BLENDER_HELP
 missing image a failure (the CI job sets it). The CI job runs the file in two legs: SQAG_BLENDER_HELPER_LEG=1 runs
 the tests in FIRST_LEG and 2 all others; without it every test runs. Test files are built by the image's own pinned Blender
 (tests/blender_helper/make_fixtures.py). The helper container runs as it would in service: internal-only
-network, read-only system disk, no capabilities, process, CPU and memory caps (HELPER_RUN_FLAGS, the reference
-for docs/blender-helper.md). Render time and memory of FULL_SIZE go to _logs/blender-helper/measurements.json.
+network, read-only system disk, no capabilities, process, CPU and memory caps (HELPER_RUN_FLAGS). One test starts it
+as a server does, with scripts/blender_helper_host.sh, and holds deploy/blender-helper/compose.yaml to those flags.
+Render time and memory of FULL_SIZE go to _logs/blender-helper/measurements.json.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import shutil
 import struct
 import subprocess
@@ -39,6 +41,9 @@ FIRST_LEG = frozenset((
 ))
 FIXTURE_SCRIPTS = ROOT / "tests" / "blender_helper"
 MEASUREMENTS = ROOT / "_logs" / "blender-helper" / "measurements.json"
+BASH = shutil.which("bash")
+HOST_SCRIPT = ROOT / "scripts" / "blender_helper_host.sh"
+BUILD_SCRIPT = ROOT / "scripts" / "build_internal_image.sh"
 HELPER_UID = "10001"
 # How the helper runs in service (docs/blender-helper.md): internal network, read-only disk, no capabilities,
 # scratch in memory owned by the helper user, process, CPU and memory caps.
@@ -867,6 +872,149 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assertNotIn("sleep", self.helper_processes(sweep))
         status, answer = self.convert(sweep, "glb", b"not a model")
         self.assertEqual((status, answer.get("error")), (415, "wrong_kind"))  # the service, PID 1, survived
+
+    # ------------------------------------------------------------------ as a server runs it
+
+    def host_script(self, *args, stdin=None):
+        """scripts/blender_helper_host.sh for the instance "rehearsal": exit code, record (None without one), all output."""
+        done = subprocess.run([BASH, str(HOST_SCRIPT), args[0], "--instance", "rehearsal", *args[1:]], input=stdin,
+                              stdin=subprocess.DEVNULL if stdin is None else None, capture_output=True, timeout=300)
+        text = (done.stdout + done.stderr).decode(errors="replace")
+        lines = done.stdout.decode().strip().splitlines()
+        return done.returncode, json.loads(lines[-1]) if lines else None, text
+
+    def test_the_helper_as_a_server_runs_it_has_its_limits_and_nobody_but_its_app(self):
+        network, own_address = "sqag-blender-helper-rehearsal", "10.213.47.3"
+        image = docker("image", "inspect", "--format", "{{.Id}}", IMAGE).stdout.decode().strip()
+        app, other = f"sqag-app-{self.suffix}", f"sqag-other-{self.suffix}"
+        listener = f"sqag-listener-{self.suffix}"
+        self.addCleanup(docker, "network", "rm", network, check=False)
+        self.addCleanup(docker, "rm", "-f", app, other, listener, f"{network}-blender-helper-1", check=False)
+        python = "/usr/local/bin/sqag-python"
+        key = secrets.token_urlsafe(48)
+
+        def faults(wanted_code=1):
+            code, record, text = self.host_script("check", "--image", image)
+            self.assertNotIn(key, text)
+            self.assertEqual((code, record["result"]), (wanted_code, "pass" if wanted_code == 0 else "fail"), text)
+            return record["faults"]
+
+        # A network of that name which the script did not make is refused, and nothing starts on it.
+        docker("network", "create", "--internal", network)
+        code, _, text = self.host_script("start", "--image", image, stdin=key.encode() + b"\n")
+        self.assertEqual(code, 1, text)
+        self.assertIn("not isolated from this server", text)
+        self.assertEqual(docker("ps", "-aq", "--filter", f"network={network}").stdout, b"")
+        docker("network", "rm", network)
+
+        code, record, text = self.host_script("start", "--image", image, stdin=key.encode() + b"\n")
+        self.assertEqual((code, record and record["result"]), (0, "pass"), text)
+        self.assertNotIn(key, text)
+        served = record["container"]
+
+        with self.subTest("the limits are those of HELPER_RUN_FLAGS"):
+            def limits(name):
+                flags = json.loads(docker("inspect", "--format", "{{json .HostConfig}}", name).stdout)
+                named = ("ReadonlyRootfs", "Tmpfs", "CapAdd", "CapDrop", "SecurityOpt", "PidsLimit", "NanoCpus", "Memory",
+                         "MemorySwap", "Privileged", "PidMode", "IpcMode", "Devices", "Init", "PortBindings", "Binds", "Mounts")
+                return {flag: flags.get(flag) or None for flag in named}
+            self.assertEqual(limits(served), limits(self.helper))
+            restart = docker("inspect", "--format", "{{.HostConfig.RestartPolicy.Name}}", served).stdout.decode().strip()
+            self.assertEqual(restart, "unless-stopped")
+
+        docker("run", "-d", "--name", app, "--network", network, "--ip", own_address, "--label",
+               "com.docker.compose.service=quote-rehearsal", "-e", "SQAG_BLENDER_HELPER_URL=http://blender-helper:8080",
+               "-e", f"SQAG_BLENDER_HELPER_SIGNING_KEY={key}", "-v", f"{ROOT}:/app:ro", "--entrypoint", "/bin/sleep", IMAGE, "900")
+        docker("run", "-d", "--name", other, "--entrypoint", "/bin/sleep", IMAGE, "900")
+
+        with self.subTest("nobody else can join by itself, and check names whoever did with an address of its own"):
+            refused = docker("network", "connect", network, other, check=False)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(b"no available IPv4 addresses", refused.stderr)
+            self.assertEqual(faults(0), [])
+            docker("network", "connect", "--ip", "10.213.47.4", network, other)
+            self.assertEqual(faults(), [f"another container is on the network: {other}"])
+            docker("network", "disconnect", network, other)
+
+        with self.subTest("the server's own services, the internet and names are out of reach"):
+            # A program on the server itself, at every address of it. The default network's gateway is one of them.
+            docker("run", "-d", "--name", listener, "--network", "host", "--entrypoint", python, IMAGE, "-I", "-m", "http.server", "18765")
+            gateway = docker("network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", "bridge").stdout.decode().strip()
+            probe = ("import socket, sys\n"
+                     "for host, port in (item.rsplit(':', 1) for item in sys.argv[1:]):\n"
+                     "    try: socket.create_connection((host, int(port)), timeout=4).close(); print('REACHED')\n"
+                     "    except OSError: print('BLOCKED')\n")
+            asked = (f"{gateway}:18765", "1.1.1.1:443", "example.com:443")
+            for _ in range(20):  # control: the default network reaches all three
+                open_net = docker("exec", other, python, "-I", "-c", probe, *asked).stdout.decode().split()
+                if open_net == ["REACHED"] * 3:
+                    break
+                time.sleep(0.5)
+            self.assertEqual(open_net, ["REACHED"] * 3)
+            # 10.213.47.1 is where the server would stand on this network if it were not isolated.
+            closed = docker("exec", app, python, "-I", "-c", probe, *asked, "10.213.47.1:18765", "blender-helper:8080")
+            self.assertEqual(closed.stdout.decode().split(), ["BLOCKED"] * 4 + ["REACHED"])
+
+        with self.subTest("a booth converts for the app, through the script a release checks it with"):
+            done = docker("exec", "-i", app, python, "-B", "/app/scripts/check_blender_helper.py", "booth.blend",
+                          stdin=self.fixture("booth.blend"), check=False)
+            said = json.loads(done.stdout)
+            self.assertEqual((done.returncode, said["result"], said["kind"], said["pictures"]), (0, "read", "blend", 4), said)
+            self.assert_booth(said["size_metres"])
+            self.assertGreater(said["helper_blender_peak_bytes"], 2 ** 20)
+            self.assertGreater(said["this_process_peak_bytes"], 2 ** 20)
+            self.assertNotIn(key, (done.stdout + done.stderr).decode())
+
+        with self.subTest("stopped it keeps its key and comes back; its network stays while the app has it"):
+            code, _, text = self.host_script("stop", "--remove")
+            self.assertEqual(code, 1, text)
+            self.assertIn(f"still used by {app}", text)
+            self.assertEqual(self.host_script("stop")[0], 0)
+            self.assertEqual(faults(), ["the helper is not running"])
+            code, record, text = self.host_script("start", "--keep-key", "--image", image)
+            self.assertEqual((code, record and record["container"]), (0, served), text)
+            # Only a request signed with the same key gets as far as the file.
+            done = docker("exec", "-i", app, python, "-B", "/app/scripts/check_blender_helper.py", "broken.blend",
+                          stdin=b"BLENDER-v405" + secrets.token_bytes(4096), check=False)
+            self.assertEqual((done.returncode, json.loads(done.stdout).get("cause")), (1, "helper_unreadable"))
+
+        with self.subTest("another flag is found"):
+            docker("update", "--memory", "3g", "--memory-swap", "3g", served)
+            self.assertEqual(faults(), ["the helper differs from the compose file: Memory",
+                                        "the helper differs from the compose file: MemorySwap"])
+
+        docker("rm", "-f", app)
+        code, _, text = self.host_script("stop", "--remove")
+        self.assertEqual(code, 0, text)
+        self.assertNotEqual(docker("network", "inspect", network, check=False).returncode, 0)
+        self.assertEqual(docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={network}").stdout, b"")
+
+    def test_a_server_makes_the_models_it_asks_for_and_no_others(self):
+        # The command of build-helper itself, from its plan, on this image under the tag it would have.
+        commit, folder = secrets.token_hex(20), Path(self.work) / "server"
+        shutil.copytree(FIXTURE_SCRIPTS, folder / "tests" / "blender_helper")
+        plan = subprocess.run([BASH, str(BUILD_SCRIPT), "build-helper", "--dry-run", "--commit", commit, "--tar", "x.tar",
+                               "--tar-sha256", "0" * 64, "--dist", "dist", "--workdir", folder.as_posix()],
+                              capture_output=True, text=True, check=True).stdout.splitlines()
+        command = shlex.split(plan[-1].removeprefix("PLAN "))
+        self.assertEqual(command[:2], ["docker", "run"])
+        models = writable_dir(folder, "models")
+        docker("tag", IMAGE, f"sqag-blender-helper:{commit}")
+        self.addCleanup(docker, "rmi", f"sqag-blender-helper:{commit}", check=False)
+        docker(*command[1:])
+        sizes = {path.name: path.stat().st_size for path in models.iterdir()}
+        self.assertEqual(set(sizes), {"booth.blend", "booth.fbx", "booth.obj", "booth.3ds", "booth.glb", "booth_heavy.blend"})
+        limit = 128 * 1024 * 1024
+        self.assertTrue(limit - 2 ** 20 < sizes["booth_heavy.blend"] <= limit, sizes)
+        self.assertLess(sizes["booth.blend"], 2 ** 24)
+        self.with_small_pictures("booth.blend")  # starts that helper
+        status, answer = self.convert(self.quick_helper, "blend", (models / "booth_heavy.blend").read_bytes())
+        self.assertEqual(status, 200, brief(answer))
+        self.assert_booth(answer["facts"]["size"])
+        self.assertEqual(answer["facts"]["counts"]["objects"], 9)  # what makes it heavy is drawn nowhere
+        unknown = docker(*command[1:-1], "hostile.blend", check=False)
+        self.assertNotEqual(unknown.returncode, 0)
+        self.assertFalse((models / "hostile.blend").exists())
 
     def test_image_runs_as_the_helper_user(self):
         config = json.loads(docker("image", "inspect", IMAGE, "--format", "{{json .Config}}").stdout)
