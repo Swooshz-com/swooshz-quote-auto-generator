@@ -13153,6 +13153,11 @@ class LocalSqagStorage:
     def pricing_reference_detail(self, reference_id: str, source: str = "") -> dict[str, Any] | None:
         return pricing_reference_pack_detail(reference_id, source=source)
 
+    def pricing_reference_digest(self, reference_id: str, source: str = "") -> str | None:
+        """The digest a published quote's proof names, of the pricing reference as saved now; None when it is gone."""
+        detail = exact_pricing_reference_authority({"pricing_reference": {"id": reference_id, "source": source}})["detail"]
+        return pricing_reference_detail_digest(detail) if isinstance(detail, dict) else None
+
     def admin_pricing_reference_detail(self, reference_id: str, source: str = "") -> tuple[dict[str, Any] | None, str | None]:
         """A pack's detail and the save revision it was read at; a bundled pack has none."""
         safe_id = safe_resource_id(reference_id, "")
@@ -37099,7 +37104,31 @@ class QuotePublicationReadView:
                 "verified": eligible, "availability": "available" if eligible else "unverified",
             })
         result["files"] = files
+        review = self._changed_pricing_reference_review()
+        if review is not None:
+            result["quoteCommercialReview"] = review
         return public
+
+    def _changed_pricing_reference_review(self) -> dict[str, Any] | None:
+        """The pricing review a quote needs when its pricing reference changed, or went, after the run made its files: they
+        are not offered then, and the page says why (#429). None when the run's files are not offered for another reason."""
+        made = (self.job or {}).get("_quote_publication_identity")
+        own = isinstance(made, dict) and any(
+            fact["identity"] is not None and fact["identity"] == made.get(kind) for kind, fact in self.facts.items()
+        )
+        if not own or self._publication_is_current():
+            return None
+        made_with = self.metadata["publication"]["proof"]["pricing_reference"]
+        try:
+            digest = self.storage.pricing_reference_digest(made_with["id"], source=made_with["source"])
+        except (OSError, ValueError, SqagStorageAccessError):
+            return None  # nobody knows whether it changed, so nobody says it did
+        if digest == made_with["digest"]:
+            return None
+        return build_quote_commercial_review(
+            "pricing_reference_unavailable" if digest is None else "pricing_reference_digest_mismatch",
+            blocked_identity={"id": made_with["id"], "source": made_with["source"]},
+        )
 
 
 def saved_quote_answer(metadata: dict[str, Any], storage: LocalSqagStorage | DatabaseSqagStorage) -> dict[str, Any]:

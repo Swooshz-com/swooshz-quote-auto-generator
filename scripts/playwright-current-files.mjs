@@ -1,4 +1,5 @@
-// The files staff get are the ones a run now would make (#429): View PDF asks the server the same question as Download Excel. Each part is a run of its own on database storage,
+// The files staff get are the ones a run now would make (#429): View PDF asks the server the same question as Download Excel,
+// and a run that brings no file says why. Each part is a run of its own on database storage,
 // as live keeps quotes. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -190,4 +191,39 @@ async function holdRuns(checks, start) {
   return () => fs.rm(hold);
 }
 
-await new FinishedQuoteChecks("current-files").runPart({ pdf, pdfRead, pdfAsks, ready });
+async function deletePriceList(checks) {
+  const { body } = await checks.run.api(checks.page, "GET", `${PRICE_LIST}?source=company`);
+  const { status } = await checks.run.api(checks.page, "DELETE", `${PRICE_LIST}?source=company&save_revision=${encodeURIComponent(body.save_revision)}`, {});
+  assert(status === 200, "the price list was not deleted", status);
+}
+
+// The price list is edited or deleted while a run makes the file: there is no file, and the page says why. refreshed: the page
+// was loaded again meanwhile. Then staff go on as the words say.
+async function withoutFile(checks, button) {
+  const { flow } = checks;
+  const cases = [[false, false], [true, false], [button === BUTTONS.pdf, true]];
+  for (const [refreshed, deleted] of cases) {
+    if (refreshed || deleted) await flow.openBrowser();
+    await checks.priced();
+    await flow.idle();
+    const { page } = checks;
+    const how = `${button}${refreshed ? ", refreshed," : ""} with a ${deleted ? "deleted" : "changed"} price list`;
+    const release = await holdRuns(checks, () => page.locator(button).click());
+    if (refreshed) await flow.refresh();
+    await (deleted ? deletePriceList(checks) : checks.changeReference());
+    await release();
+    await boxCloses(page);
+    await page.locator("#stepMessagePopup").waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+    const said = await checks.said();
+    if (!(deleted ? /pricing reference is no longer available\..*Code: PRICING_REFERENCE_UNAVAILABLE/ : /the pricing reference changed.*Code: PRICING_REFERENCE_UNAVAILABLE/).test(said)) {
+      checks.faults.push(`${how} says: ${said}`);
+    }
+    checks.expect(await page.evaluate(() => [state.downloadFile, state.pdfFile, elements.resultStatus.innerText === "Completed"]), [null, null, false], `${how} ends as if it had a file`);
+    if (refreshed || deleted) continue;
+    await flow.chooseReferenceAgain();
+    await flow.nextToOutput();
+    checks.expect((await flow.excel()).length > 1000, true, `${how}: no Excel after the steps the words name`);
+  }
+}
+
+await new FinishedQuoteChecks("current-files").runPart({ pdf, pdfRead, pdfAsks, ready, excelGone: (checks) => withoutFile(checks, BUTTONS.excel), pdfGone: (checks) => withoutFile(checks, BUTTONS.pdf) });
