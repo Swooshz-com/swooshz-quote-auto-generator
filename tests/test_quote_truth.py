@@ -4,6 +4,8 @@ The page's rules run in Node on the production functions; words and files run th
 Synthetic data only.
 """
 import dataclasses
+import json
+import random
 import re
 import subprocess
 import unittest
@@ -34,6 +36,28 @@ class PageSaysWhatHoldsTest(unittest.TestCase):
 
     def test_output_stands_in_the_order_the_files_print(self):
         self.run_case("order")
+
+    def test_output_has_every_section_where_the_excel_has_it(self):
+        """The page's order is the Excel's, for rows in any section staff can type: a listed one in other letters, one that no
+        list has, and one with no letter the lists know (#445 row 60)."""
+        titles = ["Floors", "Walls & Graphics", "walls & graphics", "Walls / Graphics", "Furniture", "\u5730\u677f"]
+        items = [{"id": f"item-{number}", "section": title, "description": f"Item {number}", "unit_hint": "nos", "internal_cost": 0 if title == "Furniture" and number == 4 else 10,
+                  "markup_multiplier": 1.2, "category_order": 10 * (number + 1), "item_order": number + 1} for number, title in enumerate([*titles, "Furniture"])]
+        reference = webapp.public_company_pricing_reference({"id": "sections", "label": "Sections", "currency": "SGD", "items": items})
+        payload = {"pricing_reference_id": "sections", "pricing_reference_source": "local", "pricing_reference": {"id": "sections", "source": "local", "items": items}}
+        shuffled = random.Random(445)
+        typed = [*titles, "FLOORS", "floors ", "Furniture - Quote basis to confirm", "Meeting corner", "Walls", "", "\u7535\u5668"]
+        rows = [{"section": title, "description": f"{title} {number}", **({"category_order": 10 * shuffled.randint(1, 7), "item_order": shuffled.randint(1, 9)} if number == 2 else {})}
+                for title in typed for number in range(3)]
+        for turn in range(5):
+            shuffled.shuffle(rows)
+            with self.subTest(turn=turn):
+                done = subprocess.run([require_node(self), "tests/quote_truth_harness.cjs", "sections"], cwd=ROOT, text=True, encoding="utf-8", capture_output=True, timeout=60,
+                                      input=json.dumps({"reference": reference, "rows": rows}))
+                self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+                printed = webapp.sort_line_items_by_pricing_reference_order(payload, rows)
+                self.assertEqual(json.loads(done.stdout), [row["description"] for row in printed])
+                self.assertNotEqual(printed, rows)
 
     def test_an_output_emptied_by_a_quote_basis_change_says_so(self):
         self.run_case("emptied")

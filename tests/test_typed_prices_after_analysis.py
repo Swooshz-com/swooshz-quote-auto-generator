@@ -14,6 +14,9 @@ from webapp import server
 NAMED = "Re-Analyse wrote the line anew, so the price given in Output was not kept for {}. Check its price in Output after Confirm."
 OWN_WORDS = "Re-Analyse put its own words or section back and kept the price given for yours: {}. Check its price in Output after Confirm."
 GONE = "Re-Analyse found no line for {}, so its price is not in the quote."
+PUT_BACK = "Reset Draft put back the price typed earlier for {}. Check its price in Output after Confirm."
+# The analysis was made on the price list as it is: only then does a line whose row is gone go back to its analysis' row.
+SEAL = {"pricing_analysis_seal": {"reference": {"id": "standard-rows-reference", "source": "local", "currency": "SGD", "digest": "sha256:" + "a" * 64}}}
 
 
 def draft(**changed):
@@ -37,7 +40,7 @@ def edit(line_id, **fields):
 
 
 class TypedPricesAfterAnalysisTest(unittest.TestCase):
-    AGAIN, RESET = {"adopt": draft()}, {"reset": True}
+    AGAIN, RESET, TICK = {"adopt": draft()}, {"reset": True}, {"tag": {"id": "graphic", "tag": "Include"}}
 
     def after(self, *steps):
         """Each line's price after the last step, and the page then. The quote is analysed and confirmed first."""
@@ -188,13 +191,138 @@ class TypedPricesAfterAnalysisTest(unittest.TestCase):
         words, chosen = {"description": "Printed wall graphic, matt"}, {"use_reference": "graphic"}
         after = ([self.RESET], [self.RESET, self.RESET], [self.RESET, self.AGAIN], [self.RESET, {"confirmed": True}, self.AGAIN], [{"confirmed": True}, self.RESET],
                  [{"basis_quantity": {"id": "carpet", "value": "3"}}, self.RESET], [self.AGAIN, self.RESET])
-        cases = [(kept, way, self.named(*order), [*edit("graphic", **fields), self.AGAIN, {way: True}, chosen, *order])
+        cases = [(kept, way, self.named(*order), [*edit("graphic", **fields), self.AGAIN, {way: True}, self.TICK, chosen, *order])
                  for kept, fields in (("the price alone", {"unit_price_override": "99"}), ("words too", {**words, "unit_price_override": "99"}), ("Included", {**words, "unit_price_override": "Included"}))
                  for way in ("confirmed", "reopened") for order in after]
         for kept, way, then, run in self.after_each(cases):
             with self.subTest(kept, way=way, then=then):
                 prices, page = run.result()
                 self.assertEqual((prices, page["findings"]), ({"carpet": ("catalog", 14.4), "graphic": ("catalog", 21), "mural": (None, None)}, []))
+
+    CHOSEN, OUTPUT_RESET = {"use_reference": "graphic"}, {"reset_output": True}
+    SIZE = {"apply_size": {**draft(graphic=("Graphics", "Synthetic wall graphic", 12, "sqm", "graphic-item")), "project": {"booth_width": 6, "booth_depth": 6}}}
+
+    @staticmethod
+    def tag(tag, line_id="graphic"):
+        return {"tag": {"id": line_id, "tag": tag}}
+
+    def test_the_typed_price_does_not_return_once_the_list_price_was_chosen_however_the_line_comes_back(self):
+        """A new unit from Re, a row deleted in Output, and its line X'd and ticked: the line is at the list's price, which the
+        next Confirm asks for where no row holds it, and nothing puts the typed one back (#445 row 69)."""
+        again, asked = {"adopt": {**draft(), **SEAL}}, ("historical", None)
+        by_the_piece, deleted = {"reword": {"id": "graphic", "unit": "nos"}}, {"delete_row": "graphic"}
+        ways = (("Re gave another unit", [by_the_piece, self.RESET]), ("another unit, confirmed", [by_the_piece, {"confirmed": True}, self.RESET]),
+                ("deleted, Reset Draft", [deleted, self.RESET]), ("deleted, X", [deleted, self.tag("Exclude")]),
+                ("deleted, X and tick", [deleted, self.tag("Exclude"), self.TICK]), ("deleted, X, tick and Reset Draft", [deleted, self.tag("Exclude"), self.TICK, self.RESET]),
+                ("other words in Output", [*edit("graphic", description="Matt finish"), self.RESET]))
+        cases = [(way, name, [*edit("graphic", unit_price_override=price), again, {way: True}, self.TICK, self.CHOSEN, *steps])
+                 for way, price in (("confirmed", "99"), ("reopened", "99"), ("confirmed", "Included")) for name, steps in ways
+                 if way == "confirmed" or "other words" not in name]  # An older Output's words are not the line's.
+        for way, name, run in self.after_each(cases):
+            with self.subTest(name, way=way):
+                prices, page = run.result()
+                # A delete in the older Output of a quote opened again leaves the quote's own row, with its list price.
+                held = way == "reopened" and name in ("deleted, X", "deleted, X and tick")
+                self.assertEqual((prices["graphic"], page["findings"]), (("catalog", 21) if held else asked, []))
+                self.assertIn("graphic", page["shown"])
+
+    def test_a_typed_price_stays_where_no_list_price_was_chosen_for_it(self):
+        """The same ways back, without Use reference price, with a refused one, or with the choice undone by Output's Reset Draft
+        or by a price typed after it."""
+        again, typed = {"adopt": {**draft(), **SEAL}}, ("manual", 99)
+        deleted = {"delete_row": "graphic"}
+        undone = [self.CHOSEN, self.OUTPUT_RESET]
+        later = [self.CHOSEN, *edit("graphic", unit_price_override="77")]
+        refused = [{**self.CHOSEN, "refused_by_server": True}]
+        cases = [(name, self.named(*back), [*edit("graphic", unit_price_override="99"), again, {"confirmed": True}, *steps, *back])
+                 for name, steps in (("none chosen", []), ("refused", refused), ("undone", undone), ("a price typed later", later))
+                 for back in ([self.RESET], [deleted, self.RESET], [deleted, self.tag("Exclude"), self.TICK])]
+        for name, back, run in self.after_each(cases):
+            with self.subTest(name, back=back):
+                self.assertEqual(run.result()[0]["graphic"], typed)
+
+    def test_the_note_about_a_typed_price_goes_as_the_list_price_is_chosen(self):
+        """At once, for that line alone, and it is back with the price at Output's Reset Draft (#445 row 71)."""
+        both = [*edit("graphic", description="Wall print", unit_price_override="99"), *edit("carpet", description="Carpet, sky blue", unit_price_override="88.8"), self.AGAIN]
+        graphic, carpet = '"Synthetic wall graphic" (SGD 99.00, given for "Wall print")', '"Synthetic carpet tile" (SGD 88.80, given for "Carpet, sky blue")'
+        kept = "Re-Analyse put its own words or section back and kept the prices given for yours: {}, {}. Check their prices in Output after Confirm."
+        for way in ("confirmed", "reopened"):
+            self.assertEqual(self.after(*both, {way: True}, self.TICK, self.CHOSEN)[1]["findings"], [OWN_WORDS.format(carpet)], way)
+        self.assertEqual(self.after(*both, {"confirmed": True}, {**self.CHOSEN, "refused_by_server": True})[1]["findings"], [kept.format(carpet, graphic)])
+        self.assertEqual(self.after(*both, {"confirmed": True}, self.CHOSEN, self.OUTPUT_RESET)[1]["findings"], [kept.format(carpet, graphic)])
+        # Another price typed on the other line since: what the analysis did with the first is still what it did.
+        self.assertEqual(self.after(*both, {"confirmed": True}, *edit("carpet", unit_price_override="77"), self.CHOSEN)[1]["findings"], [OWN_WORDS.format(carpet)])
+
+    def test_use_reference_price_says_to_tick_a_line_that_a_tick_lets_it_price(self):
+        """In the older Output of a quote opened again (#445 row 71). A line taken out, a note without a size and a line of
+        staff's own not accepted yet take no list price after a tick either: the server answers for those, as before."""
+        first = "Row 2: Tick this line on Quote Basis first, then choose Use reference price. Code: NEEDS_INPUT."
+        today = "Reference price could not be confirmed. Review this row before exporting. Code: PRICING_REFERENCE_UNAVAILABLE."
+
+        def analysed(**fields):
+            again = draft()
+            next(line for section in again["quote_basis_sections"] for line in section["lines"] if line["id"] == "graphic").update(fields)
+            return {"adopt": again}
+        cases = (("waits for its tick", analysed(), [], first, False), ("taken out", analysed(), [self.tag("Exclude")], today, True),
+                 ("a note without a size", analysed(note=True, quantity=None, unit=None), [], today, True),
+                 ("staff's own, not accepted", analysed(tag="Custom", custom_pricing=True), [], today, True),
+                 ("staff's own, at Confirm", analysed(tag="Confirm", custom_pricing=True), [], today, True))
+        for name, said, sent, run in self.after_each([(name, said, sent, [*edit("graphic", unit_price_override="99"), again, {"reopened": True}, *steps,
+                                                                          {**self.CHOSEN, "refused_by_server": True}]) for name, again, steps, said, sent in cases]):
+            with self.subTest(name):
+                page = run.result()[1]
+                self.assertEqual((page["said"], page["used_reference"]), ([said], sent))
+
+    def test_apply_of_a_booth_size_keeps_the_typed_price_and_the_later_choice_for_reset_draft(self):
+        """Reset Draft then goes back to the analysis at the applied size (#445 row 70)."""
+        typed = edit("graphic", unit_price_override="99")
+        for name, steps, price in (
+                ("typed", [self.AGAIN, self.SIZE, self.RESET], ("manual", 99)), ("typed, two sizes", [self.AGAIN, self.SIZE, self.SIZE, self.RESET], ("manual", 99)),
+                ("typed, confirmed", [self.AGAIN, self.SIZE, {"confirmed": True}, self.RESET], ("manual", 99)),
+                ("list price chosen", [self.AGAIN, {"confirmed": True}, self.CHOSEN, self.SIZE, self.RESET], ("catalog", 21)),
+                ("list price chosen, then deleted", [self.AGAIN, {"confirmed": True}, self.CHOSEN, self.SIZE, {"confirmed": True}, {"delete_row": "graphic"}, self.RESET], ("historical", None)),
+                ("nothing typed since", [self.SIZE, self.RESET], ("catalog", 21))):
+            with self.subTest(name):
+                prices, page = self.after(*(typed if name != "nothing typed since" else []), *steps)
+                self.assertEqual((prices["graphic"], prices["carpet"], page["findings"]), (price, ("catalog", 14.4), []))
+                self.assertEqual([line["quantity"] for section in page["sections"] for line in section["lines"] if line["id"] == "graphic"], [12])
+        # The size gave the line another unit: neither the typed price nor the list's is for that one.
+        by_the_piece = {"apply_size": {**self.SIZE["apply_size"], **draft(graphic=("Graphics", "Synthetic wall graphic", 2, "nos", "graphic-item"))}}
+        for before in ([], typed):
+            self.assertEqual(self.after(*before, self.AGAIN, by_the_piece, self.RESET)[0]["graphic"], ("historical", None))
+
+    def test_reset_draft_says_which_typed_price_took_the_place_of_the_lists(self):
+        """An item picked after an analysis kept a typed price, then Reset Draft, which undoes the pick (#445 row 76)."""
+        def analysed(size=4):
+            again = draft(mural=("Bespoke works", "Hand painted mural", size, "sqm", ""))
+            for section in again["quote_basis_sections"]:
+                for line in section["lines"]:
+                    if line["id"] == "mural":
+                        line["possible_pricing_matches"] = [{"pricing_keyword": "graphic-item", "description": "Synthetic wall graphic", "unit": "sqm", "confidence": 60}]
+            return again
+        picked = [{"adopt": analysed()}, {"pick": {"id": "mural", "item": "graphic-item"}}, {"confirmed": True}, {"use_reference": "mural"}]
+        typed, said = edit("mural", unit_price_override="99"), PUT_BACK.format('"Hand painted mural" (SGD 99.00)')
+        unit_first = [self.AGAIN, {"reword": {"id": "graphic", "unit": "nos"}}, {"confirmed": True}, {"reword": {"id": "graphic", "unit": "sqm"}}]
+        size = {"apply_size": {**analysed(6), "project": {"booth_width": 6, "booth_depth": 6}}}
+        own = ("manual", 99)
+        cases = (
+            ("said", [*typed, *picked, self.RESET], own, [said]),
+            ("true after Confirm too", [*typed, *picked, self.RESET, {"confirmed": True}], own, [said]),
+            ("a booth size changes no price", [*typed, *picked, self.RESET, size], own, [said]),
+            ("each Reset Draft says its own", [*typed, *picked, self.RESET, self.RESET], own, []),
+            ("also after a booth size", [*typed, *picked, self.RESET, size, self.RESET], own, []),
+            ("the next analysis says its own", [*typed, *picked, self.RESET, self.AGAIN], own, []),
+            ("the pick was not confirmed", [*typed, *picked[:2], self.RESET], own, []),
+            ("nothing was typed", [*picked, self.RESET], (None, None), []),
+        )
+        for name, price, findings, run in self.after_each([(name, price, findings, steps) for name, steps, price, findings in cases]):
+            with self.subTest(name):
+                prices, page = run.result()
+                self.assertEqual((prices["mural"], page["findings"], page["findings_sent"]), (price, findings, []))
+        two = [*typed, *edit("graphic", unit_price_override="Included"), *picked[:2], *unit_first[1:2], {"confirmed": True}, {"use_reference": "mural"}, {"use_reference": "graphic"}, self.RESET]
+        both = "Reset Draft put back the prices typed earlier for {}. Check their prices in Output after Confirm."
+        self.assertEqual(self.after(*two)[1]["findings"], [both.format('"Synthetic wall graphic" (Included), "Hand painted mural" (SGD 99.00)')])
+        self.assertEqual(self.after(*two, {"confirmed": True}, self.CHOSEN)[1]["findings"], [said])
 
     def test_a_list_price_chosen_before_the_price_list_changed_asks_for_todays_at_reset_draft(self):
         prices, page = self.after(*edit("graphic", unit_price_override="99"), self.AGAIN, {"confirmed": True}, {"use_reference": "graphic"}, {"price_list_changed": True}, self.RESET)
@@ -210,7 +338,8 @@ class TypedPricesAfterAnalysisTest(unittest.TestCase):
                 steps = [analysis, {"confirmed": True}, *edit("graphic", unit_price_override="99"), analysis, {"confirmed": True},
                          {"reword": {"id": "graphic", **change}}, {"tag": {"id": "graphic", "tag": "Include"}}, {"confirmed": True}, {"use_reference": "graphic"}]
                 self.assertEqual(self.after(*steps)[0]["graphic"], ("catalog", listed))
-                self.assertEqual(self.after(*steps, self.RESET)[0]["graphic"], ("manual", 99))
+                prices, page = self.after(*steps, self.RESET)
+                self.assertEqual((prices["graphic"], page["findings"]), (("manual", 99), [PUT_BACK.format('"Synthetic wall graphic" (SGD 99.00)')]))
 
     def test_reset_draft_still_puts_back_what_no_list_price_was_chosen_for(self):
         both = [*edit("graphic", description="Wall print", unit_price_override="99"), *edit("carpet", description="Carpet, sky blue", unit_price_override="88.8"), self.AGAIN, {"confirmed": True}]
