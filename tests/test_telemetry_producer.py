@@ -1343,7 +1343,7 @@ class GatewayRecordOnPostgresTest(unittest.TestCase):
             side_effect=lambda request, **_kwargs: json_response(json.loads(request.data)["model"], revise_line_reply("answer"))))
 
     def ask(self):
-        with server.ai_log_tracking_scope({}, auth_session={"auth_mode": "platform"}):
+        with server.ai_log_tracking_scope({}, auth_session={"auth_mode": server.INTERNAL_AUTH_MODE}):
             return server.request_configured_basis_chat(basis_chat_payload())
 
     def stored(self):

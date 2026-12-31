@@ -1099,7 +1099,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `tests/test_disposable_database_mode.py` in the next change, so CI keeps
      recording live's schema. The app's database mode in CI runs on live's head,
      or on `APP_MIGRATION_HEAD` there while that is newer: the oldest head the
-     app's quote storage works on, which the release applies on live before its
+     whole app works on, which the release applies on live before its
      deploy.
 
    **8.6 The same feature run on live, then the owner's turn.** A release is
