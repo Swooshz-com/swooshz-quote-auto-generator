@@ -715,6 +715,59 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 line = self.revise(self.drafted("Access panels, from 22 00", quantity=3, unit="nos"), message, words)
                 self.assertEqual((line["text"], line["quantity"]), (words, 3))
 
+    def test_a_size_the_reply_only_writes_in_the_words_is_said_to_be_missing(self):
+        """No size is ever set from the words, so the reply is refused (#334 row 60)."""
+        panels, count = "Access panels to be reviewed", {"quantity": 3, "unit": "nos"}
+        note = self.drafted(panels, **count)
+        for message in ("make it 10 pcs", "make it 10 pcs and split it into 2 sentences", "make it 10", "10 panels", "make them white, 10 pcs"):
+            for words in ("Access panels (10 pcs). To be reviewed.", "10 white access panels. To be reviewed.", "Access panels, total 10 nos. To be reviewed.",
+                          "White access panels. To be reviewed, from 10 pm."):
+                with self.subTest(message=message, words=words):
+                    self.assert_refused(note, message, words)
+        self.assert_refused(note, "make the panels 10", "Access panels 10, to be reviewed")
+        self.assert_refused(note, "10 white ones", "White access panels, from 10 pm. To be reviewed.")
+        line = self.revise(note, "make it 10 pcs and split it into 2 sentences", "Access panels. To be reviewed.", quantity=10, unit="nos")
+        self.assertEqual((line["quantity"], line["unit"]), (10, "nos"))
+
+    def test_a_number_in_the_notes_words_does_not_answer_a_size(self):
+        """"Level 2" is no answer to "make it 2" (#334 row 64)."""
+        level, floor = "Lighting truss, level 2", "36 sqm floor area assumed"
+        for text, typed, message, words in (
+                (level, 3, "make it 2", level), (level, 3, "make it 2", "White lighting truss, level 2"), (level, 3, "2 nos", "Lighting truss"),
+                (level, None, "make it 2", "White lighting truss, level 2"), (floor, 3, "make it 36 sqm", "36 sqm floor area, white"),
+                (floor, None, "quote 36 sqm", "36 sqm floor area, white")):
+            with self.subTest(text=text, typed=typed, message=message):
+                size = {"quantity": typed, "unit": "nos"} if typed else {}
+                self.assert_refused(self.drafted(text, **size), message, words)
+
+    def test_a_number_that_names_a_place_or_a_part_is_wording(self):
+        panels, truss, hall = "Access panels to be reviewed", "Lighting truss, level 2", "Hall 5: 36 sqm carpet to be confirmed"
+        for text, message, words in (
+                (panels, "move it to level 5", "Access panels, level 5"), (panels, "it is on the 5th floor", "Access panels at level 5"),
+                (panels, "say they are 36 mm thick", "Access panels, 36 mm thick"), (panels, "mention two coats of paint", "Access panels, two coats of paint"),
+                (panels, "mention the booth is 6m x 6m", "Access panels, booth 6m x 6m"), (panels, "scale 1:50", "Access panels, scale 1:50"),
+                (panels, "access 9 to 5", "Access panels, 9 am to 5 pm"), (panels, "ready by 5 January", "Access panels, ready by 5 Jan"),
+                ("Hall carpet", "say it is in hall 5", "Hall 5 carpet"),
+                (truss, "white one at level 2", "White lighting truss, level 2"), (truss, "change level 2 to 3", "Lighting truss, level 3"),
+                (hall, "rename hall 5 to hall 6", "Hall 6: 36 sqm carpet to be confirmed"), (hall, "change 36 sqm to 40", "Hall 5: 40 sqm carpet to be confirmed"),
+                (hall, "the 36 sqm is provisional", "Hall 5: 36 sqm carpet, provisional"), (hall, "say 36 sqm needle punch", "Hall 5: 36 sqm needle punch carpet"),
+                (hall, "drop 36 sqm", "Hall 5 carpet to be confirmed")):
+            for size in ({"quantity": 3, "unit": "nos"}, {}):
+                with self.subTest(message=message, words=words, size=size):
+                    line = self.revise(self.drafted(text, **size), message, words)
+                    self.assertEqual((line["text"], line.get("quantity")), (words, size.get("quantity")))
+
+    def test_an_hour_is_never_the_size_of_a_line(self):
+        """On any line, however the time is written (#334 row 61). A size asked for beside it still counts."""
+        door = {"id": "n1", "tag": "Include", "text": "Synthetic door", "quantity": 1, "unit": "nos", "confidence": 60}
+        for time, hour in (("22:00", 22), ("22:00", 10), ("10 pm", 10), ("10pm", 10), ("9:30", 30)):
+            words = f"Synthetic door, open from {time}"
+            with self.subTest(time=time, hour=hour):
+                self.assert_refused(door, f"open from {time}", words, rule="number_unstated", quantity=hour)
+                self.assert_refused({**door, "text": words}, "make it blue", f"Blue {words}", rule="number_unstated", quantity=hour)
+                line = self.revise(door, f"make it {hour}, open from {time}", words, quantity=hour)
+                self.assertEqual((line["text"], line["quantity"]), (words, hour))
+
     def test_only_the_same_time_of_day_may_be_written_another_way(self):
         # Any line: the reply's own numbers must be stated, and 22:00 states 10 pm.
         door = {"id": "n1", "tag": "Include", "text": "Synthetic door", "quantity": 1, "unit": "nos", "confidence": 60}
