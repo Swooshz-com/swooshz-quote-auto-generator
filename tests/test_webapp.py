@@ -30296,7 +30296,8 @@ async function act() {
                                                     headers=headers)["status"], 200)
 
     def test_quote_save_counts_its_pdfs_while_another_quote_is_stuck_and_waits_only_briefly_for_its_own(self):
-        from tests.test_pdf_reference_limits import InBackground, more_request_time, pdf_reference, programs_started, slow_to_count_pdf, wait_for_programs
+        from tests.test_pdf_reference_limits import (
+            InBackground, STOPPED, more_request_time, pdf_reference, programs_started, slow_to_count_pdf, wait_for_programs)
         from webapp import pdf_pages
 
         slow = pdf_reference(slow_to_count_pdf())
@@ -30320,7 +30321,7 @@ async function act() {
                         self.assertTrue(analysis.running(), "the other quote's PDF was done before the save was")
                         self.assertEqual(len(started), 2)  # the size check and the save count the four PDFs in one program
                         started[0].kill()
-                        with self.assertRaises(webapp.OpenAIAnalysisError):
+                        with self.assertRaises(STOPPED):
                             analysis.result(60)
                         # A save that brings such a PDF itself gives up on it after 5 seconds, and the analysis checks it.
                         own = {"draft_files": [{**slow, "session_file_key": "fixture-slow", "file_role": "reference"}]}

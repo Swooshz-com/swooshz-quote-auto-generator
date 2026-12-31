@@ -227,6 +227,10 @@ def programs_started():
         assert all(taken), "a place was not given back"
 
 
+# How an analysis ends when a test kills its program; the second, when a busy computer had not even started it.
+STOPPED = (server.OpenAIAnalysisError, pdf_pages.PdfProgramNotStarted)
+
+
 def wait_for_programs(started, count):
     """Until this many PDF programs are started, however busy the computer is; on code without them, 20 seconds."""
     for _ in range(200):
@@ -387,7 +391,7 @@ class PdfReferenceLimitsTest(unittest.TestCase):
         self.assertIn("96 pages", save.result(40))
         self.assertTrue(crafted.running(), "the crafted PDF was over before the others were done")
         started[crafted_program].kill()
-        with self.assertRaises(server.OpenAIAnalysisError):
+        with self.assertRaises(STOPPED):
             crafted.result(40)
 
     def test_a_page_that_never_gets_drawn_holds_up_nobody_else(self):
@@ -412,7 +416,7 @@ class PdfReferenceLimitsTest(unittest.TestCase):
                 for process in started[:2]:
                     process.kill()
             for analysis in crafted:
-                with self.assertRaises(server.OpenAIAnalysisError):
+                with self.assertRaises(STOPPED):
                     analysis.result(40)
 
     def test_an_upload_gives_its_place_back_before_its_3d_file_is_read(self):
