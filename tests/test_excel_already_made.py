@@ -19,7 +19,6 @@ from unittest import mock
 from tests import test_quote_publication_projection as projection
 
 s = projection.s
-ExitStack = projection.ExitStack
 ASKED = "&only=as-made-now"
 JUST_ASKED = "&ask=as-made-now"
 YES = {"as_made_now": True}
@@ -72,43 +71,6 @@ class ExcelAlreadyMadeTest(unittest.TestCase):
             noted.assert_not_called()
             self.assertEqual(self.quote.request(link + ASKED)[0], 200)
             noted.assert_called_once()
-
-    def test_a_run_whose_files_are_not_offered_says_when_its_pricing_reference_is_why(self):
-        def job_answer(job_id):
-            result = json.loads(self.quote.request("/api/jobs/" + job_id)[1])["result"]
-            review = result.get("quoteCommercialReview")
-            return sorted(file["name"] for file in result["files"]), review and (review["reason_code"], review["blocked_identity"]["id"])
-
-        both = ["quotation.pdf", "quotation.xlsx"]
-        unread = mock.Mock(side_effect=s.SqagStorageAccessError("Synthetic storage failure."))
-        for mode, authority in (("local", "local_current_publication_authority"), ("database", "database_current_publication_authority_for_metadata"),
-                                ("object", "database_current_publication_authority_for_metadata")):
-            with self.subTest(mode=mode), self.quote.case(mode):
-                job_id, _result, _content = self.quote.publish()
-                used = self.quote.metadata()["publication"]["proof"]["pricing_reference"]
-                self.assertEqual(job_answer(job_id), (both, None))
-                storage = s.LocalSqagStorage if mode == "local" else s.DatabaseSqagStorage
-                views = [view for view in (storage, *storage.__subclasses__()) if "pricing_reference_digest" in vars(view)]
-                for digest, said in (
-                    (lambda *_args, **_kwargs: "sha256:" + "f" * 64, ("pricing_reference_digest_mismatch", used["id"])),
-                    (lambda *_args, **_kwargs: None, ("pricing_reference_unavailable", used["id"])),
-                    # The files are not offered for another reason, or nobody can tell: no word of the pricing reference.
-                    (lambda *_args, **_kwargs: used["digest"], None),
-                    (unread, None),
-                ):
-                    with ExitStack() as stack:
-                        stack.enter_context(mock.patch.object(s, authority, new=lambda *_args: {}))
-                        for view in views:
-                            stack.enter_context(mock.patch.object(view, "pricing_reference_digest", new=digest))
-                        self.assertEqual(job_answer(job_id), ([], said))
-                self.assertEqual(job_answer(job_id), (both, None), "as it was again")
-                # A later run took over: the first one's files are gone, but not because of the pricing reference.
-                self.quote.publish("second")
-                with ExitStack() as stack:
-                    stack.enter_context(mock.patch.object(s, authority, new=lambda *_args: {}))
-                    for view in views:
-                        stack.enter_context(mock.patch.object(view, "pricing_reference_digest", new=lambda *_args, **_kwargs: None))
-                    self.assertEqual(job_answer(job_id), ([], None))
 
     def test_another_release_template_or_older_proof_makes_it_anew(self):
         resolve, read = s.resolve_quote_template, s.read_pricing_ledger_record

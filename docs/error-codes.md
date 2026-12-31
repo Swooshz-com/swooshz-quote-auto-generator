@@ -154,7 +154,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Quote Basis | Confirm pressed again while blocked | Unmapped ("AI analysis blocked. This step is not ready yet.") | The first press's reason and code |
 | Output | Download Excel or View PDF pressed while off | Unmapped (only rows to price were said) | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, SCOPE_DENIED |
 | Quote Basis, any step after it | The quote is too long to save: after an analysis, at the change that made it too long, at a step tab, at Confirm, on Duplicate and after a refresh; and, when the browser has no room for it either, that a refresh loses it | Unmapped (the page stopped without a word) | NEEDS_INPUT |
-| Any step | Pricing review needed, also when the pricing reference changed while an Excel or PDF was made: the message says whether it changed or is gone, and the steps to go on | Message only | PRICING_REFERENCE_UNAVAILABLE |
+| Any step | Pricing review needed: the message says whether the pricing reference changed or is gone, and the steps to go on | Message only | PRICING_REFERENCE_UNAVAILABLE |
 | Revise basis line | AI failed, unusable reply, refused message, or its activity record would be refused | Message only | ANALYSIS_FAILED, NEEDS_INPUT, CAPACITY_UNAVAILABLE |
 | Revise basis line | The reply's status could not be read, so the message is kept and may still be running: in the chat, or in the popup when the chat is closed | Message only (said as an unusable reply, and the message was dropped) | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
 | Revise basis line | The quote is too long to save, so Re does not ask the AI: the change could not be kept | Unmapped (no answer, or "thinking" without end) | NEEDS_INPUT |
@@ -171,7 +171,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output | Excel or PDF refused: company profile deleted | Message only | PROFILE_UNAVAILABLE |
 | Output | Excel or PDF refused: details, pricing reference, newer run, changed quote | Message only | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, STATE_CONFLICT, BASIS_STALE |
 | Output | Excel or PDF refused: a quantity too long for its column, or a row too tall for a page; the message names the row | Message only (the general words) | NEEDS_INPUT |
-| Output | Excel or PDF failed; PDF could not be made; a run that ended without its file, unless the pricing reference changed or went meanwhile | Message only; a PDF failure could carry exception text | EXPORT_FAILED |
+| Output | Excel or PDF failed; PDF could not be made | Message only; a PDF failure could carry exception text | EXPORT_FAILED |
 | Output | Made, but the session view could not refresh | Message only | RESULT_NOT_READY |
 | Output, Dashboard | A saved Excel or PDF cannot be downloaded: its link is refused, or its file is gone (a newer file, a changed pricing reference, a deleted quote) | Unmapped (an Excel link said nothing; the PDF tab showed the raw answer) | NOT_FOUND, SCOPE_DENIED, CAPACITY_UNAVAILABLE, CONNECTION_LOST, in the popup; a View PDF tab reads the same words |
 | Any step | Quote could not be saved (Next, Dashboard, Download), offline included | Message only | By cause: CONNECTION_LOST, BASIS_STALE, NEEDS_INPUT, UPLOAD_LIMIT_EXCEEDED and the rest of the list |
@@ -263,7 +263,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Not saved: a newer version of this company profile was saved after you loaded it, and it could not be read. Your changes are still here. Press Save to try again.` | 1 | Its code is added where it is shown |
 | `Not saved: a newer version of this company profile was saved after you loaded it. Quote Company now shows the newest version, with your changes put back on top.` | 1 | Its code is added where it is shown |
 | `Not saved` | 1 | A title, step state or short label; the message beside it has the code |
-| `PDF unavailable` | 1 | A title, step state or short label; the message beside it has the code |
+| `PDF unavailable` | 2 | A title, step state or short label; the message beside it has the code |
 | `Pricing reference unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `Quote context could not be verified. This report will be submitted without an automatic link.` | 1 | Information; nothing failed |
 | `Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files, or split a very long quote into two, and try again.` | 1 | Its code is added where it is shown |
@@ -295,7 +295,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again.` | 1 | Its code is added where it is shown |
 | `The connection was interrupted, so this page cannot tell whether your last change was saved. Please try again.` | 1 | Its code is added where it is shown |
 | `The connection was interrupted. Check your internet connection, then try again.` | 1 | Its code is added where it is shown |
-| `The export completed but did not return a PDF file.` | 1 | Its code is added where it is shown |
+| `The export completed but did not return a PDF file.` | 2 | Its code is added where it is shown |
 | `The analysis did not start, or its result is no longer there. Press Re-Analyse to start it.` | 1 | Its code is added where it is shown |
 | `The logo of this company profile cannot be kept. Use a PNG or JPEG logo of 2 MB or less, then save again.` | 1 | Its code is added where it is shown |
 | `The new quote was not made: the pricing reference changed and could not be read again. Nothing was changed. Try again.` | 1 | Its code is added where it is shown |
@@ -340,7 +340,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Too many requests in a short time. Wait a minute, then try again.` | 1 | Its code is added where it is shown |
 | `Updates could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
 | `Work in another tab is not saved and may be lost.` | 1 | A question before logging out |
-| `Workbook PDF export was unavailable, so no PDF was created.` | 1 | Its code is added where it is shown |
+| `Workbook PDF export was unavailable, so no PDF was created.` | 2 | Its code is added where it is shown |
 | `Workspace unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `You are signed out. Sign in, then try again.` | 1 | Its code is added where it is shown |
 | `Your Re message was not sent, or its reply is no longer there. Send it again.` | 1 | Its code is added where it is shown |

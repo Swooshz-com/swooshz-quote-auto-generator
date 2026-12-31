@@ -1,5 +1,5 @@
 // The files staff get are the ones a run now would make (#429): View PDF asks the server the same question as Download Excel,
-// a run that brings no file says why, and a Re sends no picture's contents. Each part is a run of its own on database storage,
+// and a Re sends no picture's contents. Each part is a run of its own on database storage,
 // as live keeps quotes. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -192,60 +192,6 @@ async function holdRuns(checks, start) {
   return () => fs.rm(hold);
 }
 
-async function deletePriceList(checks) {
-  const { body } = await checks.run.api(checks.page, "GET", `${PRICE_LIST}?source=company`);
-  const { status } = await checks.run.api(checks.page, "DELETE", `${PRICE_LIST}?source=company&save_revision=${encodeURIComponent(body.save_revision)}`, {});
-  assert(status === 200, "the price list was not deleted", status);
-}
-
-// The run's answer without its files, and without a reason.
-async function answerNoFile(checks) {
-  await checks.page.route("**/api/jobs/job-*", async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    if (body.status !== "completed") return route.fulfill({ response, json: body });
-    for (const file of Object.values(body.result.quote_session.exports)) Object.assign(file, { url: null, view_url: null });
-    return route.fulfill({ response, json: { ...body, result: { ...body.result, files: [] } } });
-  });
-}
-
-// What happens to the price list while a run makes the file, so that there is no file, and what the page then says.
-const WHY = {
-  changed: [(checks) => checks.changeReference(), /the pricing reference changed.*Code: PRICING_REFERENCE_UNAVAILABLE/],
-  deleted: [deletePriceList, /pricing reference is no longer available\..*Code: PRICING_REFERENCE_UNAVAILABLE/],
-  // Nothing: only what is known is said, and no Excel is promised that is not there.
-  unknown: [answerNoFile, { [BUTTONS.excel]: /^Failed\. Please try again\..*Code: EXPORT_FAILED\.$/, [BUTTONS.pdf]: /^The export completed but did not return a PDF file\. Code: EXPORT_FAILED\.$/ }],
-};
-
-// refreshed: the page was loaded again while the run went on. After a changed price list staff go on as the words say.
-async function withoutFile(checks, button) {
-  const { flow } = checks;
-  const cases = [[false, "changed"], [false, "unknown"], [true, "unknown"], [true, button === BUTTONS.pdf ? "deleted" : "changed"]];
-  for (const [at, [refreshed, why]] of cases.entries()) {
-    if (at) await flow.openBrowser();
-    await checks.priced();
-    await flow.idle();
-    const { page } = checks;
-    const how = `${button}${refreshed ? ", refreshed," : ""} with a price list ${why}`;
-    const release = await holdRuns(checks, () => page.locator(button).click());
-    if (refreshed) await flow.refresh();
-    const [happens, words] = WHY[why];
-    await happens(checks);
-    await release();
-    await boxCloses(page);
-    await page.locator("#stepMessagePopup").waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
-    const said = await checks.said();
-    if (!(words[button] || words).test(said)) checks.faults.push(`${how} says: ${said}`);
-    checks.expect(await page.evaluate(() => elements.resultStatus.innerText === "Completed"), false, `${how} ends as if it had a file`);
-    if (why === "unknown") continue;
-    checks.expect(await page.evaluate(() => [state.downloadFile, state.pdfFile]), [null, null], `${how} offers a file`);
-    if (at) continue;
-    await flow.chooseReferenceAgain();
-    await flow.nextToOutput();
-    checks.expect((await flow.excel()).length > 1000, true, `${how}: no Excel after the steps the words name`);
-  }
-}
-
 // A Re names the quote's pictures and sends no contents. The AI is asked the same words as by a page from before, which sends
 // them: a new quote, one opened again, a copy, and one that lost a picture.
 async function re(checks) {
@@ -283,4 +229,4 @@ async function re(checks) {
   await ask("on a copy");
 }
 
-await new FinishedQuoteChecks("current-files").runPart({ pdf, pdfRead, pdfAsks, ready, excelGone: (checks) => withoutFile(checks, BUTTONS.excel), pdfGone: (checks) => withoutFile(checks, BUTTONS.pdf), re });
+await new FinishedQuoteChecks("current-files").runPart({ pdf, pdfRead, pdfAsks, ready, re });
