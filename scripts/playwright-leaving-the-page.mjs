@@ -1255,12 +1255,18 @@ async function reAfterARefusal() {
     if (route.request().method() !== "GET") return route.fallback();
     const answer = await route.fetch();
     const body = await answer.json();
-    body.quote_session.draft_state.quoteBasisSections.forEach((section) => { section.lines = section.lines.filter((each) => each.id !== line); });
+    const { draft_state: draft } = body.quote_session;
+    draft.quoteBasisSections.forEach((section) => { section.lines = section.lines.filter((each) => each.id !== line); });
+    draft.lineItems = draft.lineItems.filter((row) => row.source_basis_line_id !== line);
+    // The page writes this text again from the lines.
+    draft.quoteBasis = {};
     return route.fulfill({ response: answer, json: body });
   });
   const reopen = async () => {
     await page.locator("#reopenQuoteButton").click();
-    await page.waitForFunction(() => !appIsBusy() && state.pricingDraftVersion !== false, null, { timeout: 30000 });
+    await page.waitForFunction(() => !appIsBusy() && state.pricingDraftVersion !== false, null, { timeout: 15000 }).catch(async () => {
+      check(false, "Reopen did not open the quote", [await dialog(page), await page.evaluate(() => [appIsBusy(), state.pricingDraftVersion, state.quoteSessionRestoreError])]);
+    });
     await page.waitForTimeout(300);
   };
   const send = async (what) => {

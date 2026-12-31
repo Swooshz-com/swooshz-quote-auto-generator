@@ -35,7 +35,7 @@ async function check(mode, kept = {}) {
   const c = {
     state: { isBooting: true, activeAppView: kept.view || 'quote', activeJob: null, signInId: 'now', images: kept.images || [], quoteSessionDraftSaveStarted: kept.saved === true, quoteViewOnly: kept.viewOnly === true },
     jsonFromResponse,
-    fetch: async (url) => { calls.push(['ask-early', url]); return { status: 200, json: async () => ({ browser_recovery_scope: 'current', early: url }) }; },
+    fetchAnswer: async (url) => { calls.push(['ask-early', url]); return { status: 200, json: async () => ({ browser_recovery_scope: 'current', early: url }) }; },
     getJson: async (url) => { calls.push(['ask', url]); return { ok: true, status: 200, data: {} }; },
     safeWorkspaceViewJson: () => (kept.view ? { activeAppView: kept.view } : null),
     ownQuoteSaves: { unanswered: () => kept.unanswered || null },
