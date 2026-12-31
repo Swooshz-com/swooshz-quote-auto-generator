@@ -358,6 +358,16 @@ class ServicePriceGrantsTest(unittest.TestCase):
             self.assertEqual((flow.state(), flow.error(), flow.charged), ("needs_input", "NEEDS_INPUT", ["price", "price", "export"]))
             self.assertEqual(flow.world.artifacts.files, {})
 
+    def test_a_draft_of_an_earlier_release_keeps_its_prices_on_its_own_list(self):
+        # #446 row 78: it was drafted before a line could be left open for staff, and its list is still the one it was analysed with.
+        own = (item(14.0, id="tile", description="Synthetic carpet tile"), COUNTER)
+        draft = canned(("b2", "Removal of synthetic carpet tile", "tile", 5, "sqm"), ("b3", "[ Synthetic carpet tile ] - Grey", "tile", 9, "sqm"))
+        with mock.patch.object(s, "items_a_line_may_mean", return_value=[]), self.flow(draft, own) as flow:
+            self.assertEqual({row_id: row.get("unit_price_override") for row_id, row in flow.price().items()}, {"b1": None, "b2": 14.0, "b3": 14.0})
+            self.assertEqual(flow.world.request(flow.rid).json("priced_json")["outcome"]["review"], [])
+            flow.export()
+            self.assertEqual((flow.state(), flow.charged), ("completed", ["price", "export"]))
+
     @staticmethod
     def price_job_input(flow):
         """What a price job hands `ServicePriceGrants.issue`: the confirmed basis on the live list, the seal, the caller."""

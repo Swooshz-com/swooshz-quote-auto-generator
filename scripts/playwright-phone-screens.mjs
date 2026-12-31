@@ -107,6 +107,28 @@ try {
     await page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 10000 });
   }
 
+  // The items a line may be: name, price and unit are read whole inside each button, which stays inside the card.
+  const offer = (item, description) => ({ pricing_keyword: `synthetic-floors-synthetic-${item}`, description, section: "Synthetic Floors", unit: "sqm" });
+  const offersOf = (matches) => page.evaluate((matches) => {
+    const thing = state.quoteBasisSections.flatMap((section) => section.lines).find((line) => line.id === "thing");
+    Object.assign(thing, { tag: "Custom", custom_pricing: true, possible_pricing_matches: matches });
+    updateQuoteBasisCard("edited");
+  }, matches);
+  const offerButtons = `#basisReviewSurface li[data-basis-key="thing"] .basis-line-possible-match`;
+  await offersOf([offer("carpet-tile", "Synthetic carpet tile for the storage room, heavy duty, laid on underlay, with aluminium edging on two sides"), offer("vinyl-floor-finish", "Synthetic vinyl floor finish")]);
+  for (const width of [320, 375, 480]) {
+    await size({ width, height: 740 });
+    await line("thing").scrollIntoViewIfNeeded();
+    const card = await edges(page.locator("#basisReviewSurface"));
+    const offers = await Promise.all([0, 1].map((at) => words(page.locator(offerButtons).nth(at))));
+    const boxes = await Promise.all([0, 1].map((at) => edges(page.locator(offerButtons).nth(at))));
+    check(`${width} px: each offer is read whole, with its price and unit`, !(await cut(offerButtons)).length
+      && offers.every(({ text, left, right }, at) => /, [\d,]+\.\d\d SGD per sqm$/.test(text) && left >= boxes[at].left && right <= boxes[at].right && boxes[at].right <= card.right)
+      && offers[0].lines > 1, { card, offers, boxes });
+    await picture(`offers-${width}`);
+  }
+  await offersOf([]);
+
   // Re: the answer's buttons are in view without searching, and the message box can be reached.
   await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "Synthetic carpet tile to the whole floor, with an edge trim all round", tag: "Include", quantity: 36, unit: "sqm" }));
   // A computer window that all of Re just fits: nothing scrolls, yet the answer brings Apply to where Send was. Its height

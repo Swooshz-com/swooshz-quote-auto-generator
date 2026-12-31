@@ -54,6 +54,15 @@ LIMITS = {
 EVIDENCE_KEY = "_design_evidence"
 CHECKS_KEY = "_design_model_checks"
 _MESSAGES = {
+    # What staff read of the one 3D file a quote can hold (#447); the rest are the reader's and the converter's.
+    "staff_file_unsupported": "This file cannot be used. Add JPG, PNG, WebP or PDF files, or one 3D file: .blend, .fbx, .3ds, "
+                              ".obj, .glb or a design package (.zip).",
+    "staff_one_model": "A quote can have one 3D file. Remove the other one and try again.",
+    "staff_model_too_large": "A 3D file can be up to 128 MiB.",
+    "staff_model_not_held": "The 3D file is not saved with this quote. Add it again.",
+    "staff_model_page_only": "A 3D file can only be analysed from the quote page.",
+    "staff_model_not_read": "3D files cannot be analysed yet. Remove the 3D file, add pictures or a PDF of the booth and start the "
+                            "analysis again.",
     "model_unsupported": "This file is not a design package or a .glb 3D model.",
     "model_needs_converter": "This 3D file type is not supported yet. Send the design package or a .glb export.",
     "converter_missing": "3D files of this type need the 3D converter, which is not set up here. "
@@ -87,6 +96,21 @@ DESIGN_FORMATS = MappingProxyType({"zip": ("application/zip", "package_bytes"),
 # the file's size before it is sent. Not in DESIGN_FORMATS, so the Quotation API does not take them yet.
 CONVERTED_FORMATS = MappingProxyType({"blend": "converted_bytes", "fbx": "converted_bytes",
                                       "3ds": "converted_bytes", "obj": "converted_bytes"})
+
+
+@dataclass(frozen=True)
+class StaffDesignFormat:
+    """A kind of 3D file a staff quote can hold: how its name ends, the one media type it is recorded with and its largest size."""
+
+    ending: str
+    media_type: str
+    max_bytes: int
+
+
+# The API has a table of its own (DESIGN_FORMATS), with its own caps.
+STAFF_DESIGN_FORMATS = MappingProxyType({kind: StaffDesignFormat(f".{kind}", media_type, 128 * 1024 * 1024) for kind, media_type in (
+    ("blend", "application/x-blender"), ("fbx", "application/vnd.autodesk.fbx"), ("3ds", "application/x-3ds"),
+    ("obj", "model/obj"), ("glb", "model/gltf-binary"), ("zip", "application/zip"))})
 _EXTENSION_KINDS = {".glb": "glb", ".zip": "zip", ".blend": "blend", ".fbx": "fbx", ".3ds": "3ds", ".gltf": "gltf",
                     ".obj": "obj"}
 # The first words a Wavefront .obj line can start with. The Blender helper checks .obj files with the same rule
@@ -210,12 +234,25 @@ def _looks_like_obj(head: bytes) -> bool:
     return False
 
 
-def read_design(data: bytes, *, name: str | None = None, converter=None) -> DesignEvidence:
+def staff_kind_of_name(name) -> str | None:
+    """The kind of staff 3D file a name ends as; the bytes decide whether it is one."""
+    text = name.strip().lower() if isinstance(name, str) else ""
+    return next((kind for kind, entry in STAFF_DESIGN_FORMATS.items() if text.endswith(entry.ending)), None)
+
+
+def staff_kind_of_type(media_type) -> str | None:
+    """The kind of staff 3D file a recorded media type stands for."""
+    return next((kind for kind, entry in STAFF_DESIGN_FORMATS.items() if entry.media_type == media_type), None)
+
+
+def read_design(data: bytes, *, name: str | None = None, converter=None, max_bytes: int | None = None) -> DesignEvidence:
     """Read one design upload into DesignEvidence, or refuse it.
 
     A design package zip or a .glb is read here. A .blend, .fbx, .3ds or .obj goes to converter (a
     design_converter.DesignConverter) when one is given; without one it is refused as not supported. A
-    conversion can take minutes: pass a converter only from a background job, never a request thread."""
+    conversion can take minutes: pass a converter only from a background job, never a request thread.
+
+    max_bytes: the caller's own size cap for a .glb, a package and the model in it, in place of the API's."""
     if type(data) is not bytes:
         raise IntakeRefused("model_unsupported")
     kind = sniff(data)
@@ -225,7 +262,7 @@ def read_design(data: bytes, *, name: str | None = None, converter=None) -> Desi
             raise IntakeRefused("model_mismatch")
     reader = {"glb": _evidence_from_glb, "zip": _read_package}.get(kind) if kind in DESIGN_FORMATS else None
     if reader is not None:
-        return reader(data)
+        return reader(data, max_bytes)
     if kind in CONVERTED_FORMATS:
         if converter is None:
             raise IntakeRefused("model_needs_converter")
@@ -415,9 +452,9 @@ def _part_identity(node, notes):
     return (index if type(index) is int and 0 <= index < 1_000_000 else None), kind
 
 
-def read_glb(data: bytes):
+def read_glb(data: bytes, max_bytes: int | None = None):
     """(booth box, [(index, type, box)], notes) from a binary glTF, reading only its JSON chunk."""
-    if len(data) > LIMITS["glb_bytes"]:
+    if len(data) > (max_bytes or LIMITS["glb_bytes"]):
         raise IntakeRefused("model_too_large")
     if len(data) < 20:
         raise IntakeRefused("model_unreadable")
@@ -582,8 +619,8 @@ def _model_evidence(raw, sha256, up):
                           plausible and up is not None, booth is not None)
 
 
-def _evidence_from_glb(data):
-    return _model_evidence(read_glb(data), hashlib.sha256(data).hexdigest(), None)
+def _evidence_from_glb(data, max_bytes=None):
+    return _model_evidence(read_glb(data, max_bytes), hashlib.sha256(data).hexdigest(), None)
 
 
 UNITS_UNKNOWN = "The 3D file does not say what unit it uses, so its sizes need confirmation."
@@ -592,8 +629,9 @@ _CONVERTER_NOTES = MappingProxyType({
     "linked_file_missing": "The 3D file links to other files that were not sent, so parts may be missing.",
     "image_file_missing": "The 3D file names pictures that were not sent, so some surfaces show no picture.",
     "text_file_missing": "The 3D file names text files that were not sent.",
-    "parts_missing": "Some shapes in the 3D file (such as hair, points or smoke) show in its pictures but are not in its "
-                     "measured parts. Check the parts against the pictures, or send a .glb export.",
+    "parts_missing": "Some shapes in the 3D file may differ between its pictures, its measured parts and the design's own "
+                     "render: missing, another size, or a hole. Check the parts against the pictures and that render, or "
+                     "send a .glb export.",
     "objects_truncated": "The 3D file has more parts or details than are listed; the rest were left out.",
 })
 
@@ -883,8 +921,8 @@ def _declared_member_count(data):
     return max(on_disk, total)
 
 
-def _read_package(data):
-    if len(data) > LIMITS["package_bytes"]:
+def _read_package(data, max_bytes=None):
+    if len(data) > (max_bytes or LIMITS["package_bytes"]):
         raise IntakeRefused("package_too_large")
     if _declared_member_count(data) > LIMITS["package_members"]:
         raise IntakeRefused("package_too_large")
@@ -970,8 +1008,8 @@ def _read_package(data):
             parts = _parts_from_record(record.get("objects" if record is scene else "components", []), notes)
         model, has_model = None, False
         if model_info is not None:
-            model_bytes = reader.read(model_info, LIMITS["glb_bytes"])
-            raw, digest = read_glb(model_bytes), hashlib.sha256(model_bytes).hexdigest()
+            model_bytes = reader.read(model_info, max_bytes or LIMITS["glb_bytes"])
+            raw, digest = read_glb(model_bytes, max_bytes), hashlib.sha256(model_bytes).hexdigest()
             try:
                 if record is None:
                     model = _model_evidence(raw, digest, up)
