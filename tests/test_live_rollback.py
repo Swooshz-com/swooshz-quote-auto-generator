@@ -410,6 +410,8 @@ class LiveRollbackTests(unittest.TestCase):
                                  ("deploy started", "deploy finished", ["live answers with the previous version"]))
                 self.assertIn("by hand at once", record["next"])
                 self.assertIn("beginning with 'deploy finished'", record["next"])
+                # The previous version stops at the 3D helper's network lines too, so a second deployment alone does not help.
+                self.assertIn("take the 3D helper's network lines out first", record["next"])
                 self.assertNotIn("http", self.record.read_text(encoding="utf-8"))
 
     def test_a_deploy_that_never_finishes_times_out(self) -> None:

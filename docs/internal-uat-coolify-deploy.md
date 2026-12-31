@@ -236,7 +236,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      staff sign-in, live migrations, changes of live's settings and the 3D helper.
      For the 3D helper, name each thing: a helper, its network, its key and its two
      settings for `quote-rehearsal`, the same for `quote-rehearsal-copy`, the same
-     for live when its helper is new or changes, and the restart of Coolify's
+     for live when its helper is new or changes, the network lines in live's compose
+     file when they are not there yet, and the restart of Coolify's
      proxy in step 7 when it is due. Both test apps name their helper's network,
      so without that OK neither can be deployed. For paid AI,
      list the checklist lines marked `$` with the app each runs on, count their
@@ -1134,19 +1135,25 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      can leave them set.
    - **The 3D helper of live**, when its helper is new or changed (step 2). Each
      part needs the owner's OK that names it: the helper with its network, the two
-     settings, the lines in live's compose file. If live's helper is kept, only
-     run `check` for `live` and go on with the pin.
+     settings, the lines in live's compose file. If live's helper is kept, do only
+     the check of the lines in part 4, and the look right before the deploy below.
      1. Stop the copy's helper, now that the owner's test is done
         (`stop --instance rehearsal-copy`).
      2. Count what runs on live. A new key cuts off a file that is being converted,
-        and the deploy ends every analysis; one can take 45 minutes. Wait until it
-        says `0 running now`, or tell the person first:
+        and the deploy ends every analysis. Wait until it says `0 running now`, or
+        tell the person first:
 
         ```powershell
         Get-Content -Raw scripts\live_read_only_facts.py | ssh.exe swooshz-vps "docker exec -i <live container> bash -lc 'python - running'"
         ```
 
-        `not answered` is not a zero: find out why before going on.
+        - `not answered` is not a zero: find out why before going on.
+        - An analysis has no longest time: each AI answer may take up to 30 minutes,
+          and a 3D file up to 33 minutes before that.
+        - `cut off by a deploy or restart`: an earlier deploy ended these. They do
+          not run and never become 0, so do not wait for them.
+        - A Re message is never counted, and the deploy ends it too. Ask staff
+          whether somebody waits for one.
      3. Give live its helper. Go on only at exit 0:
 
         ```powershell
@@ -1157,9 +1164,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
         refuses them: "The 3D converter could not convert this file right now", in
         its log `helper_unauthorised`. So deploy soon. Pictures and PDFs work as
         before.
-     4. The first time only, put these lines into `deploy/internal/compose.yaml` on
-        `deployment/internal`, in the same commit as the pin below. The service's
-        `networks:` stands beside its `image:`. A rollback leaves them there:
+     4. When they are not there yet, put these lines into
+        `deploy/internal/compose.yaml` on `deployment/internal`, in the same commit
+        as the pin below. The service's `networks:` stands beside its `image:`:
 
         ```yaml
         services:
@@ -1173,12 +1180,14 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
             name: "sqag-blender-helper-live"
         ```
 
-     5. **Right before the deploy**, open live's **Environment Variables** in
-        Coolify and look for both names, `SQAG_BLENDER_HELPER_URL` and
-        `SQAG_BLENDER_HELPER_SIGNING_KEY`. Look at the names only. With one of the
-        two missing live would not start and would be down: do part 3 again. The
-        names check above still calls both missing the first time, because it reads
-        the running container, which gets them with this deploy.
+        Then check the file, also when the lines were there already. Push only at
+        `"status": "ok"`. Coolify takes the old container away before it starts the
+        new one, so a fault in these lines leaves live down:
+
+        ```powershell
+        python scripts\check_rehearsal_map.py --live-compose <deployment/internal checkout>\deploy\internal\compose.yaml
+        ```
+
    - Commit the one-line image pin and its source comment on the
      `deployment/internal` branch, and push it.
    - Coolify holds live at one fixed commit and builds that one, whatever the
@@ -1188,8 +1197,28 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      the previous version again and the deployment still says finished.
    - Count what runs on live once more, whatever this release holds (the
      command in part 2 above): the deploy ends it.
+   - **Right before the deploy, look at live's 3D helper**, a kept one too; skip
+     this only when live has none. With a fault in one of these two live does not
+     start and is down:
+     - Its network is there and live's address is free. This must say
+       `"result":"pass"`: then nobody is on the network but the helper and live.
+       Anything else: do not deploy, look it up in
+       [3D files are refused on live](#3d-files-are-refused-on-live).
+
+       ```powershell
+       ssh.exe swooshz-vps "bash $helperFolder/scripts/blender_helper_host.sh check --instance live --image $helperImage"
+       ```
+
+     - Both settings are there. In Coolify, live's **Environment Variables**, look
+       for `SQAG_BLENDER_HELPER_URL` and `SQAG_BLENDER_HELPER_SIGNING_KEY`, at the
+       names only. One of the two is missing: do part 3 again. The first time, the
+       names check above still calls both missing: it reads the running container,
+       which gets them with this deploy.
    - Deploy in Coolify. Record the UTC time the deployment finished as
-     `$switchedAt` (for example `2026-11-21T03:00:00Z`).
+     `$switchedAt` (for example `2026-11-21T03:00:00Z`). If it failed, open
+     live. When it does not answer, go back at once (8.5): **Live is down because of
+     the 3D helper's network lines** when the deployment's log says so, else **A
+     rollback by hand**.
    - Ask live. These two must print the same id, and it must not be the
      previous version's (the second line with the previous commit). Until they
      do, live has not switched: read the commit in Coolify again, before 8.4.
@@ -1210,9 +1239,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
        never the helper's.
      - The names check above, run again, no longer calls the two names missing.
 
-     A fault here does not stop pictures and PDFs. Put it right as
-     [3D files are refused on live](#3d-files-are-refused-on-live) says. If live
-     itself does not answer, go back (8.5).
+     When the label names the helper's network, nobody reaches live: go back now
+     (8.5), and take live's network lines out as well. When live does not answer for
+     another reason, go back too. Any other fault leaves pictures and PDFs working:
+     put it right as [3D files are refused on live](#3d-files-are-refused-on-live)
+     says.
 
    **8.4 Pass B: the live read-only walk.** From the checkout of `main` that
    made Pass A (8.1), run the live read-only check with
@@ -1355,7 +1386,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      ```
 
    - **The 3D helper stays through a rollback:** its network, both settings and
-     the lines in live's compose file too. The version before starts beside them.
+     the network lines in live's compose file too. The version before starts beside
+     them. The one exception is the next point.
      Only when this release changed a helper that live already had, the version
      before needs its own helper back: give live that image and folder with a new
      key (8.3, part 3), then run the rollback, whose deploy brings the key to the
@@ -1363,7 +1395,36 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **3D files off without a rollback**, with the owner's OK: in Coolify remove
      both settings from live together, never one, and redeploy. Staff then read
      that the 3D converter is not set up here. The network lines stay.
-   - **A rollback by hand** goes the same way as the script, in this order:
+   - **Live is down because of the 3D helper's network lines.** The version before
+     has the same lines and would stop at them too, so they go out with the pin.
+     - How to know it: in Coolify the deployment failed, and its log has one of
+       these: `Address already in use`, `no configured subnet contains IP address`,
+       or `declared as external, but could not be found`. Or the proxy's label on
+       live names the helper's network (8.3).
+     - What to do: **A rollback by hand** below, from its first step. In its step 2
+       also delete exactly these lines from `deploy/internal/compose.yaml`, in the
+       same commit. The first three stand under `quote-internal:`, the last four at
+       the end of the file. An address or a name typed wrong goes out just the same:
+
+       ```yaml
+           networks:
+             blender-helper:
+               ipv4_address: "10.213.47.19"
+       networks:
+         blender-helper:
+           external: true
+           name: "sqag-blender-helper-live"
+       ```
+
+     - `scripts/live_rollback.py` leaves these lines in, so do not use it here. If it
+       ran already and stopped at its deployment, the pin is back: in step 2 only
+       delete the lines, then go on with step 3.
+     - Both settings and the helper stay. Until the lines are back with a later
+       release (8.3, part 4), staff read that the 3D converter could not convert the
+       file. Pictures and PDFs work.
+   - **A rollback by hand** goes the same way as the script, in this order. If the
+     log of the failed deployment names the helper's network or address, the
+     network lines go out in step 2 (the point above):
      1. The settings that must go back first (**Retired names on rollback**,
         above). The script does not set them either.
      2. Both lines `scripts/live_rollback.py` changes, in one commit on
@@ -1545,10 +1606,11 @@ first**, before staff ask.
    ssh.exe swooshz-vps "bash $helperFolder/scripts/blender_helper_host.sh check --instance live --image $helperImage"
    ```
 
-3. See what the app says of the last five files. It names no quote and no person:
+3. See what the app says of the last five files, each with its time, the newest
+   last. It names no quote and no person:
 
    ```powershell
-   ssh.exe swooshz-vps "docker exec <live container> bash -lc 'grep -rh design_file_read `$QUOTE_LOG_ROOT | grep -o kind[^}]* | tail -n 5'"
+   ssh.exe swooshz-vps "docker exec <live container> bash -lc 'grep -rh design_file_read `$QUOTE_LOG_ROOT | sort | tail -n 5 | grep -oE timestamp_sgt[^,]*,\|kind[^}]*'"
    ```
 
 | What you see | What it means | What to do |
@@ -1559,6 +1621,10 @@ first**, before staff ask.
 | `check` passes, the app says `helper_unauthorised` | The app and the helper have two different keys. | If a new key was just made, deploy live: it takes the key then. Else a new key (below). |
 | `check`: "there is not exactly one helper", or no line in 1 | The helper is gone, or its start was cut off. | A new key (below). |
 | `check`: "another container is on the network" | Something joined that does not belong. | Take that container off the network, then `check`. |
+| `check`: "more than one container is on the network as the app" | An old container of live was left, and it may hold live's address. | Do not deploy live. Find out which one serves live; the other one goes off the network, with the owner's OK. |
+| `check`: "the network ... is missing" | Somebody removed it. Live's next start fails. | Do not restart or deploy live. A new key (below) makes the network again. |
+| `check`: "the network is not internal", "the network has IPv6", "the network is not isolated from this server", "the network has a second address range", "the network's addresses are not those of live", or "the network has free addresses, so anything can join it" | It is not the network the script makes. | Do not deploy live. Ask the owner: live and the helper must leave it before it can be made again. |
+| `check`: "the helper is not on its own network alone", or "the helper differs from the compose file" | Somebody changed the helper, or 1 named another image or folder. | Compare with 1 first. If it still differs, a new key (below) makes the helper again. |
 | Staff read "not set up here" | Live has neither of the two settings. | It was switched off (8.5). Ask the owner before switching it on. |
 
 - **Start it with its key.** The app needs no deploy:
@@ -1568,7 +1634,14 @@ first**, before staff ask.
   ```
 
 - **A new key** needs the owner's OK, as it writes live's settings and ends with a
-  deploy. Do parts 2, 3 and 5 of the 3D helper in step 8.3, then deploy live.
+  deploy. First give its record a folder:
+
+  ```powershell
+  $out = (New-Item -ItemType Directory -Force "_tmp\live-helper-key").FullName
+  ```
+
+  Do parts 2 and 3 of the 3D helper in step 8.3 and its look right before the
+  deploy, then deploy live.
   Nobody can look the old key up. When there is no line in 1, the image and folder
   are those in the last release's `helper-build-record.json`.
 

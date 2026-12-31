@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import subprocess
 import sys
 import unittest
@@ -42,7 +43,9 @@ class FakeConnection:
 
 
 class LiveFactsTests(unittest.TestCase):
-    def ask(self, *argv, answer=(), env=ENV):
+    RE = "A Re message is not counted, and a deploy ends one too.\n"
+
+    def ask(self, *argv, answer=(), env=ENV, app_start=datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc)):
         self.connection = FakeConnection(answer if isinstance(answer, Exception) else list(answer))
         self.addresses = []
 
@@ -52,14 +55,35 @@ class LiveFactsTests(unittest.TestCase):
 
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = facts.main(list(argv), env, connector, NOW)
+            code = facts.main(list(argv), env, connector, NOW, lambda _now: app_start)
         self.assertNotIn("planted", out.getvalue() + err.getvalue())
         return code, out.getvalue(), err.getvalue()
 
     def test_running_jobs_are_told_with_their_age(self):
         code, out, _ = self.ask("running", answer=[("draft", "2027-01-01T11:20:30Z"), ("generate", "2027-01-01T11:59:00Z")])
-        self.assertEqual((code, out), (0, "2 running now\n  draft, for 39 minutes\n  generate, for 1 minutes\n"))
-        self.assertEqual(self.ask("running")[:2], (0, "0 running now\n"))
+        self.assertEqual((code, out), (0, "2 running now\n  draft, for 39 minutes\n  generate, for 1 minutes\n" + self.RE))
+        self.assertEqual(self.ask("running")[:2], (0, "0 running now\n" + self.RE))
+
+    def test_a_run_from_before_the_apps_start_is_no_reason_to_wait(self):
+        # Jobs live in the app's own process. The app closes such a run only at a start, and only when it is 15 minutes old.
+        rows_ = [("draft", "2027-01-01T11:20:30Z"), ("generate", "2027-01-01T11:59:00Z")]
+        code, out, _ = self.ask("running", answer=rows_, app_start=datetime(2027, 1, 1, 11, 30, tzinfo=timezone.utc))
+        self.assertEqual((code, out), (0, "1 running now\n  generate, for 1 minutes\n"
+                                          "1 cut off by a deploy or restart: not running, do not wait for it\n  draft, begun 39 minutes ago\n" + self.RE))
+
+    def test_when_the_apps_start_is_not_known_nothing_is_called_cut_off(self):
+        _, out, _ = self.ask("running", answer=[("draft", "2026-12-01T00:00:00Z")], app_start=None)
+        self.assertTrue(out.startswith("1 running now\n  draft, for "), out)
+        self.assertIn("a line older than live's container is not running", out)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "reads /proc")
+    def test_the_apps_start_is_that_of_the_first_program_in_the_container(self):
+        now = datetime.now(timezone.utc)
+        started = facts.app_start(now)
+        self.assertLess(started, now)
+        (boot,) = [int(line.split()[1]) for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines() if line.startswith("btime ")]
+        ticks = int(Path("/proc/1/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[19])
+        self.assertAlmostEqual(started.timestamp(), boot + ticks / os.sysconf("SC_CLK_TCK"), delta=5)
 
     def test_quotes_with_a_3d_file_are_told_by_id(self):
         code, out, _ = self.ask("3d-quotes", answer=[(rows.QUOTE_A, "2027-01-01T09:00:00Z")])
@@ -109,12 +133,12 @@ class LiveFactsOnAppRowsTests(rows.CopyQueryOnAppRowsTests):
     def ask(self, question):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = facts.main([question], {"SQAG_DATABASE_URL": self.database.runtime_url})
+            code = facts.main([question], {"SQAG_DATABASE_URL": self.database.runtime_url}, app_start=lambda _now: None)
         self.assertEqual((code, err.getvalue()), (0, ""))
         return out.getvalue().splitlines()
 
     def test_a_running_job_is_counted_and_a_finished_one_is_not(self):
-        self.assertEqual(self.ask("running"), ["0 running now"])
+        self.assertEqual(self.ask("running")[0], "0 running now")
         for run_id, status in (("run-live", "running"), ("run-done", "completed")):
             self.app.sql(
                 "insert into sqag_generation_runs (run_id, workspace_id, actor_tracking_id, actor_key_version, job_id, job_type, status, "
@@ -122,8 +146,9 @@ class LiveFactsOnAppRowsTests(rows.CopyQueryOnAppRowsTests):
                 (run_id, rows.APP_WORKSPACE, "actor-fixture", "test-v1", "job-" + run_id, "draft", status, rows.APP_TIME, "v1",
                  "2027-11-22T00:00:00Z", "2027-11-22T00:00:00Z"))
         said = self.ask("running")
-        self.assertEqual((said[0], len(said)), ("1 running now", 2))
+        self.assertEqual(said[0], "1 running now")
         self.assertRegex(said[1], r"^  draft, for \d+ minutes$")
+        self.assertNotIn("draft", "".join(said[2:]))
 
     def test_only_a_quote_that_still_holds_a_3d_file_is_listed(self):
         self.assertEqual(self.ask("3d-quotes"), ["0 quotes hold a 3D file"])

@@ -309,11 +309,22 @@ class RehearsalMapTests(unittest.TestCase):
         (self.base / INSTANCES.relative_to(ROOT)).unlink()
         self.assertTrue(any("instances.txt" in error for error in checker.run_checks(self.map_path)))
 
+    def test_a_line_of_the_list_with_a_word_missing_or_too_many_is_named(self) -> None:
+        path = self.base / INSTANCES.relative_to(ROOT)
+        rows = path.read_text(encoding="utf-8")
+        for line in (rows.strip().splitlines()[-1].rsplit(None, 1)[0], rows.strip().splitlines()[-1] + " more"):
+            with self.subTest(line):
+                path.write_text(rows + line + "\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "instances.txt does not have 6 words"):
+                    checker.read_helper_instances(path)
+                self.assertIn("deploy/blender-helper/instances.txt unreadable: ValueError", checker.run_checks(self.map_path))
+
     def test_the_runbook_gives_live_the_block_of_its_own_helper(self) -> None:
         # deploy/internal/compose.yaml is on another branch, so nothing else holds these lines to the list of helpers.
         runbook = (ROOT / "docs" / "internal-uat-coolify-deploy.md").read_text(encoding="utf-8")
         blocks = [textwrap.dedent(block) for block in re.findall(r"(?ms)^ *```yaml\n(.*?)^ *```$", runbook)]
-        (compose,) = [checker.parse_mini_yaml(block) for block in blocks if "sqag-blender-helper-live" in block]
+        # The other block with these lines is the one to take out again (tests/test_blender_helper_runbook.py).
+        (compose,) = [checker.parse_mini_yaml(block) for block in blocks if block.startswith("services:") and "sqag-blender-helper-live" in block]
         live = checker.read_helper_instances(INSTANCES)["live"]
         self.assertEqual(checker.check_helper_network("live", compose, compose["services"][live.service], live), [])
 

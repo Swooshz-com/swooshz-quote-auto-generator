@@ -318,6 +318,20 @@ def check_helper_network(label: str, compose: dict[str, Any], app: dict[str, Any
     return errors
 
 
+def check_live_compose(path: Path) -> list[str]:
+    """Live's own compose file, which is on the branch deployment/internal, has the network lines of live's helper."""
+    helper = read_helper_instances(ROOT / HELPER_INSTANCES)["live"]
+    try:
+        compose = parse_mini_yaml(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, MiniYamlError) as exc:
+        return [f"live's compose file cannot be read: {type(exc).__name__}"]
+    services = compose.get("services") if isinstance(compose, dict) else None
+    app = services.get(helper.service) if isinstance(services, dict) else None
+    if not isinstance(app, dict):
+        return [f"live's compose file has no service {helper.service}"]
+    return check_helper_network("live", compose, app, helper)
+
+
 BRANCH_CREATE_STEPS = (
     ("public.sqag_schema_migrations", "copy live's migration ledger rows into the branch"),
     ("GRANT sqag_migrator TO neondb_owner", "grant sqag_migrator to neondb_owner on the branch"),
@@ -670,8 +684,9 @@ def run_checks(map_path: Path) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check the rehearsal resource map and compose file offline.")
     parser.add_argument("--map", type=Path, default=DEFAULT_MAP)
+    parser.add_argument("--live-compose", type=Path, help="check only the 3D helper's network lines in live's own compose file")
     args = parser.parse_args(argv)
-    errors = run_checks(args.map)
+    errors = check_live_compose(args.live_compose) if args.live_compose else run_checks(args.map)
     print(json.dumps({"status": "fail" if errors else "ok", "errors": errors}, indent=None))
     return 1 if errors else 0
 

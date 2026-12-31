@@ -49,7 +49,7 @@ case "$1 $2" in
       done
       if [ "$listed" = 1 ]; then echo "$id"; fi
     done ;;
-  "network inspect") [ -f ../network ] && cat ../network ;;
+  "network inspect") if [ -f ../network ]; then cat ../network; else echo; exit 1; fi ;;
   "network rm") rm ../network ;;
   "inspect --format")
     case "$3" in
@@ -325,6 +325,12 @@ class StandingHelperTests(HostScript):
                 self.container("left-over", service="blender-helper", project=self.NETWORK + "-compare", status="created")
                 self.assertEqual(self.faults(command, stdin=stdin), [])
                 self.assertEqual(self.left(), ["app", "helper"])
+
+    def test_a_removal_takes_the_container_of_a_cut_off_comparison_along(self) -> None:
+        self.container("left-over", service="blender-helper", project=self.NETWORK + "-compare", status="created")
+        shutil.rmtree(self.state / "containers" / "app")
+        code, said, _ = self.run_script("stop", "--instance", "live", "--remove")
+        self.assertEqual((code, self.left(), (self.state / "network").exists()), (0, [], False), said)
 
     def test_a_new_key_replaces_the_helper_beside_its_app(self) -> None:
         self.assertEqual(self.faults("start", stdin=KEY + "\n"), [])

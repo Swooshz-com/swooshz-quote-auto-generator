@@ -95,8 +95,9 @@ name_of() { docker inspect --format '{{.Name}}' "$1" | tr -d '/'; }
 check_network() {
   local driver internal ipv6 mode ipam
   read -r driver internal ipv6 mode ipam < <(docker network inspect \
-    --format "{{.Driver}} {{.Internal}} {{.EnableIPv6}} {{printf \"%q\" (index .Options \"$GATEWAY_MODE\")}} {{json .IPAM.Config}}" "$NETWORK") ||
-    { fault "the network $NETWORK is missing"; return 0; }
+    --format "{{.Driver}} {{.Internal}} {{.EnableIPv6}} {{printf \"%q\" (index .Options \"$GATEWAY_MODE\")}} {{json .IPAM.Config}}" "$NETWORK") || true
+  # Docker writes an empty line for a network that is not there.
+  if [ -z "${driver-}" ]; then fault "the network $NETWORK is missing"; return 0; fi
   [ "$driver" = bridge ] && [ "$internal" = true ] || fault "the network is not internal"
   [ "$ipv6" = false ] || fault "the network has IPv6"
   [ "$mode" = '"isolated"' ] || fault "the network is not isolated from this server"
