@@ -491,8 +491,8 @@ test("an Excel-only quote (the default) is checked on its XLSX and never fails o
   assert.deepEqual(exportFacts({}), { xlsx: { available: false, availability: "not_recorded" }, pdf: { available: false, availability: "not_recorded" } });
 });
 
-// What the app answers for a saved quote (project_saved in webapp/server.py). A withdrawn file is no longer offered but its
-// record stays in the answer, and the quote still counts as generated: only its profile or pricing reference was saved.
+// What the app answers for a saved quote (project_saved in webapp/server.py). The record of a file that is not offered stays
+// in the answer.
 const SAVED = "2026-11-20T01:00:00Z";
 const offered = (n, size) => ({ exists: true, missing: false, stale: false, availability: "available", sha256: hex(n), size_bytes: size });
 const unoffered = (n, size) => ({ ...offered(n, size), exists: null, missing: null, availability: "unverified" });
@@ -523,13 +523,17 @@ test("Pass B never calls a quote with no file on either side the same", () => {
   }
 });
 
-test("Pass B compares the record of a withdrawn file, and stops when it is not Pass A's", () => {
+test("Pass B compares the record of a file that the copy did not offer, and stops when it is not Pass A's", () => {
   const files = readbackOf(offered(1, 900), offered(2, 40));
   const withdrawn = readbackOf(unoffered(1, 900), unoffered(2, 40));
-  assert.equal(compared(files, withdrawn), "same record");
+  // Offered on the copy and not on live: a finished quote keeps its files whatever is saved in Settings (#167 row 12), so
+  // nothing that staff did since explains it. The quote itself did not change.
+  assert.throws(() => compared(files, withdrawn), /xlsx file differs/);
   // Withdrawn before the copy was taken, as every picked quote on live was on 28 Dec 2026: offered on neither side.
   assert.equal(compared(withdrawn, withdrawn), "same record");
-  // Withdrawn on the copy and offered again on live: the settings were put back.
+  const edited = readbackOf({ ...offered(1, 900), stale: true }, { ...offered(2, 40), stale: true }, { generated: false });
+  assert.equal(compared(edited, edited), "same record");
+  // Withdrawn on the copy and offered on live.
   assert.equal(compared(withdrawn, files), "same record");
   // Only the Excel is offered on both sides: the PDF was compared by its record alone, so the files are not called the same.
   const excelOnly = readbackOf(offered(1, 900), unoffered(2, 40));

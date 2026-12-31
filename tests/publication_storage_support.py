@@ -275,11 +275,11 @@ class PublicationStorageCases:
                     projected = s.get_job(job_id, self.auth)
                     self.assertIsNone(projected["result"]["quote_session"]["exports"]["pdf"]["url"])
 
-    def test_saved_edit_and_catalogue_change_invalidate_publication(self):
+    def test_a_saved_edit_takes_the_files_away_and_a_catalogue_change_does_not(self):
         for adapter in ("memory", "s3"):
             for change in ("draft", "catalogue"):
                 with self.subTest(adapter=adapter, change=change), self.case(adapter):
-                    _, first, _ = self.attempt("stale")
+                    _, first, content = self.attempt("stale")
                     if change == "draft":
                         draft = self.payload["quote_session"]["draft_state"]
                         draft["outputRevision"] += 1
@@ -289,6 +289,9 @@ class PublicationStorageCases:
                         reference = self.storage.pricing_reference_detail(self.payload["pricing_reference_id"], source="company")
                         reference["items"][0]["internal_cost"] += 1
                         self.storage.save_pricing_reference(reference)
+                    if change == "catalogue":  # issued files stay (#167 row 12)
+                        self.assert_downloads(first, content)
+                        continue
                     url = first["result"]["quote_session"]["exports"]["pdf"]["url"]
                     self.assertEqual(self.request(url)[0], 404)
                     self.assertIsNone(self.reopen().get_quote_session(self.session_id)["exports"]["pdf"]["url"])
@@ -618,8 +621,9 @@ class PublicationStorageCases:
                 "sqag_profiles", "profile_id", self.payload["profile_id"])["_revision"])
             self.assert_files_available(content, "projection failure, profile deleted")
 
-    def test_copy_over_its_bound_keeps_todays_live_check(self):
-        """Invariant 7: no row over the bound; the log says so and the live check decides, as today."""
+    def test_files_whose_run_kept_no_profile_copy_stay_when_that_profile_is_saved_again(self):
+        """Invariant 7: no row over the bound, and the log says so. Then the profile that the quote and its proof name
+        decides, and never what that profile holds now (#167 row 12)."""
         with self.large_record_case("memory", profile_logo=950_000), \
                 mock.patch.object(s, "MAX_PUBLICATION_AUTHORITY_BYTES", 1024 * 1024):
             with self.compaction_logs() as logs:
@@ -629,9 +633,18 @@ class PublicationStorageCases:
             self.assert_copy_logged(logs, kept=False)
             metadata = self.metadata()
             self.assertEqual(self.reopen().historical_publication_profile(metadata), {})
-            url = existing.expected_publication_url(metadata, "xlsx", session_id=self.session_id,
-                workspace_id=self.storage.workspace_id, owner_id=self.storage.user_id)
-            self.assertEqual(self.request(url), (200, content["xlsx"]))
+            urls = {kind: existing.expected_publication_url(metadata, kind, session_id=self.session_id,
+                workspace_id=self.storage.workspace_id, owner_id=self.storage.user_id) for kind in ("xlsx", "pdf")}
+
+            def offered():
+                exports = self.reopen().get_quote_session(self.session_id)["exports"]
+                self.assertEqual({kind: exports[kind]["url"] for kind in urls}, urls)
+                for kind, url in urls.items():
+                    self.assertEqual(self.request(url), (200, content[kind]))
+            offered()
             self.change_saved_profile(lambda body: body.update(label="Synthetic renamed profile"))
-            self.assertEqual(self.request(url)[0], 404)
-            self.assertIsNone(self.reopen().get_quote_session(self.session_id)["exports"]["xlsx"]["url"])
+            offered()
+            finished = copy.deepcopy(self.payload)
+            finished["quote_session"]["status"] = {"quote_generated": True}
+            self.storage.create_or_update_quote_session(finished)
+            offered()
