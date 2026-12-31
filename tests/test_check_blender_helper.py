@@ -41,6 +41,12 @@ class ProbeTests(Asks):
         # The call is the app's own: its address, key and deadline.
         self.assertEqual(transport.calls, [("http://helper-planted:8080", KEY.encode(), "blend", len(made_up.BLEND), design_converter.DEADLINE_SECONDS)])
 
+    def test_words_in_place_of_the_helpers_numbers_are_not_shown(self):
+        transport = made_up.Transport(body=made_up.answer(stats={"seconds": "planted text", "peak_memory_bytes": ["planted text"]}))
+        code, said = self.ask("booth.blend", made_up.BLEND, transport=transport)
+        self.assertEqual((code, said["helper_seconds"], said["helper_blender_peak_bytes"]), (0, None, None))
+        self.assertNotIn("planted text", json.dumps(said))
+
     def test_a_glb_goes_to_the_helper_for_its_pictures(self):
         transport = made_up.Transport(body=made_up.answer("glb", stats=STATS))
         code, said = self.ask("booth.glb", made_up.BOOTH_GLB, transport=transport)

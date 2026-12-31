@@ -203,11 +203,10 @@ on an `--internal` network with the app. The image itself runs as user 10001.
 
 Three more rules the code depends on:
 
-- No health check inside the container. Coolify runs its health check inside the container with `curl` or
-  `wget`; the image has neither, and anything run inside the container runs as the helper user with the
+- No health check inside the container. Anything run inside the container runs as the helper user with the
   container's environment, `HELPER_SIGNING_KEY` included, where Blender could read it, and is killed by the
-  stray-process sweep after each conversion. Turn Coolify's health check off for the helper and check it from
-  outside instead (`GET /healthz` from the app's network).
+  stray-process sweep after each conversion. So the compose file has none; ask from the app's place instead
+  (`GET /healthz`).
 - `HELPER_SIGNING_KEY` is a runtime variable only, never a build variable: build variables stay in the
   image's layers and history.
 - No init process (`init: true`, `--init`): the service itself must be process 1, the non-dumpable process
@@ -224,20 +223,23 @@ settings of that stack, so a script on the server starts the helper with plain D
 The network, `sqag-blender-helper-<name>`:
 
 - It is internal: no internet and no names from outside.
-- It is `isolated`: the server itself has no address on it. On a network that is only internal, a container still
+- It is `isolated`: the server itself has no IPv4 address on it, and containers there have no IPv6. On a network that is only internal, a container still
   reaches the services that run on the server. This needs Docker 28 or newer; `start` refuses an older one.
 - It has no free address. The helper and the app name theirs, and the only address Docker may hand out is reserved.
   Coolify's proxy joins every network of every container Coolify manages each time it starts, and here that fails, which
   the proxy ignores. Whoever names an address can still join, so `check` tells who is there.
 
 `check` compares the running helper with a container it makes from the compose file, never starts and removes again. It
-fails on another flag, image, setting or network and on anyone on the network but the helper and its app, and names what
-differs, never a value. It runs nothing inside the helper.
+fails on another flag, image, setting or network and on anyone on the network but the helper and one app, and names what
+differs, never a value. It runs nothing inside the helper. `start` looks at the network and who is on it before it
+replaces a helper, so one that works is left alone when something is wrong there.
 
 The key is made by `scripts/set_blender_helper_key.py` on the laptop. It starts the helper with it over ssh and writes
 the address and the key to that one app in Coolify. The key is kept nowhere else and cannot be looked up: for a helper
 that has to be made anew, run the script again and deploy the app. A stopped helper keeps its key
-(`stop`, then `start --keep-key`), also over a restart of the server.
+(`stop`, then `start --keep-key`). After a restart of the server or of Docker a helper that was running comes back by
+itself with its key, one that was stopped stays stopped until `start --keep-key`, and `check` passes as before,
+also after an update of Docker.
 
 `scripts/check_blender_helper.py` sends one made-up file the way the app does, with the app's own settings, and prints
 the size, the notes, the time and the memory.
@@ -293,8 +295,9 @@ this list. `<sha>` is the full commit, `<short>` its first 7 characters.
      --entrypoint /bin/sleep "$IMAGE" 7200
    ```
 
-5. Send the models, one after the other, then check. Each must end with `"result": "read"`, the booth's size
-   (6 x 3 x 2.55 m) and 4 pictures. The time and the memory in each line are the server's own numbers.
+5. Send the models, one after the other, then check. Each must end with `"result": "read"`, 4 pictures and the booth's
+   size: 6 x 3 x 2.55 m with 9 parts, but 6 x 3 x 2.5 m with 8 parts for `booth.3ds` (its exporter leaves the largest
+   shape out). The time and the memory in each line are the server's own numbers.
 
    ```bash
    for model in booth.blend booth.fbx booth.obj booth.3ds booth.glb booth_heavy.blend; do

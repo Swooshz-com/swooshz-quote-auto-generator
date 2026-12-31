@@ -18,7 +18,8 @@ it is deployed next: until then the two sides differ, and one setting without th
 deploy only after this script has passed.
 
 The key is stored nowhere but in the helper and the app, and nobody can look it up: it is in no argument, output,
-record or error text. If a run stops at any step, run the same command again: both sides get a new key.
+record or error text. If a run stops at any step, run the same command again: both sides get a new key. A record whose
+status is still "running" is of a run that was cut off (Ctrl-C), so the same holds for it.
 
 --app rehearsal and rehearsal-copy are the Coolify services quote-rehearsal and quote-rehearsal-copy; live is the
 Coolify application quote-internal and nothing else.
@@ -150,7 +151,7 @@ def execute(args: argparse.Namespace, env: Mapping[str, str], coolify_factory: C
         save(args.result, record)
 
     def begin(name: str) -> None:
-        record["under_way"] = name
+        record.update(status="running", under_way=name)  # what stands in the file when the run is cut off here
         save(args.result, record)
 
     coolify = coolify_factory(env)

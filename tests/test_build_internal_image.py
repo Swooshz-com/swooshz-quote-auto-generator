@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.test_blender_helper_container import HELPER_RUN_FLAGS
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "build_internal_image.sh"
 BASH = shutil.which("bash")
@@ -191,6 +193,10 @@ class BuildInternalImageTests(unittest.TestCase):
             calls = (folder / "docker.log").read_text(encoding="utf-8").splitlines()
             build = next(call for call in calls if call.startswith("build "))
             self.assertRegex(build, r"^build --build-context dist=\S+ -t sqag-blender-helper:" + commit + r" \S+/blender_helper$")
+            # Blender runs on a server that serves others: the models are made within the helper's own limits.
+            making = [call for call in calls if "make_fixtures.py" in call]
+            self.assertEqual(len(making), 1)
+            self.assertIn(f"run --rm --network none {' '.join(HELPER_RUN_FLAGS)} ", making[0])
             for call in calls:
                 self.assertNotRegex(call, r"^(push|login)|hostile")
                 if call.startswith("run "):

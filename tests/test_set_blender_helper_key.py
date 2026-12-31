@@ -36,11 +36,14 @@ class MadeUpCoolify(live_rollback.Coolify):
     calls: list[tuple[str, str]]
     fail: tuple[str, int] | None = None
     drops: str | None = None
+    cut_off = False
 
     def call(self, method, path, body=None):
         self.calls.append((method, path))
         if self.fail and self.fail[0] == method + " " + path.rsplit("/", 1)[-1]:
             raise live_rollback.CoolifyHttpError(method, self.fail[1])
+        if self.cut_off and method == "PATCH":
+            raise KeyboardInterrupt
         base = path.split("/envs")[0]
         if base not in self.names:
             raise live_rollback.CoolifyHttpError(method, 404)
@@ -180,6 +183,20 @@ class SetKeyTests(unittest.TestCase):
                 self.assertEqual(self.run_it()[0], 0)
                 self.assert_both_sides_agree("rehearsal")
                 self.assertNotEqual(self.server.keys["rehearsal"], old)
+
+    def test_a_run_that_is_cut_off_does_not_say_that_nothing_changed(self):
+        # Ctrl-C, or the end of the program: the record is what the step before it wrote.
+        for step, stop in ((helper_key.STARTED, lambda: setattr(self.server, "raises", KeyboardInterrupt())),
+                           (helper_key.WRITTEN, lambda: setattr(self.coolify, "cut_off", True))):
+            with self.subTest(step):
+                stop()
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_it()
+                record = json.loads(self.record.read_text(encoding="utf-8"))
+                self.assertEqual((record["status"], record["under_way"]), ("running", step))
+                self.server.raises, self.coolify.cut_off = None, False
+                self.assertEqual(self.run_it()[1]["status"], "pass")
+                self.assert_both_sides_agree("rehearsal")
 
     def test_the_servers_own_fault_is_shown_without_the_key(self):
         self.server.exit = 1  # the made-up server repeats the key it was given in its fault line

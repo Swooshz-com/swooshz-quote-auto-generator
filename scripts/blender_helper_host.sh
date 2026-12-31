@@ -40,11 +40,11 @@ record() {
   local command=$1 result=$2 list="" item
   for item in "${FAULTS[@]+"${FAULTS[@]}"}"; do list+="${list:+,}\"$item\""; done
   printf '{"schema":"sqag-blender-helper-host/v1","command":"%s","result":"%s","instance":"%s","network":"%s","image":"%s","container":"%s","app_connected":%s,"faults":[%s]}\n' \
-    "$command" "$result" "$INSTANCE" "$NETWORK" "$IMAGE" "$(helper_id | head -n 1)" "${APP_CONNECTED:-false}" "$list"
+    "$command" "$result" "$INSTANCE" "$NETWORK" "$IMAGE" "$(helper_id | head -n 1)" "$APP_CONNECTED" "$list"
 }
 
 read_options() {
-  INSTANCE="" KEEP_KEY=0 REMOVE=0
+  INSTANCE="" NETWORK="" APP_CONNECTED=false KEEP_KEY=0 REMOVE=0
   local command=$1
   shift
   while [ $# -gt 0 ]; do
@@ -63,7 +63,7 @@ read_options() {
       NETWORK="sqag-blender-helper-$name" SUBNET=$subnet CLOSED=$closed HELPER_ADDRESS=$helper APP_SERVICE=$service
     fi
   done < <(grep -v '^#' "$INSTANCES")
-  [ -n "${NETWORK-}" ] || die "--instance must be a name from deploy/blender-helper/instances.txt"
+  [ -n "$NETWORK" ] || die "--instance must be a name from deploy/blender-helper/instances.txt"
   if [ "$command" != stop ]; then
     [[ "$IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]] || die "--image must be the image's id, sha256:<64 hex>"
   fi
@@ -109,20 +109,23 @@ check_network() {
 
 # Everything that has the network, running or not.
 check_members() {
-  local helper=$1 id
-  APP_CONNECTED=false
+  local helper=$1 id apps=()
   for id in $(docker ps -aq --no-trunc --filter "network=$NETWORK"); do
     if [ "$id" = "$helper" ]; then continue; fi
     if [ "$(label_of "$id" com.docker.compose.service)" = "$APP_SERVICE" ]; then
       APP_CONNECTED=true
+      apps+=("$(name_of "$id")")
     else
       fault "another container is on the network: $(name_of "$id")"
     fi
   done
+  [ "${#apps[@]}" -le 1 ] || fault "more than one container is on the network as the app: ${apps[*]}"
 }
 
-# Every flag, the image and the settings of a container, one a line; of the key only its name. Docker turns an
-# OomKillDisable nobody set into false when it starts a container, so the two are one here; true still differs.
+# Every flag, the image and the settings of a container, one a line; of the key only its name. Docker writes four flags
+# that nobody set in two ways, which are one here; any other value still differs. OomKillDisable becomes false when the
+# container starts, and the three DNS lists become empty ones when Docker itself was restarted. The paths Docker hides or
+# makes read-only stand in another order after an update of Docker, so each is put on a line with its list's name, sorted.
 describe() {
   docker inspect --format '{{json .HostConfig}}
 Image:{{.Image}}
@@ -134,7 +137,12 @@ Healthcheck:{{json .Config.Healthcheck}}
 ExposedPorts:{{json .Config.ExposedPorts}}
 Mounts:{{json .Mounts}}
 {{range .Config.Env}}Setting {{println .}}{{end}}' "$1" |
-    sed '1{s/^{//; s/"OomKillDisable":false/"OomKillDisable":null/; s/,"/\n"/g}; s/^Setting HELPER_SIGNING_KEY=.*/Setting HELPER_SIGNING_KEY=/'
+    sed '1{s/^{//; s/"OomKillDisable":false/"OomKillDisable":null/
+      s/"Dns":\[\]/"Dns":null/; s/"DnsOptions":\[\]/"DnsOptions":null/; s/"DnsSearch":\[\]/"DnsSearch":null/; s/,"/\n"/g}; s/^Setting HELPER_SIGNING_KEY=.*/Setting HELPER_SIGNING_KEY=/' |
+    awk '/^"(MaskedPaths|ReadonlyPaths)":\["/ { list = $0; sub(/^"/, "", list); sub(/".*/, "", list); sub(/^[^[]*\[/, "") }
+      list == "" { print; next }
+      { last = /\]}?$/; sub(/\]}?$/, ""); print list ": " $0 | "LC_ALL=C sort"; if (last) list = "" }
+      END { fflush(); close("LC_ALL=C sort") }'
 }
 
 check_container() {
@@ -185,6 +193,9 @@ make_network() {
   if docker network inspect "$NETWORK" >/dev/null 2>&1; then
     check_network
     [ "${#FAULTS[@]}" -eq 0 ] || die "a network with the name $NETWORK is there and is not one this script makes; nothing was started"
+    # Before the helper is replaced: one that works must not make way for one that cannot serve.
+    check_members "$(helper_id)"
+    [ "${#FAULTS[@]}" -eq 0 ] || die "take that container off the network first; nothing was changed"
     return 0
   fi
   docker network create --driver bridge --internal --ipv6=false -o "$GATEWAY_MODE=isolated" \
@@ -213,8 +224,9 @@ cmd_start() {
   if [ "$KEEP_KEY" -eq 1 ]; then
     [ -n "$(helper_id)" ] || die "there is no stopped helper for $INSTANCE; a new one needs a key (scripts/set_blender_helper_key.py)"
     check_network
+    check_members "$(helper_id)"
     check_container "$(helper_id)"
-    [ "${#FAULTS[@]}" -eq 0 ] || die "the stopped helper is not as it should be; it was not started"
+    [ "${#FAULTS[@]}" -eq 0 ] || die "the stopped helper or its network is not as it should be; it was not started"
     docker start "$(helper_id)" >/dev/null
   else
     make_network
