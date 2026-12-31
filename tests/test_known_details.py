@@ -1698,7 +1698,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
             (f"Vinyl border, (8m x 9m) {floor}", VINYL, floor, VINYL, f"Vinyl border, (96 sqm) {floor}"),
             (f"Vinyl border, (8m x 9m) {floor}", "", floor, VINYL, f"Vinyl border, (96 sqm) {floor}"),
             (f"Lounge, (8m x 9m) {floor}", VINYL, None, None, f"Lounge, (96 sqm) {floor}"),
-            *((f"{lead} 8m x 9m W x D {floor}", VINYL, f"{lead} 8m x 9m W x D {floor}", VINYL, f"{lead.rstrip(':')} 96 sqm {floor}")
+            *((f"{lead} 8m x 9m W x D {floor}", VINYL, f"{lead} 8m x 9m W x D {floor}", VINYL, f"{lead} 96 sqm {floor}")
               for lead in ("R&D", "R & D", "R&D:", "Zone W/D", "Booth #D", "Zones W and D", "Hall A|D", "Halls A\u2013D")),
             (f"R&D 8m x 9m W x D {floor}", "", floor, VINYL, f"R&D 96 sqm {floor}"),
             (f"8m x 9m {floor}", VINYL, f"8m x 9m {floor}", VINYL, floor),

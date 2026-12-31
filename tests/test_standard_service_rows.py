@@ -425,17 +425,20 @@ class StandardServiceRowsTest(unittest.TestCase):
                     step = self.run_steps([*self.TICKED, *edits, self.edit("unit_price_override", "500"), *steps])["steps"][-1]
                     self.assertEqual(self.fee(step), ((quantity, unit, "Priced", "manual", 500), (quantity, unit)))
 
-    def test_a_standard_row_that_asks_for_a_price_goes_on_asking(self):
-        """Its words or unit were changed after the price was typed. Included would be given to the customer without a word."""
+    def test_a_standard_row_changed_after_its_price_was_typed_is_never_included_unasked(self):
+        """With new words it keeps the typed price (#430 row 8); with a new unit it asks for one, and goes on asking at new words.
+        Included would be given to the customer without a word."""
         typed = [*self.TICKED, self.edit("unit_price_override", "500")]
         again = {"adopt": SECOND_ANALYSIS}
-        for name, edit, unit, words in (("words", self.edit("description", "2 x management on site"), "nos", "2 x management on site"),
-                                        ("unit", self.edit("unit", "lot"), "lot", "Lump sum for project management")):
-            steps = self.run_steps([*typed, edit, again, again, {"reset": True}])["steps"][-3:]
+        words, unit = self.edit("description", "2 x management on site"), self.edit("unit", "lot")
+        for name, edits, row_unit, price, said in (("words", [words], "nos", ("manual", 500), "2 x management on site"),
+                                                   ("unit", [unit], "lot", ("historical", None), "Lump sum for project management"),
+                                                   ("unit, then words", [unit, words], "lot", ("historical", None), "2 x management on site")):
+            steps = self.run_steps([*typed, *edits, again, again, {"reset": True}])["steps"][-3:]
             for count, step in enumerate(steps, 1):
                 with self.subTest(name, step=count):
-                    self.assertEqual(self.fee(step), ((1, unit, "Priced", "historical", None), (1, unit)))
-                    self.assertEqual([item["description"] for item in step["line_items"] if item["source_basis_line_id"] == PM], [words])
+                    self.assertEqual(self.fee(step), ((1, row_unit, "Priced", *price), (1, row_unit)))
+                    self.assertEqual([item["description"] for item in step["line_items"] if item["source_basis_line_id"] == PM], [said])
 
     def test_a_price_typed_in_another_currency_waits_for_it_through_every_analysis(self):
         again = {"adopt": SECOND_ANALYSIS}

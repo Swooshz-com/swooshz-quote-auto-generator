@@ -1,6 +1,7 @@
 """A price staff gave a line stays through Re-Analyse when the new analysis writes the same line, whatever staff changed on
 their own row. Analysis Findings names a price that is not kept, and one that was given for other words or in another section
-(#445 row 50). The page's own code, synthetic data, no network."""
+(#445 row 50). It stays too when staff give the row other words or another section in Output (#430 row 8).
+The page's own code, synthetic data, no network."""
 import copy
 import json
 import subprocess
@@ -226,6 +227,54 @@ class TypedPricesAfterAnalysisTest(unittest.TestCase):
         prices, page = self.after({"currency": "USD"}, *typed, self.AGAIN)
         self.assertEqual((prices["graphic"], page["counts"]["graphic"], page["findings"]), (("manual", 61), True,
                          [OWN_WORDS.format('"Synthetic wall graphic" (USD 61.00, given for "Printed wall graphic, matt")')]))
+
+    def test_a_typed_price_stays_at_new_words_and_a_new_section_in_output_and_a_new_unit_asks(self):
+        asked, typed = ("historical", None), ("manual", 99)
+        cases = (
+            ("words", {"description": "Matt finish, by the entrance"}, typed),
+            ("words the page tidies", {"description": "Matt  finish: 12 m2 , by the entrance"}, typed),
+            ("no words", {"description": ""}, typed),
+            ("section", {"section": "Front Counter"}, typed),
+            ("a section the page tidies", {"section": "front counter & bar"}, typed),
+            ("quantity", {"quantity": "7"}, typed),
+            ("words, section and quantity", {"description": "Matt finish", "section": "Front Counter", "quantity": "7"}, typed),
+            ("the same unit in other letters", {"unit": "m2"}, typed),
+            ("unit", {"unit": "nos"}, asked),
+            ("words, then unit", {"description": "Matt finish", "unit": "nos"}, asked),
+            ("unit, then words", {"unit": "nos", "description": "Matt finish"}, asked),
+            ("a unit away and back", [*edit("graphic", unit="nos"), *edit("mural", unit="nos"), *edit("graphic", unit="sqm"), *edit("mural", unit="sqm")], asked),
+        )
+        runs = []
+        for line_id in ("graphic", "mural"):  # With an item of the price list, and without one.
+            for name, change, price in cases:
+                steps = [step for step in change if step["edit"]["id"] == line_id] if isinstance(change, list) else edit(line_id, **change)
+                runs.append((line_id, name, price, [*edit(line_id, unit_price_override="99"), *steps]))
+        for line_id, name, price, run in self.after_each(runs):
+            with self.subTest(name, line=line_id):
+                prices, page = run.result()
+                self.assertEqual((prices[line_id], page["counts"][line_id]), (price, True))
+                shown = next(row for row in page["output_rows"] if row["source_basis_line_id"] == line_id)
+                self.assertEqual(((shown["pricing_authority"] or {}).get("variant"), (shown["pricing_authority"] or {}).get("price")), price)
+
+    def test_only_a_price_staff_typed_stays_at_new_words(self):
+        """A price of the price list asks again, also one a click put back; Included stays at every edit, at a section or words the page tidies too."""
+        asked, included = ("historical", None), ("included", 0)
+        changes = {"words": {"description": "Matt finish: 12 m2 , by the entrance"}, "section": {"section": "front counter & bar"}, "unit": {"unit": "nos"}}
+        put_back = [*edit("graphic", unit_price_override="99"), {"use_reference": "graphic"}]
+        runs = [(name, kind, price, [*first, *edit("graphic", **change)]) for name, change in changes.items()
+                for kind, first, price in (("listed", [], asked), ("put back", put_back, asked), ("Included", edit("graphic", unit_price_override="Included"), included))]
+        for name, kind, price, run in self.after_each(runs):
+            with self.subTest(name, kind=kind):
+                self.assertEqual(run.result()[0]["graphic"], price)
+
+    def test_a_price_in_a_currency_the_quote_no_longer_has_goes_on_not_counting_at_new_words(self):
+        typed = [{"currency": "USD"}, {"edit": {"id": "graphic", "field": "unit_price_override", "value": "61", "denomination": "quote"}}, {"currency": "SGD"}]
+        words = edit("graphic", description="Matt finish", section="Front Counter")
+        prices, page = self.after(*typed, *words)
+        self.assertEqual((prices["graphic"], page["counts"]["graphic"]), (("manual", 61), False))
+        prices, page = self.after(*typed, *words, {"currency": "USD"})
+        self.assertEqual((prices["graphic"], page["counts"]["graphic"]), (("manual", 61), True))
+        self.assertEqual(self.after(*typed, *edit("graphic", unit="nos"))[0]["graphic"], ("historical", None))
 
 
 if __name__ == "__main__":
