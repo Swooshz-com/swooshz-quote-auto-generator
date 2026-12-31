@@ -134,6 +134,8 @@ def serve(storage: str) -> int:
             # #430 R3: the earlier turns the server admitted for this message, for the driver to check.
             (scenario_path.parent / 'basis-chat-seen.json').write_text(
                 json.dumps(webapp.revise_conversation_turns(payload)), encoding='utf-8')
+            # And the words the AI is asked, as the app's own prompt has them.
+            (scenario_path.parent / 'basis-chat-asked.txt').write_text(webapp.build_basis_chat_prompt(payload), encoding='utf-8')
             if 'question' in reply:
                 return webapp.normalize_basis_chat_result(
                     {'intent': 'clarification', 'answer': None, 'question': reply['question'], 'proposal': None}, payload, 'openrouter')

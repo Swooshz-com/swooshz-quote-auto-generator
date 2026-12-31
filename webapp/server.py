@@ -22017,8 +22017,8 @@ def payload_with_saved_pictures(
 
     A picture that brings its contents stays as it was sent, and a request with nothing else asks storage nothing. An Excel
     or PDF needs only what was recorded of a picture; an analysis needs its bytes, and gets them here, before any AI money
-    is claimed. A Re asks about a line's words and sends the AI no picture, so its pictures stay as they came, whatever
-    became of the files."""
+    is claimed. A Re asks about a line's words and sends the AI no picture: its page names them only, a page left open over
+    an update still sends their contents, and either way they stay as they came, whatever became of the files."""
     if job_type == "basis_chat":
         return payload
     named = [image for image in image_entries(payload) if not clean_text(image.get("data_url"))]

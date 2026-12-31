@@ -18929,6 +18929,8 @@ function sayUnreadReReply(data = {}) {
 function basisChatPayload(text, continuation = null) {
   return {
     ...buildPayload(),
+    // A Re asks about words. The server counts its pictures by name and type and reads none, so their contents stay here (#429).
+    images: state.images.slice(0, MAX_REFERENCE_IMAGES).map((image) => ({ name: image.name, type: referenceFileType(image) })),
     basis_chat: {
       ...(continuation ? { continues_job_id: continuation.jobId } : {}),
       question: text,
@@ -24800,8 +24802,7 @@ async function startJob(type, payload, options = {}) {
     payload: sent,
     ...(options.jobId ? { job_id: options.jobId } : {}),
   }, sending ? { headers: sending.headers } : {});
-  // A Re asks about words and needs no picture (server.py `payload_with_saved_pictures`), so those go as they are.
-  const images = type === "basis_chat" ? payload.images : draftFileContents.byKey(payload.images);
+  const images = draftFileContents.byKey(payload.images);
   let started = await send(images === payload.images ? payload : { ...payload, images });
   // The server lost one after all: it started nothing, and is asked once more with the contents.
   if (images !== payload.images && started.data?.reason_code === "stored_files_missing") started = await send(payload);

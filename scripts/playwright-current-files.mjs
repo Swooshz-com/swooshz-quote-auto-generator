@@ -1,13 +1,14 @@
 // The files staff get are the ones a run now would make (#429): View PDF asks the server the same question as Download Excel,
-// and a run that brings no file says why. Each part is a run of its own on database storage,
+// a run that brings no file says why, and a Re sends no picture's contents. Each part is a run of its own on database storage,
 // as live keeps quotes. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { FinishedQuoteChecks } from "./lib/finished-quote.mjs";
 import { fingerprint } from "./lib/quote-flow-steps.mjs";
-import { assert } from "./lib/synthetic-quote-run.mjs";
+import { assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 
 const ASK = /[?&]ask=as-made-now$/;
+const CARPET = "sqm synthetic carpet tile";
 const BUTTONS = { excel: "#sideDownloadButton", pdf: "#sideViewPdfButton" };
 const PRICE_LIST = "/api/settings/pricing-references/synthetic-reference";
 
@@ -226,4 +227,41 @@ async function withoutFile(checks, button) {
   }
 }
 
-await new FinishedQuoteChecks("current-files").runPart({ pdf, pdfRead, pdfAsks, ready, excelGone: (checks) => withoutFile(checks, BUTTONS.excel), pdfGone: (checks) => withoutFile(checks, BUTTONS.pdf) });
+// A Re names the quote's pictures and sends no contents. The AI is asked the same words as by a page from before, which sends
+// them: a new quote, one opened again, a copy, and one that lost a picture.
+async function re(checks) {
+  const { flow, run } = checks;
+  const names = ["current-files-render.png", "synthetic-extra.png"];
+  const ask = async (how) => {
+    const { page } = checks;
+    const contents = await page.evaluate(() => state.images.map((image) => image.data_url));
+    const sent = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs", { timeout: 30000 });
+    await flow.askAbout("carpet", "Say where it is laid", { text: `${CARPET} ${how}`, tag: null, quantity: null, unit: null });
+    const { job_id: id, payload } = (await sent).postDataJSON();
+    checks.expect(payload.images, names.map((name) => ({ name, type: "image/png" })), `a Re ${how} sends more of its pictures than the server reads`);
+    checks.expect(contents.every((content) => content.startsWith("data:image/png")), true, `${how}: the page has no pictures, so this checks nothing`);
+    const asked = await fs.readFile(path.join(run.runRoot, "basis-chat-asked.txt"), "utf8");
+    // The same message from a page left open over the update.
+    const older = { type: "basis_chat", job_id: id.slice(0, -4) + "0ld0", payload: { ...payload, images: payload.images.map((image, index) => ({ ...image, data_url: contents[index] })) } };
+    const started = await run.api(page, "POST", "/api/jobs", older);
+    checks.expect(started.status, 202, `a Re ${how} from a page before the update is refused`);
+    const until = Date.now() + 30000;
+    let job;
+    do job = (await run.api(page, "GET", `/api/jobs/${started.body.job_id}`)).body; while (["queued", "running"].includes(job.status) && Date.now() < until);
+    checks.expect([job.status, await fs.readFile(path.join(run.runRoot, "basis-chat-asked.txt"), "utf8") === asked, asked.includes(CARPET)], ["completed", true, true], `a Re ${how} asks the AI other words than before`);
+    await page.locator("#basisChatApplyButton").click();
+    await flow.idle();
+  };
+  await run.buildToBasis(checks.page, { references: [{ name: names[1], mimeType: "image/png", buffer: await run.png(checks.page, 400, 300) }] });
+  await ask("on a new quote");
+  const id = await flow.quoteId();
+  await flow.toDashboard();
+  await checks.open(id, "basis");
+  await ask("on a quote opened again");
+  await flow.toDashboard();
+  const copy = await duplicateQuote(checks.page, id);
+  assert(!copy.error, "the quote was not copied", copy);
+  await ask("on a copy");
+}
+
+await new FinishedQuoteChecks("current-files").runPart({ pdf, pdfRead, pdfAsks, ready, excelGone: (checks) => withoutFile(checks, BUTTONS.excel), pdfGone: (checks) => withoutFile(checks, BUTTONS.pdf), re });

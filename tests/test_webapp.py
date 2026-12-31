@@ -33136,6 +33136,7 @@ const helperNames = [
   "basisQuantityDisplayLabel",
   "basisChatLineContext",
   "basisChatPayload",
+  "referenceFileType",
   "errorReferenceFrom",
   "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage",
   "genericFailureMessage",
@@ -33180,6 +33181,7 @@ function buildPayload() {
   return { quote_basis_sections: [], images: state.images };
 }
 const payload = basisChatPayload("make it 200mm");
+assert.deepStrictEqual(payload.images, [{ name: "render.png", type: "image/png" }], "a Re sends no picture's contents (#429)");
 assert.strictEqual(payload.basis_chat.quantity, 36);
 assert.strictEqual(payload.basis_chat.unit, "sqm");
 assert.strictEqual(payload.basis_chat.quantity_label, "36 sqm");
