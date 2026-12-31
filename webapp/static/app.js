@@ -18993,7 +18993,7 @@ const halfTypedReMessage = {
   // are told what they were.
   openAgain() {
     const { kept } = this;
-    if (!kept || state.isPageUnloading) return;
+    if (!kept) return;
     const section = state.quoteViewOnly || !kept.lineId ? null
       : state.quoteBasisSections.find(({ lines }) => lines.some((line) => basisLineId(line) === kept.lineId));
     if (section) {
