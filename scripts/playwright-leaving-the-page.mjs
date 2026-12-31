@@ -1309,12 +1309,14 @@ async function reAfterARefusal() {
   await changes.toDashboard(page);
   await changes.modify(page, quoteId, "basis");
   await refusedWhileTyping(quoteId, "edge", "deck");
-  // Refreshed before the new quote has opened: the words are its own by then.
-  const opening = (route) => (route.request().method() === "GET" ? undefined : route.fallback());
-  await page.route(/\/api\/quote-sessions\/quote-[^/]+$/, opening);
+  // Refreshed before the new quote has opened, and before the page hears that its question was dropped: the words are the
+  // new quote's by then.
+  await page.evaluate(() => {
+    const { fetch } = window;
+    window.fetch = (url, options) => (!options?.method && /\/api\/quote-sessions\/quote-[^/]+$/.test(url) ? new Promise(() => {}) : fetch(url, options));
+  });
   await page.locator("#saveAsNewQuoteButton").click();
   await page.waitForFunction((id) => state.quoteSessionId !== id && state.dashboardOperation?.type === "modify", quoteId, { timeout: 60000 });
-  await page.unroute(/\/api\/quote-sessions\/quote-[^/]+$/, opening);
   await refresh(page);
   same([await dialog(page), await reBox(page)], ["", [WORDS, "tile"]], "a refresh during Save as a new quote");
   await page.locator("#basisChatCloseButton").click({ timeout: 5000 }).catch(() => {});
