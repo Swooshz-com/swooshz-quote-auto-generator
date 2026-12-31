@@ -568,8 +568,9 @@ of an API quote with a PDF checks its files again and waits for the same two pla
 limit. The 180 seconds leave out the start of each program, which may take up to 60 seconds. A page
 that needs more than 320 MiB is refused as `pdf_memory_limit`: more than about 530,000 separate
 strokes with widths and greys of their own or 950,000 plain ones, or more than 8 photos of 12 megapixels
-in one form (measured on Linux; CI draws 300,000 strokes and refuses 2 million). A single see-through
-mask of more than 64 megapixels can still be left out without a word on a page that is nearly full.
+in one form (measured on Linux; CI draws 300,000 strokes and refuses 2 million). On a page
+that is nearly full, a see-through mask of more than 64 megapixels can still be ignored without a word:
+its picture is then drawn solid.
 Windows, used for development only, has no memory limit or lower priority for the program.
 
 ## Draft files, publication and generation records
