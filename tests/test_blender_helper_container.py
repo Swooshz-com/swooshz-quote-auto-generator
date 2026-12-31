@@ -994,7 +994,7 @@ class BlenderHelperContainerTests(unittest.TestCase):
         commit, folder = secrets.token_hex(20), Path(self.work) / "server"
         shutil.copytree(FIXTURE_SCRIPTS, folder / "tests" / "blender_helper")
         plan = subprocess.run([BASH, str(BUILD_SCRIPT), "build-helper", "--dry-run", "--commit", commit, "--tar", "x.tar",
-                               "--tar-sha256", "0" * 64, "--dist", "dist", "--workdir", str(folder)],
+                               "--tar-sha256", "0" * 64, "--dist", "dist", "--workdir", folder.as_posix()],
                               capture_output=True, text=True, check=True).stdout.splitlines()
         command = shlex.split(plan[-1].removeprefix("PLAN "))
         self.assertEqual(command[:2], ["docker", "run"])
