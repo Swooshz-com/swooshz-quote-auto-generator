@@ -200,17 +200,24 @@ def save_glb():
 def save_heavy():
     """The booth in a file just under HEAVY_BYTES. The weight is a mesh that no object uses, so nothing draws it."""
     import numpy
-    save("booth_heavy.blend")
     path = os.path.join(OUT, "booth_heavy.blend")
-    points = (HEAVY_BYTES - os.path.getsize(path) - 256 * 1024) // 12  # three 4-byte numbers a point
-    weight = bpy.data.meshes.new("weight")
-    weight.use_fake_user = True
-    weight.vertices.add(points)
-    weight.vertices.foreach_set("co", numpy.random.default_rng(1).random(points * 3, dtype=numpy.float32))
-    save("booth_heavy.blend")
-    bpy.data.meshes.remove(weight)
-    if not HEAVY_BYTES - 1024 * 1024 < os.path.getsize(path) <= HEAVY_BYTES:
-        raise RuntimeError(f"booth_heavy.blend has {os.path.getsize(path)} bytes")
+    bpy.context.preferences.filepaths.save_version = 0  # no booth_heavy.blend1 beside it from saving again
+
+    def size_with(points):
+        weight = bpy.data.meshes.new("weight")
+        weight.use_fake_user = True
+        weight.vertices.add(points)
+        weight.vertices.foreach_set("co", numpy.random.default_rng(1).random(points * 3, dtype=numpy.float32))
+        save("booth_heavy.blend")
+        bpy.data.meshes.remove(weight)
+        return os.path.getsize(path)
+
+    few, more = 1_000, 101_000  # what a point weighs in a file is Blender's to say, so it is measured
+    bare = size_with(few)
+    each = (size_with(more) - bare) / (more - few)
+    size = size_with(int((HEAVY_BYTES - 256 * 1024 - bare) / each))
+    if not HEAVY_BYTES - 1024 * 1024 < size <= HEAVY_BYTES:
+        raise RuntimeError(f"booth_heavy.blend has {size} bytes")
 
 
 # The booth's files a caller may ask for by name, each written from the booth as it stands.
