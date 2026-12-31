@@ -2,6 +2,8 @@
 
 Run by tests/test_blender_helper_container.py as
     blender -b -Y --factory-startup --offline-mode --python make_fixtures.py -- OUT HOSTDATA CANARY
+With names of BY_NAME after CANARY only those files are made: scripts/build_internal_image.sh asks so on a server,
+where the hostile files have no place. Without names,
 OUT receives booth.blend, booth_cm.blend (centimetre scene, compressed), booth.fbx, booth.obj,
 booth.3ds, booth.glb, empty.blend, hostile.blend, linked.blend, hungry.blend, visibility.blend,
 big_facts.blend, copies.blend, copies_cm.blend, kept.blend, outlined.blend, instancers.blend,
@@ -40,6 +42,9 @@ in a picture than while measuring. outlined.blend holds texts, curves and a surf
 instancers.blend holds objects that place their child on their own corners or faces, nested_instancers.blend one whose
 child does the same; undrawn.blend holds things that draw nothing.
 
+booth_heavy.blend, made only when asked for by name, is the booth with a mesh nothing uses, just under the largest file
+the app and the helper take.
+
 The booth measures 6.0 m wide, 3.0 m deep and 2.55 m high in every format.
 """
 import math
@@ -48,7 +53,7 @@ import sys
 
 import bpy
 
-OUT, HOSTDATA, CANARY = sys.argv[sys.argv.index("--") + 1:]
+OUT, HOSTDATA, CANARY, *ASKED = sys.argv[sys.argv.index("--") + 1:]
 PARTS = (
     # name, size (x, y, z) in metres, centre
     ("comp__1__floor", (6.0, 3.0, 0.05), (0.0, 0.0, 0.025)),
@@ -61,6 +66,7 @@ PARTS = (
     ("comp__8__plinth", (0.5, 0.5, 0.9), (-1.5, -0.5, 0.5)),
 )
 HUNGRY_OBJECTS = 20  # about 600 MiB each once evaluated (measured): about 12 GiB, three times the 4 GiB cap
+HEAVY_BYTES = 128 * 1024 * 1024  # the largest file the app and the helper take
 COLOURS = ((0.7, 0.7, 0.72), (0.1, 0.3, 0.6), (0.9, 0.9, 0.9), (0.8, 0.4, 0.1))
 
 
@@ -174,14 +180,57 @@ def register_3ds():
     importlib.import_module("io_scene_3ds").register()
 
 
-def exports():
-    booth()
-    save("booth.blend")
+def save_fbx():
     bpy.ops.export_scene.fbx(filepath=os.path.join(OUT, "booth.fbx"), path_mode="COPY", embed_textures=True)
+
+
+def save_obj():
     bpy.ops.wm.obj_export(filepath=os.path.join(OUT, "booth.obj"), export_materials=False)
+
+
+def save_3ds():
     register_3ds()
     bpy.ops.export_scene.max3ds(filepath=os.path.join(OUT, "booth.3ds"), use_scene_unit=False, scale_factor=1.0)
+
+
+def save_glb():
     bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, "booth.glb"), export_format="GLB", will_save_settings=False)
+
+
+def save_heavy():
+    """The booth in a file just under HEAVY_BYTES. The weight is a mesh that no object uses, so nothing draws it."""
+    import numpy
+    save("booth_heavy.blend")
+    path = os.path.join(OUT, "booth_heavy.blend")
+    points = (HEAVY_BYTES - os.path.getsize(path) - 256 * 1024) // 12  # three 4-byte numbers a point
+    weight = bpy.data.meshes.new("weight")
+    weight.use_fake_user = True
+    weight.vertices.add(points)
+    weight.vertices.foreach_set("co", numpy.random.default_rng(1).random(points * 3, dtype=numpy.float32))
+    save("booth_heavy.blend")
+    bpy.data.meshes.remove(weight)
+    if not HEAVY_BYTES - 1024 * 1024 < os.path.getsize(path) <= HEAVY_BYTES:
+        raise RuntimeError(f"booth_heavy.blend has {os.path.getsize(path)} bytes")
+
+
+# The booth's files a caller may ask for by name, each written from the booth as it stands.
+BY_NAME = {"booth.blend": lambda: save("booth.blend"), "booth.fbx": save_fbx, "booth.obj": save_obj, "booth.3ds": save_3ds,
+           "booth.glb": save_glb, "booth_heavy.blend": save_heavy}
+
+
+def asked_for(names):
+    unknown = sorted(set(names) - set(BY_NAME))
+    if unknown:
+        raise ValueError(f"no such file by name: {unknown}")
+    booth()
+    for name in names:
+        BY_NAME[name]()
+
+
+def exports():
+    booth()
+    for name in ("booth.blend", "booth.fbx", "booth.obj", "booth.3ds", "booth.glb"):
+        BY_NAME[name]()
     booth(scale=0.01)
     save("booth_cm.blend", compress=True)
     scene = fresh()
@@ -1420,32 +1469,39 @@ def collection_placed_whole():
     save("collection_placed_whole.blend")
 
 
-exports()
-hostile()
-linked()
-hungry()
-visibility()
-big_facts()
-copies("copies.blend", 1.0)
-copies("copies_cm.blend", 0.01)
-kept()
-outlined()
-instancers()
-nested_instancers()
-undrawn()
-two_on_corners()
-in_order()
-posed()
-linked_shapes()
-bent_texts()
-collection_placed_whole()
-kept_twice()
-edited()
-hidden_from_camera()
-only_a_shadow()
-shown_by_another_engine()
-holes()
-hole_materials()
-one_each("placed", PLACED)
-one_each("missing", MISSING)
+def every_file():
+    exports()
+    hostile()
+    linked()
+    hungry()
+    visibility()
+    big_facts()
+    copies("copies.blend", 1.0)
+    copies("copies_cm.blend", 0.01)
+    kept()
+    outlined()
+    instancers()
+    nested_instancers()
+    undrawn()
+    two_on_corners()
+    in_order()
+    posed()
+    linked_shapes()
+    bent_texts()
+    collection_placed_whole()
+    kept_twice()
+    edited()
+    hidden_from_camera()
+    only_a_shadow()
+    shown_by_another_engine()
+    holes()
+    hole_materials()
+    one_each("placed", PLACED)
+    one_each("missing", MISSING)
+
+
+if ASKED:
+    asked_for(ASKED)
+else:
+    every_file()
 print("SQAG_FIXTURES_DONE")

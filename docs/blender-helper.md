@@ -6,8 +6,8 @@ format ends in the same design evidence as a design package or a bare `.glb`.
 
 Status: built and tested in CI only. The staff analysis job calls it when `SQAG_BLENDER_HELPER_URL` and
 `SQAG_BLENDER_HELPER_SIGNING_KEY` are both set, never in the request thread; staff cannot add a 3D file on the page yet,
-and the Quotation API's `create` does not call it. It is not deployed anywhere: running it on rehearsal or live is a
-separate step with its own owner OK.
+and the Quotation API's `create` does not call it. It is not deployed anywhere: the scripts that run it beside the app
+are below (On a server), and running it on rehearsal or live is a separate step with its own owner OK.
 
 ## What it takes and gives back
 
@@ -195,8 +195,8 @@ its message. Blender's own output stays in the job folder and is deleted with it
 
 ## Runtime flags
 
-The container tests start the helper the way it should run in service (`HELPER_RUN_FLAGS` in
-`tests/test_blender_helper_container.py` is the source):
+`deploy/blender-helper/compose.yaml` holds the flags the helper runs with. The container tests start it with the same
+ones (`HELPER_RUN_FLAGS` in `tests/test_blender_helper_container.py`; a test keeps the two in step):
 `--read-only`, a 1 GiB in-memory `/scratch` owned by user 10001, `--cap-drop ALL`,
 `--security-opt no-new-privileges`, `--pids-limit 256`, `--cpus 2`, `--memory 4g --memory-swap 4g`,
 on an `--internal` network with the app. The image itself runs as user 10001.
@@ -214,8 +214,109 @@ Three more rules the code depends on:
   that holds the key. An init process holding the environment as process 1 would be readable by other
   processes of the helper user (inference from how Linux marks processes; not tested).
 
-Not checked yet: whether Coolify can give the helper an internal-only network with no outbound access and
-these flags. That is checked on rehearsal before any live OK.
+## On a server
+
+The helper is not a Coolify resource. Coolify gives every service of a stack a network with internet and all the
+settings of that stack, so a script on the server starts the helper with plain Docker Compose instead
+(`scripts/blender_helper_host.sh`: `start`, `check`, `stop`). Each app has a helper, a network and a key of its own:
+`rehearsal`, `rehearsal-copy` and `live`, listed in `deploy/blender-helper/instances.txt`.
+
+The network, `sqag-blender-helper-<name>`:
+
+- It is internal: no internet and no names from outside.
+- It is `isolated`: the server itself has no address on it. On a network that is only internal, a container still
+  reaches the services that run on the server. This needs Docker 28 or newer; `start` refuses an older one.
+- It has no free address. The helper and the app name theirs, and the only address Docker may hand out is reserved.
+  Coolify's proxy joins every network of every container Coolify manages each time it starts, and here that fails, which
+  the proxy ignores. Whoever names an address can still join, so `check` tells who is there.
+
+`check` compares the running helper with a container it makes from the compose file, never starts and removes again. It
+fails on another flag, image, setting or network and on anyone on the network but the helper and its app, and names what
+differs, never a value. It runs nothing inside the helper.
+
+The key is made by `scripts/set_blender_helper_key.py` on the laptop. It starts the helper with it over ssh and writes
+the address and the key to that one app in Coolify. The key is kept nowhere else and cannot be looked up: for a helper
+that has to be made anew, run the script again and deploy the app. A stopped helper keeps its key
+(`stop`, then `start --keep-key`), also over a restart of the server.
+
+`scripts/check_blender_helper.py` sends one made-up file the way the app does, with the app's own settings, and prints
+the size, the notes, the time and the memory.
+
+Two things to know:
+
+- Delete the app before its helper's network (`stop --remove` refuses the other order). While an app names a network that
+  is gone, Coolify makes a plain one of that name when its proxy starts, with internet; `start` refuses to use that one.
+- `docker network inspect` shows the addresses 10.213.47.0 to 10.213.47.23. They are private to the server and are the
+  same on every server; another network there with the same range makes `start` fail.
+
+### An early try on the test server
+
+These steps try the helper alone, before any release: one image, one helper with its network, and the check with
+made-up models. No app is made or changed and Coolify is not used. Every step on the server needs the owner's OK for
+this list. `<sha>` is the full commit, `<short>` its first 7 characters.
+
+1. On the laptop, in a clean worktree of the commit, make the two inputs and copy them to the server:
+
+   ```bash
+   bash scripts/build_internal_image.sh archive --commit <sha> --out <folder>
+   python scripts/fetch_blender_helper_dist.py <folder>/blender-dist
+   ```
+
+   Copy `<folder>` to `/root/sqag-helper-try` on the server, and `scripts/build_internal_image.sh` into it.
+
+2. On the server, look before starting: Docker 28 or newer, BuildKit, at least 6 GB of free memory and 10 GB of free
+   disk, and no address of the helper in use.
+
+   ```bash
+   docker version --format '{{.Server.Version}}'; docker buildx version; nproc; free -g; df -h /var/lib/docker
+   ip route | grep '10\.213\.47\.' || echo "addresses free"
+   ```
+
+3. Build the image and the six models (the `sha256` is in the archive's JSON line). Keep `image_id` from the last line.
+
+   ```bash
+   cd /root/sqag-helper-try
+   bash build_internal_image.sh build-helper --commit <sha> --tar <the archive> --tar-sha256 <hex> --dist blender-dist
+   ```
+
+4. Start one helper and a container in the app's place, all in one shell. The key stays in that shell's memory.
+
+   ```bash
+   cd /root/sqag-helper-build-<short>
+   IMAGE=sha256:<image id>
+   export SQAG_BLENDER_HELPER_URL=http://blender-helper:8080
+   export SQAG_BLENDER_HELPER_SIGNING_KEY="$(openssl rand -base64 48 | tr '+/' '-_')"
+   printf '%s\n' "$SQAG_BLENDER_HELPER_SIGNING_KEY" | bash scripts/blender_helper_host.sh start --instance rehearsal --image "$IMAGE"
+   docker run -d --name sqag-rehearsal-helper-try --network sqag-blender-helper-rehearsal --ip 10.213.47.3 \
+     --label com.docker.compose.service=quote-rehearsal --read-only --cap-drop ALL --security-opt no-new-privileges \
+     --memory 2g -e SQAG_BLENDER_HELPER_URL -e SQAG_BLENDER_HELPER_SIGNING_KEY -v "$PWD:/app:ro" \
+     --entrypoint /bin/sleep "$IMAGE" 7200
+   ```
+
+5. Send the models, one after the other, then check. Each must end with `"result": "read"`, the booth's size
+   (6 x 3 x 2.55 m) and 4 pictures. The time and the memory in each line are the server's own numbers.
+
+   ```bash
+   for model in booth.blend booth.fbx booth.obj booth.3ds booth.glb booth_heavy.blend; do
+     docker exec -i sqag-rehearsal-helper-try /usr/local/bin/sqag-python -B /app/scripts/check_blender_helper.py "$model" < "models/$model"
+   done
+   bash scripts/blender_helper_host.sh check --instance rehearsal --image "$IMAGE"
+   ```
+
+   While one converts, open live and the other sites from the laptop: they must answer as before.
+
+6. Remove what the try made, and nothing else:
+
+   ```bash
+   docker rm -f sqag-rehearsal-helper-try
+   bash scripts/blender_helper_host.sh stop --instance rehearsal --remove
+   unset SQAG_BLENDER_HELPER_SIGNING_KEY
+   cd /root && docker image rm "sqag-blender-helper:<sha>"
+   rm -r /root/sqag-helper-build-<short> /root/sqag-helper-build-<short>.build.log /root/sqag-helper-try
+   ```
+
+What the try leaves open, because it has no Coolify app: that Coolify keeps the app's fixed address on this network, that
+its proxy starts as before with it there, and that the settings reach the app.
 
 ## Pinned outside files
 
@@ -299,7 +400,14 @@ rehearsal run.
 - `blender_helper/convert.py`: the script Blender runs for one file.
 - `blender_helper/client.py`: signing client.
 - `scripts/fetch_blender_helper_dist.py`: downloads and checks the pinned files.
+- `scripts/build_internal_image.sh build-helper`: builds the image on the server and makes the made-up models.
+- `deploy/blender-helper/`: `compose.yaml` (how the helper runs) and `instances.txt` (which helpers there are).
+- `scripts/blender_helper_host.sh`: starts, checks and stops a helper on the server.
+- `scripts/set_blender_helper_key.py`: gives a helper and its app the same new key.
+- `scripts/check_blender_helper.py`: sends one made-up file through the app's own path.
 - `scripts/check_blender_helper_updates.py`: the weekly check for newer, blocked or pulled pins.
 - Tests: `tests/test_blender_helper_service.py` (no Blender), `tests/test_blender_helper_container.py`
   (real image), fixture scripts in `tests/blender_helper/`, `tests/test_fetch_blender_helper_dist.py`
-  (the download), `tests/test_check_blender_helper_updates.py` (the weekly check).
+  (the download), `tests/test_check_blender_helper_updates.py` (the weekly check), `tests/test_build_internal_image.py`,
+  `tests/test_blender_helper_host.py`, `tests/test_set_blender_helper_key.py` and `tests/test_check_blender_helper.py`
+  (the server's scripts, without Docker).
