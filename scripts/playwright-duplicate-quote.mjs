@@ -8,7 +8,7 @@
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
 import { QuoteFlow, same as sameValue } from "./lib/quote-flow-steps.mjs";
-import { OUTPUT_EDITS, OutputStaff, editedLines, editedRows } from "./lib/output-row-edits.mjs";
+import { OUTPUT_EDITS, OutputStaff, PRICE_TYPED_FIRST, editedLines, editedRows } from "./lib/output-row-edits.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -95,7 +95,7 @@ const everyRow = async (page, loadCompany) => {
   await toOutput(page);
   const sourceId = await page.evaluate(() => state.quoteSessionId);
   const type = async (lineId, edits) => { for (const [field, value] of edits) await typeInOutput(page, lineId, field, value, { saved: false }); };
-  for (const line of editedLines) await type(line.id, [...(line.hand ? [["unit_price_override", "30"]] : []), ...OUTPUT_EDITS[line.edit]]);
+  for (const line of editedLines) await type(line.id, [...(line.hand ? [["unit_price_override", PRICE_TYPED_FIRST]] : []), ...OUTPUT_EDITS[line.edit]]);
   await idle(page);
   // What differs, by round and row: the saved fields, and the row on screen.
   const wrong = {};

@@ -15661,10 +15661,12 @@ function commitOutputEditor(editor, { commit = true } = {}) {
       renderPricingMatches(state.outputRows);
       return "unchanged";
     }
-    // A price belongs to the row's wording, so new wording needs a price again. An Included row stays Included: it adds
-    // nothing whatever it says, and Included is one click away anyway (#569: edited standard service wording).
-    if (["source_basis_line_id", "section", "description", "unit", "pricing_keyword"].includes(field)) {
-      nextRow.pricing_authority = buildPricingAuthority(outputPriceAuthority(currentRow)?.variant === "included" ? "included" : "historical", nextRow);
+    // What staff gave the row stays as in Re (typedPriceAuthority): Included at every edit, a typed price until the unit
+    // changes (#430 row 8). A price of the price list belongs to the row's wording, so new wording asks for one again.
+    if (field !== "quantity") {
+      nextRow[field] = normalizeOutputRow(nextRow)[field]; // The price names the words as Output keeps them.
+      const unitChanged = canonicalPricingAuthorityUnit(nextRow.unit) !== canonicalPricingAuthorityUnit(currentRow.unit || "");
+      nextRow.pricing_authority = typedPriceAuthority(heldPriceAuthority(currentRow), nextRow, { unitChanged }) || buildPricingAuthority("historical", nextRow);
     }
   }
   // Consume before rerender, so synchronous focusout/change cannot replay.
