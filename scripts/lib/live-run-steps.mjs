@@ -129,8 +129,15 @@ export class StepKit {
 // can never read PASS. A step returns what it saw, for the same reason.
 export const step = (seat, lines, name, run, { usd = 0, skips = "" } = {}) => ({ seat, lines: lines.split(" "), name, run, usd, skips });
 
-const OTHER_UNITS = /\bm2\b|m\u00b2|\bsq\s+m\b/i;
+// What no customer's file may show, each in every form in which the app keeps or reads it: a square metre in another word than
+// sqm (normalize_pricing_unit in webapp/quote_engine.py), and the names of a price list's own columns, such as internal_cost.
+const OTHER_UNITS = /(?<![a-z])m2(?![a-z\d])|m\s*(?:\u00b2|\^\s*2)|\bsq(?:\.\s*|\s+)m\b|\bsq(?:uare|\.)?\s*met(?:re|er)s?\b/i;
+const INTERNAL_WORDS = /markup|(?<![a-z])cost(?![a-z])|supplier/i;
 const squash = (text) => String(text).replace(/\s+/g, "");
+// Finds words that a printed file may break up: up to three letters of the cell beside them can stand between two of theirs.
+const asLetters = (text, flags) => new RegExp([...squash(text)].map((letter) => letter.replace(/\W/, "\\$&")).join(".{0,3}"), flags);
+// Whether a file has words that must not be there, also in small letters: the app keeps a price list's words so too.
+const shows = (words, text) => asLetters(text, "i").test(squash(words));
 const amount = (card) => Number(card.replace(/[^0-9.]/g, ""));
 const bothSeats = (make) => ["admin", "staff"].flatMap(make);
 
@@ -212,11 +219,11 @@ const asPrinted = (sum) => sum.toLocaleString("en-US", { minimumFractionDigits: 
 
 // How many rows have no line of their own in the PDF, with the start of their words and their amount, or the words in its
 // place, such as Included. Whatever the template, the app puts these two on one line of the sheet, so words of the
-// template's own are no row. Nine letters fit its narrowest description, and up to three of the cell beside it can be printed
-// between two of them. An amount shrunk to fit can be read as a line just above or below, which then holds no row's start.
-// A line counts for one row, and one that fits two rows goes to the row that has no other.
+// template's own are no row. Nine letters fit its narrowest description. An amount shrunk to fit can be read as
+// a line just above or below, which then holds no row's start. A line counts for one row, and one that fits two rows goes to
+// the row that has no other.
 function rowsWithoutALine(rows, amounts, lines) {
-  const starts = rows.map(({ description }) => new RegExp([...squash(description)].slice(0, 9).map((letter) => letter.replace(/\W/, "\\$&")).join(".{0,3}")));
+  const starts = rows.map(({ description }) => asLetters([...squash(description)].slice(0, 9).join("")));
   const hasStart = (line) => starts.some((start) => start.test(squash(line)));
   const withAmountLine = lines.map((line, at) => [line, ...[lines[at - 1], lines[at + 1]].filter((near) => near !== undefined && !hasStart(near))].join("\n"));
   const hasAmount = (words, shown) => (/\d/.test(shown) ? printedAmounts(words).includes(asPrinted(amount(shown))) : squash(words).includes(squash(shown)));
@@ -306,8 +313,8 @@ async function readExcel(app, bytes, { runsTemplate }) {
 // A file made for the customer holds the words that look like formulas as words, and nothing internal.
 function mustBeForCustomers(words, file, texts, layout) {
   const internal = `the ${file} shows something a customer must not see`;
-  must(!words.includes(REMARK), internal);
-  layout.must(!OTHER_UNITS.test(words) && !/markup|\bcost\b|supplier/i.test(words), "no word that a customer must not see", internal);
+  must(!shows(words, REMARK), internal);
+  layout.must(!OTHER_UNITS.test(words) && !INTERNAL_WORDS.test(words), "no word that a customer must not see", internal);
   const missing = texts.filter((text) => !squash(words).includes(squash(text)));
   layout.must(!missing.length, "each typed text as it was typed", `the ${file} does not show what was typed as it was typed`, missing.length);
 }
@@ -629,7 +636,7 @@ const onFiles = (seat, which, texts = []) => [
     await app.idle();
     const layout = new LayoutChecks({ runsTemplate: Boolean(kit.have.tagged) });
     const { cells, words, formulas, rows, subtotal, total, later } = await readExcel(app, bytes, layout);
-    must(kit.have.typed !== id || !squash(words).includes(squash(LIGHT)), "the line with an X is in the Excel");
+    must(kit.have.typed !== id || !shows(words, LIGHT), "the line with an X is in the Excel");
     // Its formulas are sums of cells and a rate times a cell: no typed words among them.
     must(formulas.every(({ formula }) => /^=?(SUM\([A-Z\d:,]+\)|ROUND\([A-Z]+\d+\*[\d.]+,2\))$/.test(squash(formula))), "typed words became a formula", formulas.length);
     if (kit.have.tagged && kit.have.label) {
