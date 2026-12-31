@@ -2636,7 +2636,8 @@ order by object_kind, object_schema, object_name, object_type
                           migration_contract.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
                           migration_contract.QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
                           migration_contract.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID,
-                          migration_contract.QUOTE_API_RECORD_GUARDS_MIGRATION_ID])
+                          migration_contract.QUOTE_API_RECORD_GUARDS_MIGRATION_ID,
+                          migration_contract.TELEMETRY_GATEWAY_PROVIDER_MIGRATION_ID])
         url = safe_postgres_url("sqag_runtime", database)
         # The app needs 019's generation admissions in database mode (owner decision INT-SQAG-202612140023 on #209),
         # so below 019 quote storage refuses and health fails.
@@ -2811,12 +2812,13 @@ order by object_kind, object_schema, object_name, object_type
         self.assertEqual([verified(role) for role in ("sqag_runtime", "sqag_maintenance")], ["verified"] * 2)
 
     def test_real_pg17_sound_triggers_are_not_reported_while_021_is_pending(self):
-        self.assertEqual(self.migrations[-1].migration_id, migration_contract.QUOTE_API_RECORD_GUARDS_MIGRATION_ID)
-        database = self._create_isolated_database_fixture(self.migrations[:-1], configure_acl=False)
-        self._configure_acl_contract(database, migrations=self.migrations[:-1])
+        through_020 = self.migrations[:19]
+        self.assertEqual(self.migrations[19].migration_id, migration_contract.QUOTE_API_RECORD_GUARDS_MIGRATION_ID)
+        database = self._create_isolated_database_fixture(through_020, configure_acl=False)
+        self._configure_acl_contract(database, migrations=through_020)
         report = self._inspect(database)
         self.assertEqual((report["status"], report["blockers"], report["pendingMigrationIds"]),
-                         ("ready", [], [self.migrations[-1].migration_id]))
+                         ("ready", [], [item.migration_id for item in self.migrations[19:]]))
         # The validator is for a finished ledger and names the missing guard; no trigger there is at fault.
         with self.assertRaises(contract.RuntimePrivilegeContractError) as caught:
             self._verify(database)

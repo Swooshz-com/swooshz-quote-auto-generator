@@ -969,7 +969,10 @@ the owner-approved CI lane.
   also prove the 009-to-010 prefix transition, renamed historical CHECK
   discovery, successor constraint name and validation, row preservation, and
   refusal of missing, duplicate, unvalidated, drifted, premature, and stale
-  attempt constraints on disposable PostgreSQL 17. Never point this CI test
+  attempt constraints on disposable PostgreSQL 17. For the provider of an AI
+  call's record, prove the 021-to-022 step the same way: rows with no provider,
+  `openai` and `deepseek` unchanged, `openrouter` accepted, any other name and any
+  other earlier check refused. Never point this CI test
   at a provider or production database.
 - A database guard that no longer guards (a trigger dropped, switched off, on for
   replicas only, moved or given a condition, or its function emptied): one rule for each
@@ -1001,7 +1004,11 @@ the owner-approved CI lane.
   `tests.test_ai_basis_chat_stress`. Assert attempts count actual sends,
   request-validation events persist only the canonical zero-send tuple, and
   invalid model labels are projected before logs, summaries, fingerprints,
-  and telemetry.
+  and telemetry. Assert too that every record names the gateway (`openrouter`)
+  and takes nothing from another operation in progress, that a SQLite file at
+  either earlier step is upgraded with its rows kept, and, on the disposable
+  PostgreSQL 17, that a database without migration 022 refuses the AI step
+  before anything is sent.
 - Draft pricing authority binding, run-to-session forensic linkage, or live
   Settings selector refresh after a same-id pricing-reference save/delete:
   run the focused pricing-draft regressions in `tests.test_webapp`,
