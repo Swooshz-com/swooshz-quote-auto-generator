@@ -99,13 +99,13 @@ try {
 
   // A newer save elsewhere, first met by a background autosave: every Next says so instead of doing nothing.
   await run.openDashboardQuote(page, sessionId);
-  await run.openPanel(page, "customer");
+  await run.openPanel(page, "images");
   const other = await onBasis(sessionId);
-  await run.openPanel(other, "quote_company");
-  await other.locator("#companyTitleEditor").fill("Synthetic Title Changed");
+  await run.openPanel(other, "images");
+  await other.locator("#knownDetails").fill("Synthetic details changed first");
   await toDashboard(other);
   await other.context().close();
-  await page.locator("#showName").fill("Synthetic Show Changed");
+  await page.locator("#knownDetails").fill("Synthetic details changed");
   await page.waitForFunction(() => state.pricingDraftVersion === false, null, { timeout: 15000 });
   // The refused background save says so at once, with Save as a new quote and Reopen (#209); staff close it.
   await page.waitForFunction(() => elements.excelGeneratingModal.classList.contains("is-open")
@@ -132,7 +132,7 @@ try {
   const quantity = page.locator("#basisReviewSurface .basis-quantity-text input").first();
   await quantity.fill("14");
   await quantity.press("Enter");
-  await run.openPanel(page, "customer");
+  await run.openPanel(page, "images");
   await page.waitForFunction(() => !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 15000 });
   const savedGraphic = (await run.record(sessionId)).draft_state.lineItems.find((row) => row.source_basis_line_id === "re-graphic");
   assert(Number(savedGraphic?.quantity) === 14 && savedGraphic.reincluded_catalog_selection, "leaving the step did not save the typed quantity", savedGraphic);
@@ -187,7 +187,7 @@ try {
   await run.openPanel(page, "basis");
   for (const id of ["re-carpet", "re-graphic", "re-banner"]) await run.tag(page, id, "Include");
   const answer = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/quote-sessions/pricing-selections");
-  await run.confirm(page);
+  await run.confirm(page, { goOn: false });
   const refused = await answer;
   assert(refused.status() === 409, "the line without saved evidence was not refused", refused.status());
   await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
@@ -201,7 +201,7 @@ try {
   assert(!(await popup.isVisible()), "the refusal stayed after its line was excluded");
   // Ticked back in, it is refused again, and said again.
   await run.tag(page, "re-graphic", "Include");
-  await run.confirm(page);
+  await run.confirm(page, { goOn: false });
   await popup.waitFor({ state: "visible", timeout: 30000 });
   await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
   const again = (await page.locator("#stepMessagePopupMessages").innerText()).replace(/\s+/g, " ").trim();
@@ -228,7 +228,7 @@ try {
   await run.restartServer();
   page = await onBasis(sessionId);
   await run.tag(page, "re-vinyl", "Include");
-  await run.confirm(page);
+  await run.confirm(page, { goOn: false });
   await page.locator("#stepMessagePopup").waitFor({ state: "visible", timeout: 30000 });
   await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
   await toDashboard(page);

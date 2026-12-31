@@ -472,7 +472,7 @@ QUOTE_COMMERCIAL_SNAPSHOT_PRESENCE_KEYS = (
     "rich_text",
 )
 QUOTE_COMMERCIAL_REVIEW_MESSAGE = "Pricing review required: saved quote commercial state requires review before generation."
-QUOTE_EXCHANGE_RATE_INVALID_MESSAGE = "Enter an exchange rate above 0 on the Customer step."
+QUOTE_EXCHANGE_RATE_INVALID_MESSAGE = "Enter an exchange rate above 0 on the Upload step."
 QUOTE_EXCHANGE_RATE_INVALID_REASON = "exchange_rate_invalid"
 NO_USABLE_QUOTE_BASIS_RULE = "no_usable_quote_basis"
 NO_BOOTH_SHOWN_RULE = "no_booth_shown"
@@ -981,6 +981,7 @@ REFERENCE_MEDIA_DATA_URL_PREFIXES = (
     "data:image/png;base64,",
     "data:image/webp;base64,",
 )
+REFERENCE_MEDIA_TYPES = frozenset(prefix[len("data:"):-len(";base64,")] for prefix in REFERENCE_MEDIA_DATA_URL_PREFIXES)
 
 
 def reference_media_request_fits_budget(
@@ -997,6 +998,9 @@ def reference_media_request_fits_budget(
     entries = payload.get("draft_files" if checkpoint else "images")
     if not isinstance(entries, list):
         return False
+    if not checkpoint and design_entries(payload):
+        raise refused_design("staff_model_page_only", status=415)
+    refuse_unusable_reference_files(entries)
     seen_keys: set[str] = set()
     source_bytes = 0
     media_wire_bytes = 0
@@ -1017,10 +1021,14 @@ def reference_media_request_fits_budget(
         if not isinstance(url, str):
             continue
         prefix = next((item for item in REFERENCE_MEDIA_DATA_URL_PREFIXES if url.startswith(item)), "")
+        design = not prefix and has_contents(entry) and is_design_type(reference_file_mime_type(entry))
+        if design:
+            prefix = url[:url.index(",") + 1]  # refuse_unusable_reference_files has looked at it; its job reads it
         if not prefix:
             continue
         try:
-            validate_draft_media(url, header_only=prefix != "data:application/pdf;base64,", pdf_wait=pdf_wait)
+            if not design:
+                validate_draft_media(url, header_only=prefix != "data:application/pdf;base64,", pdf_wait=pdf_wait)
         except OpenAIAnalysisError as exc:
             unreadable = unreadable_file_message(entry, exc.diagnostics)
             message = unreadable or draft_failure_message(exc.diagnostics)
@@ -1030,9 +1038,8 @@ def reference_media_request_fits_budget(
             if over_bytes or not checkpoint or draft_file_checksums([entry]) - held_files():
                 raise RequestBodyError(message, status=413, limit_message=message,
                                        error_code="FILE_UNREADABLE" if unreadable else "") from None
-        encoded_length = len(url) - len(prefix)
-        source_bytes += encoded_length // 4 * 3 - (2 if url.endswith("==") else int(url.endswith("=")))
-        media_wire_bytes += encoded_length
+        source_bytes += data_url_byte_count(url)
+        media_wire_bytes += len(url) - len(prefix)
     return source_bytes <= MAX_DRAFT_SOURCE_BYTES and length - media_wire_bytes <= MAX_REQUEST_BYTES
 
 
@@ -13185,6 +13192,12 @@ class LocalSqagStorage:
     def quote_session_file_checksums(self, session_id: str) -> frozenset[str]:
         return draft_file_checksums(read_quote_session_draft_files(session_id))
 
+    def quote_session_file_records(self, session_id: str) -> list[dict[str, Any]]:
+        return read_quote_session_draft_files(session_id)
+
+    def quote_session_file_with_contents(self, session_id: str, record: dict[str, Any]) -> dict[str, Any]:
+        return checked_inline_file(record)
+
     def quote_session_pricing_scope(self, session_id: str) -> str:
         """The scope a saved quote's pricing receipts are signed in, or "" when there is no such quote."""
         return pricing_ledger_scope_for_storage(self) if read_quote_session_metadata(session_id) else ""
@@ -17028,8 +17041,8 @@ class DatabaseSqagStorage:
         status = metadata.get("status") if isinstance(metadata.get("status"), dict) else {}
         if status.get("quote_generated") is True:
             return True
-        progress = quote_session_draft_progress(metadata.get("draft_state") if isinstance(metadata.get("draft_state"), dict) else {})
-        return progress.get("active_side_panel") in {"basis", "output"}
+        analysed = metadata.get("listed_analysed")  # worked out already for a quote of the list (_listed_quote)
+        return quote_session_was_analysed(metadata.get("draft_state")) if analysed is None else analysed
 
     def _quote_session_owner_id(self, metadata: dict[str, Any]) -> str:
         owner = metadata.get("owner") if isinstance(metadata.get("owner"), dict) else {}
@@ -17381,10 +17394,7 @@ class DatabaseSqagStorage:
                 for key, value in record.items()
                 if key not in {"artifact_kind", "sha256"}
             }
-            restored["data_url"] = (
-                f"data:{artifact['content_type']};base64,"
-                + base64.b64encode(artifact["content"]).decode("ascii")
-            )
+            restored["data_url"] = data_url_of(artifact["content_type"], artifact["content"])
             hydrated.append(restored)
         return hydrated
 
@@ -17415,10 +17425,7 @@ class DatabaseSqagStorage:
             artifact_kind = safe_resource_id(persisted.get("artifact_kind"), "")
             row = active_rows.get(artifact_kind)
             supplied_content = decode_reference_data_url_bytes(
-                supplied,
-                MAX_PDF_BYTES
-                if reference_file_mime_type(supplied) == "application/pdf"
-                else MAX_IMAGE_BYTES,
+                supplied, reference_file_max_bytes(reference_file_mime_type(supplied)),
             )
             if not supplied_content or row is None or artifact_kind != expected_kind:
                 return False
@@ -18134,6 +18141,7 @@ class DatabaseSqagStorage:
         if draft_precondition:
             draft_precondition.require_current(existing)
         require_confirmable_basis(patch, existing, lambda source_id: self._read_quote_session_metadata(source_id)[0])
+        HeldDesignFiles(self, patch, resolved_session_id).put_contents_into(patch)
         if isinstance(patch.get("draft_files"), list):
             quote_session_draft_files(patch)
         expected_unchanged_drafts = None
@@ -18638,8 +18646,9 @@ class DatabaseSqagStorage:
         if include_draft_state:
             # Whole files are read from object storage; one still in the record there needs recovery and is refused as before.
             in_objects = configured_artifact_storage_mode() == "object"
-            later = pictures_later and not (in_objects and any(clean_text(record.get("data_url")) for record in draft_files))
-            pictures = [picture_without_contents(record) if later else None for record in draft_files]
+            recovery_needed = in_objects and any(clean_text(record.get("data_url")) for record in draft_files)
+            pictures = [None if recovery_needed else design_without_contents(record) or (
+                picture_without_contents(record) if pictures_later else None) for record in draft_files]
             whole = [record for record, picture in zip(draft_files, pictures) if picture is None]
             if in_objects:
                 whole = self._hydrate_object_draft_files(safe_quote_session_id(session_id, ""), whole)
@@ -18655,6 +18664,16 @@ class DatabaseSqagStorage:
 
     def quote_session_file_checksums(self, session_id: str) -> frozenset[str]:
         return draft_file_checksums(self._read_quote_session_metadata(session_id)[1])
+
+    def quote_session_file_records(self, session_id: str) -> list[dict[str, Any]]:
+        """What is recorded of the quote's files, for a person who may open it."""
+        return self._read_quote_session_metadata(session_id)[1]
+
+    def quote_session_file_with_contents(self, session_id: str, record: dict[str, Any]) -> dict[str, Any]:
+        """One recorded file as a browser would have sent it, once its bytes were found to be the recorded ones."""
+        if configured_artifact_storage_mode() == "object":
+            return self._hydrate_object_draft_files(session_id, [record])[0]
+        return checked_inline_file(record)
 
     def quote_session_pricing_scope(self, session_id: str) -> str:
         """The scope a saved quote's pricing receipts are signed in: its owner's, whoever opens it. "" when this
@@ -19321,11 +19340,10 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
             readable = safe_quote_session_id(metadata.get("session_id"), "") == row_session_id
         except (TypeError, json.JSONDecodeError):
             readable = False  # the storage reads no such quote back, so none of its files is offered
-        progress = quote_session_draft_progress(metadata.get("draft_state") if isinstance(metadata.get("draft_state"), dict) else {})
         quote: dict[str, Any] = {
             "metadata": {
                 **{key: metadata[key] for key in self._LISTED_KEYS if key in metadata},
-                "draft_state": {"activeSidePanel": progress["active_side_panel"], "workflowStage": progress["workflow_stage"]} if progress else {},
+                "listed_analysed": quote_session_was_analysed(metadata.get("draft_state")),
             },
             "readable": readable, "saved": {}, "short_row": {}, "identities": {}, "own_proof": False,
         }
@@ -21865,25 +21883,89 @@ def basis_chat_has_selected_line(payload: dict[str, Any]) -> bool:
 
 
 
-def image_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
+def is_picture_type(mime_type: str) -> bool:
+    """A picture or a PDF: what an analysis looks at as it is."""
+    return mime_type.startswith("image/") or mime_type == "application/pdf"
+
+
+def is_design_type(mime_type: str) -> bool:
+    """A 3D file as the server records it (model_intake.STAFF_DESIGN_FORMATS)."""
+    return model_intake.staff_kind_of_type(mime_type) is not None
+
+
+def _entries_of_type(payload: dict[str, Any], wanted: Callable[[str], bool]) -> list[dict[str, Any]]:
     images = payload.get("images")
-    if not isinstance(images, list):
-        return []
-    entries: list[dict[str, Any]] = []
-    for image in images:
-        if not isinstance(image, dict) or not clean_text(image.get("name")):
-            continue
-        mime_type = reference_file_mime_type(image)
-        if mime_type.startswith("image/") or mime_type == "application/pdf":
-            entries.append(image)
-    return entries
+    return [image for image in (images if isinstance(images, list) else [])
+            if isinstance(image, dict) and clean_text(image.get("name")) and wanted(reference_file_mime_type(image))]
+
+
+def image_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """The request's pictures and PDFs. A 3D file is not one: design_entries."""
+    return _entries_of_type(payload, is_picture_type)
+
+
+def design_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    return _entries_of_type(payload, is_design_type)
+
+
+def reference_entries(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every reference file of the request, in its order: its pictures, its PDFs and its 3D file."""
+    return _entries_of_type(payload, lambda mime_type: is_picture_type(mime_type) or is_design_type(mime_type))
+
+
+MAX_DRAFT_FILES = MAX_REFERENCE_IMAGES + 2  # a save reads no more of its list
+REFERENCE_FILE_COUNT_MESSAGE = f"Please upload no more than {MAX_REFERENCE_IMAGES} reference files."
 
 
 def image_limit_error(payload: dict[str, Any]) -> str:
-    count = len(image_entries(payload))
-    if count > MAX_REFERENCE_IMAGES:
-        return f"Please upload no more than {MAX_REFERENCE_IMAGES} reference files."
-    return ""
+    return REFERENCE_FILE_COUNT_MESSAGE if len(reference_entries(payload)) > MAX_REFERENCE_IMAGES else ""
+
+
+def refused_file(message: str, error_code: str, status: int = 413) -> RequestBodyError:
+    """A refusal about a request's files. 413 whatever the code: a save's own words reach staff from no other status."""
+    return RequestBodyError(message, status=status, limit_message=message, error_code=error_code)
+
+
+def refused_design(code: str, status: int = 413) -> RequestBodyError:
+    """A refusal about a 3D file, or a file no quote can hold, in the words and with the code of model_intake's reason."""
+    return refused_file(model_intake.IntakeRefused(code).message, error_codes.reason_code(code), status)
+
+
+def refused_request_answer(refused: RequestBodyError) -> dict[str, Any]:
+    return {"status": "blocked", "errors": safe_error_messages([str(refused)]),
+            **({"limit_message": refused.limit_message} if refused.limit_message else {}),
+            **({"error_code": refused.error_code} if refused.error_code else {})}
+
+
+def refuse_unusable_reference_files(files: Any) -> None:
+    """Refuses a file list, before anything is stored or started, that holds a file the server would leave out, or a 3D file
+    no quote can hold: too large, a second one, or one with which the files are too many or too large together. A quote
+    saved earlier is never read this strictly."""
+    designs = references = total_bytes = 0
+    for file in files if isinstance(files, list) else []:
+        if not isinstance(file, dict) or is_logo_role(draft_file_role(file)):
+            continue
+        mime_type, sent = reference_file_mime_type(file), has_contents(file)
+        size = data_url_byte_count(file["data_url"]) if sent else file.get("size")
+        if is_design_type(mime_type):
+            designs += 1
+            if sent and size > reference_file_max_bytes(mime_type):
+                raise refused_design("staff_model_too_large")
+        elif not sent:
+            continue
+        elif not is_picture_type(mime_type):
+            named = NAMED_REFERENCE_TYPES.get(Path(clean_text(file.get("name"))).suffix.lower())
+            if named:  # the right kind of file by its name, so its contents are what is wrong
+                raise refused_file(unreadable_file_words(file.get("name"), named), "FILE_UNREADABLE")
+            raise refused_design("staff_file_unsupported")
+        references += 1
+        total_bytes += size if type(size) is int else 0
+    if designs > 1:
+        raise refused_design("staff_one_model")
+    if designs and (references > MAX_REFERENCE_IMAGES or len(files) > MAX_DRAFT_FILES):
+        raise refused_file(REFERENCE_FILE_COUNT_MESSAGE, "UPLOAD_LIMIT_EXCEEDED")
+    if designs and total_bytes > MAX_DRAFT_SOURCE_BYTES:
+        raise refused_file(draft_limit_message("source_byte_limit"), "UPLOAD_LIMIT_EXCEEDED")
 
 
 @dataclass(frozen=True)
@@ -21905,6 +21987,79 @@ def picture_without_contents(record: dict[str, Any]) -> dict[str, Any] | None:
     if record.get("file_role") != "reference":
         return None
     return {key: value for key, value in record.items() if key not in {"data_url", "artifact_kind", "sha256"}}
+
+
+def design_without_contents(record: dict[str, Any]) -> dict[str, Any] | None:
+    """A saved 3D file as every answer lists it; None for any other file. It is sent to the server once and never back."""
+    if not is_design_type(reference_file_mime_type(record)):
+        return None
+    return {**{key: value for key, value in record.items() if key not in {"data_url", "artifact_kind", "sha256"}}, "held": True}
+
+
+def checked_inline_file(record: dict[str, Any]) -> dict[str, Any]:
+    """A record that holds its file's contents itself, once they are found to be the ones it was saved with."""
+    try:
+        content = decode_reference_data_url_bytes(record, reference_file_max_bytes(reference_file_mime_type(record)))
+    except ValueError:
+        content = b""
+    if not content or artifact_checksum(content) != clean_text(record.get("sha256")).lower():
+        raise SavedReferenceFiles._unreadable()
+    return record
+
+
+class HeldDesignFiles:
+    """The 3D files a save may name by their key: the quote's own and those of the quote it is a copy of, which this person
+    may open. Only what the server recorded of such a file counts, never what the page says of it."""
+
+    def __init__(self, storage: LocalSqagStorage | DatabaseSqagStorage, patch: dict[str, Any], session_id: str = "") -> None:
+        self._storage = storage
+        files = patch.get("draft_files")
+        self._files = files if isinstance(files, list) else []
+        self._quotes = list(dict.fromkeys(filter(None, (
+            safe_quote_session_id(session_id or patch.get("session_id"), ""), safe_quote_session_id(patch.get("copied_from_session_id"), "")))))
+        self._records: dict[str, tuple[str, dict[str, Any]]] | None = None
+
+    def _held(self, file: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """(quote, record) of the 3D file a listed file names; None for one that names none."""
+        if self._records is None:
+            self._records = {}
+            for quote in self._quotes:
+                for record in self._storage.quote_session_file_records(quote):
+                    self._records.setdefault(clean_text(record.get("session_file_key")), (quote, record))
+        quote, record = self._records.get(dashboard_safe_text(file.get("session_file_key"), 180)) or ("", {})
+        if record and is_design_type(reference_file_mime_type(record)):
+            return quote, record
+        if file.get("held") is True or is_design_type(reference_file_mime_type(file)):
+            raise refused_design("staff_model_not_held")
+        return None
+
+    def _named(self) -> Iterable[tuple[int, str, dict[str, Any]]]:
+        for index, file in enumerate(self._files):
+            if isinstance(file, dict) and not has_contents(file) and (held := self._held(file)):
+                yield index, *held
+
+    def checksums(self) -> frozenset[str]:
+        return draft_file_checksums(record for _index, _quote, record in self._named())
+
+    def put_contents_into(self, patch: dict[str, Any]) -> None:
+        """Every named 3D file with its stored bytes, so the save keeps or copies it like one just sent. A list with a 3D
+        file is then held to all a quote's limits: a file named by its key counts as much as one sent."""
+        named = list(self._named())
+        if named:
+            self._files = list(self._files)
+            for index, _quote, record in named:
+                self._files[index] = record
+        refuse_unusable_reference_files(self._files)
+        designs = [file for file in self._files if isinstance(file, dict) and is_design_type(reference_file_mime_type(file))]
+        if not designs:
+            return
+        keys = [dashboard_safe_text(file.get("session_file_key"), 180) for file in self._files if isinstance(file, dict)]
+        key = dashboard_safe_text(designs[0].get("session_file_key"), 180)
+        if not key or keys.count(key) > 1:  # the list would be saved without it
+            raise refused_design("staff_model_not_held")
+        for index, quote, record in named:
+            self._files[index] = self._storage.quote_session_file_with_contents(quote, record)
+        patch["draft_files"] = self._files
 
 
 class SavedReferenceFiles:
@@ -21934,14 +22089,16 @@ class SavedReferenceFiles:
         """The picture as a file's evidence needs it: no contents. A damaged record is a storage failure, never an empty file."""
         try:
             if clean_text(record.get("data_url")):
-                content = decode_reference_data_url_bytes(record, MAX_PDF_BYTES)
+                content = decode_reference_data_url_bytes(record, reference_file_max_bytes(reference_file_mime_type(record)))
                 facts = StoredPicture(len(content), artifact_checksum(content))
             else:
                 facts = StoredPicture(int(record.get("size") or 0), clean_text(record.get("sha256")).lower())
         except (TypeError, ValueError):
             facts = StoredPicture(0, "")
         picture = {"name": record.get("name"), "type": record.get("type"), "size": facts.size, "_stored_picture": facts}
-        if facts.size < 1 or not re.fullmatch(r"[0-9a-f]{64}", facts.sha256) or not image_entries({"images": [picture]}):
+        if facts.sha256 != clean_text(record.get("sha256") or facts.sha256).lower():
+            raise self._unreadable()
+        if facts.size < 1 or not re.fullmatch(r"[0-9a-f]{64}", facts.sha256) or not reference_entries({"images": [picture]}):
             raise self._unreadable()
         return picture
 
@@ -21969,16 +22126,28 @@ def payload_with_saved_pictures(
     A picture that brings its contents stays as it was sent, and a request with nothing else asks storage nothing. An Excel
     or PDF needs only what was recorded of a picture; an analysis needs its bytes, and gets them here, before any AI money
     is claimed. A Re asks about a line's words and sends the AI no picture, so its pictures stay as they came, whatever
-    became of the files."""
-    if job_type == "basis_chat":
+    became of the files; only a second 3D file stops it."""
+    if job_type == "draft" and design_entries(payload):
+        raise refused_design("staff_model_not_read")
+    payload = payload_with_design_facts(payload)
+    named = [image for image in reference_entries(payload) if not clean_text(image.get("data_url")) and stored_picture(image) is None]
+    if job_type == "basis_chat" and not design_entries(payload):
         return payload
-    named = [image for image in image_entries(payload) if not clean_text(image.get("data_url"))]
     if not named or image_limit_error(payload):
         return payload
     saved = SavedReferenceFiles(payload, auth_session)
     records = [saved.of(image) for image in named]
+    sent = [image for image in reference_entries(payload) if not any(image is one for one in named)]
+    if sum(is_design_type(reference_file_mime_type(file)) for file in (*sent, *filter(None, records))) > 1:
+        raise refused_design("staff_one_model")  # the record says what a file is, whatever the page calls it
+    if job_type == "basis_chat":
+        return payload
+    if any(record is None and is_design_type(reference_file_mime_type(image)) for image, record in zip(named, records)):
+        raise refused_design("staff_model_not_held")
     if not all(records):
         return None
+    if job_type == "draft" and any(is_design_type(reference_file_mime_type(record)) for record in records):
+        raise refused_design("staff_model_not_read")
     if job_type in {"generate", "generate_pdf"}:
         pictures = [saved.facts(record) for record in records]
     else:
@@ -21988,7 +22157,112 @@ def payload_with_saved_pictures(
     return {**payload, "images": [of_image.get(id(image), image) for image in payload["images"]]}
 
 
+def payload_to_start_with(
+    payload: dict[str, Any], job_type: str, auth_session: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The payload with the files a job of this type needs, and the refusal when a file cannot be used or is not there."""
+    try:
+        refuse_unusable_reference_files(payload.get("images"))
+        with_files = payload_with_saved_pictures(payload, job_type, auth_session)
+    except RequestBodyError as refused:
+        return payload, refused_request_answer(refused)
+    if with_files is None:
+        return payload, with_refusal_code({"status": "blocked", "errors": [MISSING_IMAGES_MESSAGE], "reason_code": "stored_files_missing"},
+                                          "stored_files_missing")
+    return with_files, None
+
+
+def payload_with_design_facts(payload: dict[str, Any]) -> dict[str, Any]:
+    """The payload with a 3D file it brought whole as its size and checksum: no job that starts here reads its bytes, so none
+    waits with them. Facts a browser sends for a file are never its own."""
+    def facts(image: dict[str, Any]) -> dict[str, Any]:
+        mime_type = reference_file_mime_type(image)
+        try:
+            content = decode_reference_data_url_bytes(image, reference_file_max_bytes(mime_type))
+        except ValueError:
+            raise refused_design("model_unreadable") from None
+        return {"name": image.get("name"), "type": mime_type, "size": len(content), "_stored_picture": StoredPicture(len(content), artifact_checksum(content))}
+
+    whole = {id(image) for image in design_entries(payload) if has_contents(image)}
+    if not whole:
+        return payload
+    return {**payload, "images": [facts(image) if id(image) in whole else image for image in payload["images"]]}
+
+
+# The first bytes say what a file is; a whole 3D file is never decoded for it.
+REFERENCE_SNIFF_CHARS = 4 * -(-64 * 1024 // 3)
+
+
+def has_contents(entry: dict[str, Any]) -> bool:
+    data_url = entry.get("data_url")
+    return isinstance(data_url, str) and bool(clean_text(data_url[:256]))
+
+
+def data_url_byte_count(data_url: str) -> int:
+    """The bytes a base64 data URL decodes to, from its length alone."""
+    length = len(data_url) - (data_url.find(",", 0, 256) + 1)
+    return length // 4 * 3 - (2 if data_url.endswith("==") else int(data_url.endswith("=")))
+
+
+REFERENCE_KIND_TYPES = {"png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp", "pdf": "application/pdf"}
+NAMED_REFERENCE_TYPES = {**{f".{kind}": media_type for kind, media_type in REFERENCE_KIND_TYPES.items()}, ".jpg": "image/jpeg"}
+NO_KNOWN_TYPE = "application/octet-stream"
+
+
+def label_reference_files(payload: dict[str, Any]) -> None:
+    """Gives every picture and PDF of a request that came under another label the type its first bytes show: a browser gives
+    some PDFs none. Done once, where a request is read, so a save, an analysis and an Excel all see the same file."""
+    requests = [part for part in (payload, payload.get("payload")) if isinstance(part, dict)]  # the second is a job's
+    for files in [files for part in requests for files in (part.get("images"), quote_session_patch_source(part).get("draft_files"))]:
+        for file in files if isinstance(files, list) else []:
+            if (not isinstance(file, dict) or not has_contents(file) or is_logo_role(draft_file_role(file))
+                    or is_picture_type(declared_file_type(file))):
+                continue
+            mime_type = reference_file_mime_type(file)
+            if mime_type in REFERENCE_MEDIA_TYPES:
+                file["type"] = mime_type
+                file["data_url"] = f"data:{mime_type};base64,{file['data_url'].partition(',')[2]}"
+
+
+def type_from_contents(entry: dict[str, Any]) -> str | None:
+    """The type a file's first bytes show. A 3D file is one only when its name says the same: else, and for a name that says
+    3D over other bytes, NO_KNOWN_TYPE, which no quote can hold. None when neither says anything."""
+    head = entry["data_url"][:256].partition(",")
+    encoded = entry["data_url"][len(head[0]) + 1:][:REFERENCE_SNIFF_CHARS] if head[1] and ";base64" in head[0].lower() else ""
+    try:
+        kind = model_intake.sniff(base64.b64decode(encoded, validate=True))
+    except (binascii.Error, ValueError):
+        kind = None
+    named = model_intake.staff_kind_of_name(entry.get("name"))
+    if named or kind in model_intake.STAFF_DESIGN_FORMATS:
+        return model_intake.STAFF_DESIGN_FORMATS[kind].media_type if kind == named else NO_KNOWN_TYPE
+    return REFERENCE_KIND_TYPES.get(kind)
+
+
+def reference_file_max_bytes(mime_type: str) -> int:
+    """The largest file of this type a quote can hold."""
+    kind = model_intake.staff_kind_of_type(mime_type)
+    if kind is not None:
+        return model_intake.STAFF_DESIGN_FORMATS[kind].max_bytes
+    return MAX_PDF_BYTES if mime_type == "application/pdf" else MAX_IMAGE_BYTES
+
+
 def reference_file_mime_type(entry: dict[str, Any]) -> str:
+    """What a reference file is. A picture or PDF as its data URL says (its reader checks its bytes); any other file by its
+    first bytes, as a browser may call a .3ds a picture, and never a 3D file because the browser says so; one without
+    contents by the type the server recorded."""
+    declared = declared_file_type(entry)
+    if has_contents(entry):
+        if clean_text(entry["data_url"][:256]).startswith(REFERENCE_MEDIA_DATA_URL_PREFIXES):
+            return declared
+        return type_from_contents(entry) or (NO_KNOWN_TYPE if is_design_type(declared) else declared)
+    if is_design_type(declared) or declared in REFERENCE_MEDIA_TYPES:
+        return declared
+    named = model_intake.staff_kind_of_name(entry.get("name"))
+    return model_intake.STAFF_DESIGN_FORMATS[named].media_type if named else declared
+
+
+def declared_file_type(entry: dict[str, Any]) -> str:
     data_url = entry.get("data_url")
     # The type stands at the start; tidying a whole file's text would hold every other request up.
     match = re.match(r"data:([^;,]+)", clean_text(data_url[:256] if isinstance(data_url, str) else data_url), flags=re.IGNORECASE)
@@ -22002,13 +22276,33 @@ def reference_file_mime_type(entry: dict[str, Any]) -> str:
     return mime_type
 
 
+DATA_URL_STEP_BYTES = 3 * 256 * 1024
+
+
+def data_url_bytes(data_url: str) -> bytes:
+    """The bytes after a data URL's first comma, as base64.b64decode(..., validate=True) reads them. In steps: decoded whole, a
+    128 MiB file needs two more copies of its text for a moment."""
+    start, step, raw = data_url.find(",") + 1 or len(data_url), DATA_URL_STEP_BYTES // 3 * 4, io.BytesIO()
+    if -1 < data_url.find("=", start) < len(data_url) - 2:
+        raise binascii.Error("Padding inside the data.")
+    for position in range(start, len(data_url), step):
+        raw.write(base64.b64decode(data_url[position:position + step], validate=True))
+    return raw.getvalue()
+
+
+def data_url_of(content_type: str, content: bytes) -> str:
+    return "".join([f"data:{content_type};base64,", *(
+        base64.b64encode(content[position:position + DATA_URL_STEP_BYTES]).decode("ascii")
+        for position in range(0, len(content), DATA_URL_STEP_BYTES))])
+
+
 def decode_reference_data_url_bytes(entry: dict[str, Any], max_bytes: int) -> bytes:
     text = str(entry.get("data_url") or "")
-    prefix, separator, encoded = text.partition(",")
-    if not separator or ";base64" not in prefix:
+    comma = text.find(",")
+    if comma < 0 or ";base64" not in text[:comma]:
         raise ValueError("Reference file payload must be a base64 data URL.")
     try:
-        raw = base64.b64decode(encoded, validate=True)
+        raw = data_url_bytes(text)
     except binascii.Error as exc:
         raise ValueError("Reference file payload is not valid base64.") from exc
     if len(raw) > max_bytes:
@@ -23546,7 +23840,7 @@ def validate_generation_payload(payload: dict[str, Any], auth_session: dict[str,
     if pricing_reference_authority_error_value and pricing_reference_authority_error_value not in errors:
         errors.append(pricing_reference_authority_error_value)
     payload = quote_commercial_payload(payload)
-    if not image_entries(payload):
+    if not reference_entries(payload):
         errors.append(MISSING_IMAGES_MESSAGE)
     image_error = image_limit_error(payload)
     if image_error:
@@ -23757,10 +24051,6 @@ def profile_defaults_source_for_payload(payload: dict[str, Any], auth_session: d
     return profile
 
 
-def profile_defaults_blocked_result() -> dict[str, Any]:
-    return {"status": "blocked", "errors": [PROFILE_SELECTION_ERROR_MESSAGE], "error_code": "PROFILE_UNAVAILABLE"}
-
-
 def profile_default_quote_basis(profile: ProfilePack | dict[str, Any]) -> dict[str, Any]:
     if isinstance(profile, ProfilePack):
         return profile.default_quote_basis
@@ -23775,9 +24065,22 @@ def profile_default_line_items(profile: ProfilePack | dict[str, Any]) -> list[An
     return value if isinstance(value, list) else []
 
 
+def draft_starter_profile(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> ProfilePack | dict[str, Any]:
+    """The company profile whose starter lines a draft may use, or an empty one.
+
+    The analysis comes before the Quote Company step (#732), so a draft needs no profile: one that was not chosen, is gone
+    or is not the caller's gives no starter lines. Only a generation asks for one (`profile_selection_error`)."""
+    try:
+        return profile_defaults_source_for_payload(payload, auth_session=auth_session)
+    except SqagStorageAccessError as exc:
+        if exc.reason != "workspace_profile_missing_or_unavailable":
+            raise
+        return {}
+
+
 def default_quote_basis(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> dict[str, str]:
     basis = payload.get("quote_basis") if isinstance(payload.get("quote_basis"), dict) else {}
-    profile = profile_defaults_source_for_payload(payload, auth_session=auth_session)
+    profile = draft_starter_profile(payload, auth_session=auth_session)
     profile_basis = profile_default_quote_basis(profile)
     defaults = {
         "surfaces": clean_multiline(basis.get("surfaces")) or clean_multiline(profile_basis.get("surfaces")) or "Confirm: Please confirm visible walls, fascia, arches, beams, columns, and painted finishes.",
@@ -23799,7 +24102,7 @@ def default_line_items(payload: dict[str, Any], auth_session: dict[str, Any] | N
     area = round(area, 2)
     graphics_area = round(max(1.0, area / 2), 2)
     formula_values = {"area": area, "half_area_min_1": graphics_area}
-    profile = profile_defaults_source_for_payload(payload, auth_session=auth_session)
+    profile = draft_starter_profile(payload, auth_session=auth_session)
     profile_items = profile_default_line_items(profile)
     items: list[dict[str, Any]] = []
     for raw in profile_items:
@@ -24568,11 +24871,8 @@ def build_quote_draft_prompt(
     # The caller passes the catalogue it built once and its draft route's input size; the size stop runs
     # here, so no prompt skips it (#446). It also passes the industry pack every draft reads (#446 S5).
     prompt_catalog.require_fits(input_tokens)
-    project = payload.get("project") if isinstance(payload.get("project"), dict) else {}
-    client = payload.get("client") if isinstance(payload.get("client"), dict) else {}
-    # Refuses a profile that is missing or no longer the caller's. Nothing of it goes to the AI provider:
-    # its label and description are the company's own words and help no draft.
-    profile_defaults_source_for_payload(payload, auth_session=auth_session)
+    # Never the client's name, the contact person or the quotation title (#732), nor any word of the company profile:
+    # none of them helps a draft, and the AI provider needs none.
     user_feedback = clean_multiline(payload.get("user_feedback"))
     include_current_draft = bool(user_feedback)
     line_items = payload.get("line_items") if include_current_draft and isinstance(payload.get("line_items"), list) else []
@@ -24581,12 +24881,7 @@ def build_quote_draft_prompt(
     derived_dimensions = booth_dimensions_from_payload(payload)
     brief_context = {
         "user_feedback": user_feedback,
-        "client": {
-            "name": clean_text(client.get("name")),
-            "attention": clean_text(client.get("attention")),
-        },
         "project": {
-            "title": clean_text(project.get("title")),
             "booth_dimensions_hint": booth_dimensions_prompt_hint(derived_dimensions),
             "staff_confirmed_facts": known_details_text(payload),
         },
@@ -24641,7 +24936,7 @@ def build_quote_draft_prompt(
         + ("" if response_contract else "Each section must include id, title, and lines. Each physical line must have one unique stable id, tag, text, confidence_pct, quantity and unit. ") +
         "All section id, physical line id, and linked source_basis_line_id values must be JSON strings. Use unique section ids matching ^[a-z0-9]+(?:-[a-z0-9]+)*$ (lowercase ASCII letters and digits, separated by single hyphens). Physical line id and linked source_basis_line_id values must match ^[A-Za-z0-9_-]+$ (ASCII letters, digits, underscores, and hyphens only). Use the same id in its linked line_items source_basis_line_id; never reuse an identity for separate physical scope. "
         + ("Pure informational notes use null measurements and need no output item. " if response_contract else "Pure informational notes may omit measurements and need no output item. ") +
-        "quote_basis_sections line text and line_items.description are customer-facing quotation text. Do not include provenance, reasoning, analysis, or source phrases such as taken from quotation title, visible in image, as seen in render, AI detected, assumed from, likely, appears to be, from reference image, or suggested by image. "
+        "quote_basis_sections line text and line_items.description are customer-facing quotation text. Do not include provenance, reasoning, analysis, or source phrases such as taken from a title in the references, visible in image, as seen in render, AI detected, assumed from, likely, appears to be, from reference image, or suggested by image. "
         + ("Put analysis reasons only in analysis_findings. " if response_contract else "Put analysis reasons only in analysis_findings or internal notes. ") +
         "Use quote_basis_sections as the operator review surface for the same pricing sentences that will become output rows. "
         "Every line_items row must correspond to a quote_basis_sections line, and every customer-visible priced or manual-pricing quote_basis_sections line must have a matching line_items row. Do not add output-only rows or hidden catalog variants. "
@@ -24666,7 +24961,7 @@ def build_quote_draft_prompt(
         "The JSON must also include a project object with booth_width and booth_depth as numbers in metres. "
         "When the references or quote context give only a floor area, set project.booth_area_sqm to that area in sqm "
         "instead of inventing booth_width and booth_depth. "
-        "Do not derive booth dimensions from the quotation title. Use explicit booth-size fields in Quote context JSON when supplied; otherwise infer booth_width and booth_depth from the uploaded images or reference PDFs. "
+        "Do not derive booth dimensions from any title shown in the references. Use explicit booth-size fields in Quote context JSON when supplied; otherwise infer booth_width and booth_depth from the uploaded images or reference PDFs. "
         "If dimensions are still unclear, use a reasonable default booth size instead of leaving dimensions empty. "
         + BOOTH_PROFILE_RULE + NOTE_LINE_RULE +
         "Use those dimensions for area-based quantities and quote-basis wording. "
@@ -28538,7 +28833,8 @@ class PricingSelectionDraft(QuoteDraftPrecondition):
 
 
 # Where a page is, how it shows the rows and what it says of them (outputErrors), not what its quote says.
-QUOTE_DRAFT_PAGE_FIELDS = frozenset({"savedAt", "activeAppView", "activeSidePanel", "workflowStage", "outputSortMode", "outputErrors"})
+QUOTE_DRAFT_PAGE_FIELDS = frozenset({"savedAt", "activeAppView", "activeSidePanel", "firstUnfinishedStep", "workflowStage", "outputSortMode",
+                                     "outputErrors"})
 # The page's links to the files that a run gave it. A change of staff's that ends a file shows in another field as well.
 QUOTE_DRAFT_FILE_LINKS = frozenset({"downloadFile", "pdfFile", "downloadFileRevision", "pdfFileRevision"})
 # How a page, an earlier release's too, writes a field that holds nothing; one it leaves out is None here.
@@ -28628,7 +28924,9 @@ def save_would_only_take_away(existing: dict[str, Any], payload: dict[str, Any],
     listed = existing.get("customer_summary") or {}
     if "customer_summary" in patch and any(clean_text(value) != clean_text(listed.get(key)) for key, value in quote_session_customer_summary(payload, patch).items()):
         return False
-    return "draft_files" not in patch or draft_file_checksums(quote_session_draft_files(patch)) == storage.quote_session_file_checksums(existing["session_id"])
+    return "draft_files" not in patch or (
+        draft_file_checksums(quote_session_draft_files(patch)) | HeldDesignFiles(storage, patch, existing["session_id"]).checksums()
+        == storage.quote_session_file_checksums(existing["session_id"]))
 
 
 def save_quote_session_from_browser(
@@ -31540,8 +31838,12 @@ def unreadable_file_message(entry: dict[str, Any], diagnostics: dict[str, Any]) 
             or diagnostics.get("request_validation_reason") not in {"media_decode_failed", "invalid_media_format"}
             or not (mime_type.startswith("image/") or mime_type == "application/pdf")):
         return ""
+    return unreadable_file_words(entry.get("name"), mime_type)
+
+
+def unreadable_file_words(name: Any, mime_type: str) -> str:
     # Direction marks and other unseen characters can turn the rest of the sentence around or hide part of the name.
-    name = "".join(character for character in clean_text(entry.get("name"))
+    name = "".join(character for character in clean_text(name)
                    if unicodedata.category(character) not in {"Cc", "Cf", "Cs"})
     if mime_type == "application/pdf":
         return (f"We could not read {safe_display_filename(name, 'one of the PDFs')}. It is damaged or needs a password. "
@@ -31656,7 +31958,7 @@ def quote_save_limit_message(payload: dict[str, Any], held_files: Callable[[], f
     """
     files = quote_session_patch_source(payload).get("draft_files")
     pdfs = quote_session_draft_files({"draft_files": [
-        entry for entry in (files if isinstance(files, list) else [])[:MAX_REFERENCE_IMAGES + 2]
+        entry for entry in (files if isinstance(files, list) else [])[:MAX_DRAFT_FILES]
         if isinstance(entry, dict) and reference_file_mime_type(entry) == "application/pdf"]})
     if not pdfs or draft_pdf_limit_diagnostics(pdfs, PdfiumWait(PDF_COUNT_WAIT_SECONDS))["pdf_total_pages"] <= MAX_DRAFT_PDF_PAGES:
         return ""
@@ -31670,7 +31972,7 @@ def draft_file_checksums(records: Iterable[Any]) -> frozenset[str]:
         url = record.get("data_url") if isinstance(record, dict) else None
         if isinstance(url, str) and url:
             with contextlib.suppress(ValueError):
-                checksums.add(artifact_checksum(base64.b64decode(url.partition(",")[2], validate=True)))
+                checksums.add(artifact_checksum(data_url_bytes(url)))
         elif isinstance(record, dict) and clean_text(record.get("sha256")):
             checksums.add(clean_text(record["sha256"]).lower())
     return frozenset(checksums)
@@ -31900,7 +32202,8 @@ def prepare_draft_media(references):
             single_send.append(image)
             media.append((f"Reference {source}, uploaded image", image))
             continue
-        filename = safe_segment(clean_text(reference["name"]) or "reference.pdf", "reference.pdf")
+        # The uploaded name can hold the client's: the AI gets a plain one, by the file's place among all files (#732).
+        filename = f"reference-{source}.pdf"
         raw = decode_reference_data_url_bytes(reference, MAX_PDF_BYTES)
         try:
             pages = render_pdf_pages_with_pdfium(raw, filename, pages_remaining, complete=True)
@@ -33362,13 +33665,6 @@ def draft_quote_basis(
     remote_errors: list[str] = []
     error_reference = ""
 
-    if configured_storage_mode() == "database" or protected_job_routes_enabled(auth_session):
-        try:
-            profile_defaults_source_for_payload(payload, auth_session=auth_session)
-        except SqagStorageAccessError:
-            log_database_profile_resolution_block(payload)
-            return profile_defaults_blocked_result()
-
     openai_key = read_dotenv_value(OPENROUTER_API_KEY_ENV_NAME)
     image_count, pdf_count = ai_payload_media_counts(payload)
     analysis_mode = draft_analysis_mode(payload)
@@ -33409,11 +33705,7 @@ def draft_quote_basis(
                 auth_session=auth_session,
                 draft_configuration=draft_configuration,
             )
-            try:
-                fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
-            except SqagStorageAccessError:
-                log_database_profile_resolution_block(payload)
-                return profile_defaults_blocked_result()
+            fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
             fallback_project = booth_dimensions_from_payload(payload)
             try:
                 result = finalized_remote_draft_result(
@@ -33536,12 +33828,8 @@ def draft_quote_basis(
                 return protected_ai_draft_blocked_result(error_reference, exc)
 
     if remote_errors:
-        try:
-            fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
-            fallback, fallback_sections = confirm_only_basis_from_basis(default_quote_basis(payload, auth_session=auth_session))
-        except SqagStorageAccessError:
-            log_database_profile_resolution_block(payload)
-            return profile_defaults_blocked_result()
+        fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
+        fallback, fallback_sections = confirm_only_basis_from_basis(default_quote_basis(payload, auth_session=auth_session))
         fallback_project = booth_dimensions_from_payload(payload)
         warning_messages = [
             "Remote AI analysis was unavailable, so I used a local starter draft from the current quote details. Review it carefully or regenerate later.",
@@ -33574,12 +33862,8 @@ def draft_quote_basis(
         }, auth_session=auth_session)
 
     error_reference = new_error_reference()
-    try:
-        fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
-        fallback, fallback_sections = confirm_only_basis_from_basis(default_quote_basis(payload, auth_session=auth_session))
-    except SqagStorageAccessError:
-        log_database_profile_resolution_block(payload)
-        return profile_defaults_blocked_result()
+    fallback_line_items = normalize_line_items(payload, auth_session=auth_session) or default_line_items(payload, auth_session=auth_session)
+    fallback, fallback_sections = confirm_only_basis_from_basis(default_quote_basis(payload, auth_session=auth_session))
     fallback_project = booth_dimensions_from_payload(payload)
     warnings = safe_error_messages([
         f"Remote AI is not configured on this PC. Selected provider is {provider_label}. Add {missing_env} to .env, restart the local server, then regenerate analysis.",
@@ -33634,8 +33918,7 @@ def save_uploaded_images(images: list[dict[str, Any]], job_dir: Path) -> list[di
         if data_url:
             encoded = data_url.split(",", 1)[1] if "," in data_url else data_url
             raw = base64.b64decode(encoded, validate=True)
-            mime_type = reference_file_mime_type(image)
-            max_bytes = MAX_PDF_BYTES if mime_type == "application/pdf" else MAX_IMAGE_BYTES
+            max_bytes = reference_file_max_bytes(reference_file_mime_type(image))
             if len(raw) > max_bytes:
                 raise ValueError(f"{source_name} is larger than the local upload limit.")
             path.write_bytes(raw)
@@ -35790,6 +36073,21 @@ class EmptyReferenceFileError(ValueError):
     pass
 
 
+def draft_file_role(value: dict[str, Any]) -> str:
+    return dashboard_safe_text(value.get("file_role") or value.get("role"), 80).lower()
+
+
+def is_logo_role(role: str) -> bool:
+    return role in {"quote_company_logo", "header_logo", "logo"}
+
+
+def design_file_name(value: Any, kind: str) -> str:
+    """The file's name as it is saved, cut before its ending: the ending is part of what the file is."""
+    ending = len(model_intake.STAFF_DESIGN_FORMATS[kind].ending)
+    name = clean_text(value)
+    return safe_display_filename(name[:-ending][:180 - ending] + name[-ending:], f"reference-file.{kind}")
+
+
 def quote_session_draft_file_record(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
@@ -35798,17 +36096,25 @@ def quote_session_draft_file_record(value: Any) -> dict[str, Any]:
     if not session_file_key or not data_url:
         return {}
     mime_type = reference_file_mime_type(value)
-    if not (mime_type.startswith("image/") or mime_type == "application/pdf"):
+    file_role = draft_file_role(value)
+    is_logo = is_logo_role(file_role)
+    design = None if is_logo else model_intake.staff_kind_of_type(mime_type)
+    if design is None and not is_picture_type(mime_type):
         return {}
-    file_role = dashboard_safe_text(value.get("file_role") or value.get("role"), 80).lower()
-    is_logo = file_role in {"quote_company_logo", "header_logo", "logo"}
-    max_bytes = MAX_QUOTE_LOGO_BYTES if is_logo else MAX_PDF_BYTES if mime_type == "application/pdf" else MAX_IMAGE_BYTES
+    max_bytes = MAX_QUOTE_LOGO_BYTES if is_logo else reference_file_max_bytes(mime_type)
     content = decode_reference_data_url_bytes(
         {**value, "data_url": data_url},
         max_bytes,
     )
     if not content:
         raise EmptyReferenceFileError("Reference file payload must not be empty.")
+    if design is not None:
+        # Its size, type and checksum are the server's own: a later save names the file and is answered from this record.
+        return {
+            "session_file_key": session_file_key, "name": design_file_name(value.get("name"), design), "type": mime_type,
+            "size": len(content), "sha256": artifact_checksum(content), "file_role": "reference",
+            "data_url": data_url,
+        }
     size = dashboard_safe_number(value.get("size"))
     record = {
         "session_file_key": session_file_key,
@@ -35828,12 +36134,14 @@ def quote_session_draft_files(patch: dict[str, Any]) -> list[dict[str, Any]]:
     supplied = patch.get("draft_files") if isinstance(patch.get("draft_files"), list) else []
     records: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
-    for value in supplied[:MAX_REFERENCE_IMAGES + 2]:
+    for value in supplied[:MAX_DRAFT_FILES]:
         try:
             record = quote_session_draft_file_record(value)
         except EmptyReferenceFileError:
             raise
         except ValueError:
+            if is_design_type(reference_file_mime_type(value)):
+                raise refused_design("model_unreadable") from None  # never left out without a word
             continue
         key = clean_text(record.get("session_file_key"))
         if not key or key in seen_keys:
@@ -35852,8 +36160,7 @@ def quote_session_draft_object_artifacts(
     for record in records:
         session_file_key = clean_text(record.get("session_file_key"))
         mime_type = reference_file_mime_type(record)
-        max_bytes = MAX_PDF_BYTES if mime_type == "application/pdf" else MAX_IMAGE_BYTES
-        content = decode_reference_data_url_bytes(record, max_bytes)
+        content = decode_reference_data_url_bytes(record, reference_file_max_bytes(mime_type))
         if not content:
             raise EmptyReferenceFileError("Reference file payload must not be empty.")
         artifact_kind = (
@@ -35954,6 +36261,8 @@ def read_quote_session_draft_files(
         except ValueError:
             continue
         if record:
+            if is_design_type(record["type"]):
+                record["sha256"] = clean_text(item.get("sha256")) or record["sha256"]  # what it was saved with, damaged or not
             records.append(record)
     return records
 
@@ -36706,12 +37015,13 @@ def create_or_update_quote_session(
     if draft_precondition:
         draft_precondition.require_current(existing or {})
     require_confirmable_basis(patch, existing, read_quote_session_metadata)
+    storage = storage or LocalSqagStorage()
+    HeldDesignFiles(storage, patch, resolved_session_id).put_contents_into(patch)
     transaction = LocalQuoteSessionTransaction(
         session_id=resolved_session_id,
         session_directory=quote_session_dir(resolved_session_id),
         initial_owner=bool(existing),
     )
-    storage = storage or LocalSqagStorage()
     now = utc_timestamp()
     metadata = normalized_quote_session_metadata(existing) if existing else new_quote_session_metadata(resolved_session_id, now)
     PAGE_SAVES.stamp(metadata, now, payload)
@@ -36803,23 +37113,17 @@ def create_or_update_quote_session(
 
 QUOTE_SESSION_DRAFT_PROGRESS_LABELS = {
     "images": "Upload",
+    "basis": "Quote Basis",
     "customer": "Customer",
     "quote_company": "Quote Company",
-    "basis": "Quote Basis",
     "output": "Output",
 }
 
 
-def quote_session_draft_progress(draft_state: dict[str, Any]) -> dict[str, str]:
-    if not isinstance(draft_state, dict) or not draft_state:
-        return {}
+def quote_session_draft_reach(draft_state: dict[str, Any]) -> tuple[bool, bool, bool]:
+    """Whether a saved quote got as far as Output, holds a Quote Basis, and was analysed at all."""
     workflow_stage = clean_text(draft_state.get("workflowStage"))
-    sequence = list(QUOTE_SESSION_DRAFT_PROGRESS_LABELS.keys())
-    active_side_panel = clean_text(draft_state.get("activeSidePanel"))
-    active_index = sequence.index(active_side_panel) if active_side_panel in sequence else 0
-    furthest_index = active_index
     quote_basis = draft_state.get("quoteBasis") if isinstance(draft_state.get("quoteBasis"), dict) else {}
-    has_basis_text = any(clean_text(value) for value in quote_basis.values())
     has_output = bool(
         draft_state.get("outputRows")
         or draft_state.get("originalOutputRows")
@@ -36829,26 +37133,39 @@ def quote_session_draft_progress(draft_state: dict[str, Any]) -> dict[str, str]:
         or workflow_stage in {"completed", "pricing_review", "generating"}
     )
     has_basis = bool(
-        has_output
-        or draft_state.get("lineItems")
+        draft_state.get("lineItems")
         or draft_state.get("quoteBasisSections")
         or draft_state.get("analysisFindings")
-        or has_basis_text
+        or any(clean_text(value) for value in quote_basis.values())
     )
-    if has_output:
-        furthest_index = max(furthest_index, sequence.index("output"))
-    elif has_basis:
-        furthest_index = max(furthest_index, sequence.index("basis"))
-    elif draft_state.get("images"):
-        furthest_index = max(furthest_index, sequence.index("customer"))
-    active_side_panel = sequence[furthest_index]
-    label = QUOTE_SESSION_DRAFT_PROGRESS_LABELS.get(active_side_panel, "")
-    if not label:
+    # Quote Basis is also where the AI's open questions and a failed analysis are.
+    analysed = has_output or has_basis or workflow_stage == "basis_review" or bool(draft_state.get("blockingClarificationQuestions"))
+    return has_output, has_basis, analysed
+
+
+def quote_session_was_analysed(draft_state: Any) -> bool:
+    return isinstance(draft_state, dict) and quote_session_draft_reach(draft_state)[2]
+
+
+def quote_session_draft_progress(draft_state: dict[str, Any]) -> dict[str, str]:
+    """The first unfinished step of a saved quote, the one it opens at, never the step staff last stood on (#732).
+
+    The page works it out and saves it (app.js `firstUnfinishedStep`). A page from before that saved the step staff stood
+    on, as activeSidePanel, which says nothing: it confirmed no quote before Customer and Quote Company were filled in."""
+    if not isinstance(draft_state, dict) or not draft_state:
         return {}
+    has_output, has_basis, analysed = quote_session_draft_reach(draft_state)
+    saved_step = clean_text(draft_state.get("firstUnfinishedStep"))
+    if saved_step == "images" or not analysed or draft_state.get("images") == []:
+        step = "images"
+    elif not has_output or (has_basis and not draft_state.get("basisConfirmed")):
+        step = "basis"
+    else:
+        step = saved_step if saved_step in {"customer", "quote_company"} else "output"
     return {
-        "active_side_panel": active_side_panel,
-        "workflow_stage": workflow_stage,
-        "label": label,
+        "active_side_panel": step,
+        "workflow_stage": clean_text(draft_state.get("workflowStage")),
+        "label": QUOTE_SESSION_DRAFT_PROGRESS_LABELS[step],
     }
 
 
@@ -36964,7 +37281,8 @@ class QuotePublicationReadView:
             public["draft_version"] = quote_session_draft_version(normalized, pricing_ledger_scope_for_storage(self.storage))
         if include_draft_state:
             public["draft_state"] = copy.deepcopy(draft_with_listed_lines(normalized["draft_state"]))
-            public["draft_files"] = copy.deepcopy(draft_files or []) if isinstance(self.storage, DatabaseSqagStorage) else read_quote_session_draft_files(normalized["session_id"], normalized)
+            files = draft_files or [] if isinstance(self.storage, DatabaseSqagStorage) else read_quote_session_draft_files(normalized["session_id"], normalized)
+            public["draft_files"] = [design_without_contents(record) or copy.deepcopy(record) for record in files]
         has_stale = False
         has_available = False
         for kind, filename in QUOTE_SESSION_EXPORT_KINDS.items():
@@ -38628,21 +38946,21 @@ def pre_generator_terminal_manifest(
     request_evidence_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     inputs: list[dict[str, Any]] = []
-    for entry in image_entries(payload)[:MAX_REFERENCE_IMAGES]:
+    for entry in reference_entries(payload)[:MAX_REFERENCE_IMAGES]:
         mime_type = reference_file_mime_type(entry)
         try:
             declared_size = max(0, int(entry.get("size") or 0))
         except (TypeError, ValueError):
             declared_size = 0
         item = {
-            "role": "booth_render",
+            "role": "design_model" if is_design_type(mime_type) else "booth_render",
             "content_type": mime_type[:128],
             "declared_size_bytes": declared_size,
         }
         try:
             facts = stored_picture(entry)
             if facts is None:
-                content = decode_reference_data_url_bytes(entry, MAX_PDF_BYTES if mime_type == "application/pdf" else MAX_IMAGE_BYTES)
+                content = decode_reference_data_url_bytes(entry, reference_file_max_bytes(mime_type))
                 facts = StoredPicture(len(content), hashlib.sha256(content).hexdigest())
             item["size_bytes"], item["sha256"] = facts.size, facts.sha256
         except (TypeError, ValueError):
@@ -39457,7 +39775,7 @@ def quote_job_admission(
     reference detail once every guard passed, and for a generation the one copy of the pricing reference they read)
     and the refusal, or None when the job may start.
     """
-    if not image_entries(payload):
+    if not reference_entries(payload):
         return payload, QuoteJobRefusal((MISSING_IMAGES_MESSAGE,), "images_missing")
     image_error = image_limit_error(payload)
     if image_error:
@@ -39473,18 +39791,15 @@ def quote_job_admission(
         if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
             log_database_pricing_reference_resolution_block(payload)
         return payload, QuoteJobRefusal((pricing_reference_error,), "pricing_reference_invalid", True)
+    # The analysis and Re come before the Customer and Quote Company steps (#732): only a file needs their details.
     if job_type in {"generate", "generate_pdf"}:
         payload = generation_payload_with_profile_defaults(payload, auth_session=auth_session)
-    missing_details = quote_detail_missing_fields(payload)
-    if missing_details:
-        action_label = {
-            "draft": "AI analysis",
-            "basis_chat": "AI basis chat",
-        }.get(job_type, "continuing")
-        return payload, QuoteJobRefusal(
-            (f"Fill quote details before {action_label}: {', '.join(missing_details)}.",),
-            "quote_details_missing",
-        )
+        missing_details = quote_detail_missing_fields(payload)
+        if missing_details:
+            return payload, QuoteJobRefusal(
+                (f"Fill quote details before continuing: {', '.join(missing_details)}.",),
+                "quote_details_missing",
+            )
     pricing_reference_error = pricing_reference_authority_error(payload, auth_session=auth_session)
     if pricing_reference_error:
         if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
@@ -39625,11 +39940,9 @@ def create_job(
     if normalized_type in QUOTE_SPEND_OPERATIONS and binding is None:
         ensure_unbound_spend_request_is_new(requested_job_id, auth_session)
     # Before the run's record and any spend claim: the page can ask again under the same id, with the contents.
-    with_pictures = payload_with_saved_pictures(payload, normalized_type, auth_session)
-    if with_pictures is None:
-        return with_refusal_code({"status": "blocked", "errors": [MISSING_IMAGES_MESSAGE], "reason_code": "stored_files_missing"},
-                                 "stored_files_missing")
-    payload = with_pictures
+    payload, refusal = payload_to_start_with(payload, normalized_type, auth_session)
+    if refusal is not None:
+        return refusal
     job_id = requested_job_id or f"job-{secrets.token_hex(6)}"
     if binding is not None:
         validated_session_id = binding.session_id
@@ -40715,6 +41028,11 @@ def _run_quote_job(
             source_bytes = source_path.read_bytes() if source_path.is_file() else b""
             facts = StoredPicture(len(source_bytes), hashlib.sha256(source_bytes).hexdigest())
         input_references.append({"name": clean_text(uploaded.get("name"))[:128], "role": "booth_render", "content_type": clean_text(uploaded.get("type"))[:128], "size_bytes": facts.size, "sha256": facts.sha256})
+    for design in design_entries(payload):
+        facts = stored_picture(design)
+        if facts is not None:  # a 3D file is noted without its name and never written to the job's folder
+            input_references.append({"role": "design_model", "content_type": reference_file_mime_type(design),
+                                     "size_bytes": facts.size, "sha256": facts.sha256})
     normalized_brief = copy.deepcopy(brief)
     brief_webapp = normalized_brief.get("_webapp") if isinstance(normalized_brief.get("_webapp"), dict) else {}
     brief_webapp["uploaded_images"] = copy.deepcopy(input_references)
@@ -41575,9 +41893,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         try:
             payload = self.read_json()
         except RequestBodyError as exc:
-            self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)]),
-                            **({"limit_message": exc.limit_message} if exc.limit_message else {}),
-                            **({"error_code": exc.error_code} if exc.error_code else {})}, status=exc.status)
+            self.send_json(refused_request_answer(exc), status=exc.status)
             return
         except SqagStorageAccessError as exc:
             self.send_json(storage_access_error_payload(exc), status=exc.status)
@@ -41913,6 +42229,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             except QuoteBasisTooLarge:
                 self.send_json(quote_too_long_answer(), status=413)
                 return
+            except RequestBodyError as refused:
+                self.send_json(refused_request_answer(refused), status=refused.status)
+                return
             except ValueError as exc:
                 self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
                 return
@@ -41940,6 +42259,14 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 request_ai_tracking,
                 auth_session=auth_session,
             ):
+                if design_entries(payload):
+                    # This route answers while the browser waits, and reading a 3D file can take minutes.
+                    refused = refused_design("staff_model_page_only", status=415)
+                    write_local_log("draft_blocked", {"errors": safe_error_messages([str(refused)])})
+                    self.send_json(refused_request_answer(refused), status=refused.status)
+                    return
+                if self.refuse_files_of(payload):
+                    return
                 if not image_entries(payload):
                     errors = safe_error_messages([MISSING_IMAGES_MESSAGE])
                     write_local_log("draft_blocked", {"errors": errors})
@@ -41957,27 +42284,6 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                         payload,
                         auth_session=self.current_auth_session(),
                     )
-                    if pricing_reference_error:
-                        if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
-                            log_database_pricing_reference_resolution_block(payload)
-                        errors = safe_error_messages([pricing_reference_error])
-                        write_local_log("draft_blocked", {"errors": errors})
-                        self.send_json(
-                            pricing_reference_authority_blocked_result(
-                                payload,
-                                errors,
-                                auth_session=self.current_auth_session(),
-                            ),
-                            status=400,
-                        )
-                        return
-                    missing_details = quote_detail_missing_fields(payload)
-                    if missing_details:
-                        errors = safe_error_messages([f"Fill quote details before AI analysis: {', '.join(missing_details)}."])
-                        write_local_log("draft_blocked", {"errors": errors})
-                        self.send_json({"status": "blocked", "errors": errors, "error_code": "NEEDS_INPUT"}, status=400)
-                        return
-                    pricing_reference_error = pricing_reference_authority_error(payload, auth_session=self.current_auth_session())
                     if pricing_reference_error:
                         if pricing_reference_error != QUOTE_COMMERCIAL_REVIEW_MESSAGE:
                             log_database_pricing_reference_resolution_block(payload)
@@ -42065,7 +42371,14 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             payload = dict(payload)
             payload.pop("_generation_run_id", None)
+            if self.refuse_files_of(payload):
+                return
             try:
+                if design_entries(payload):
+                    payload, refusal = payload_to_start_with(payload, "generate", self.current_auth_session())
+                    if refusal is not None:
+                        self.send_json(refusal, status=400)
+                        return
                 result = run_quote_job(payload, job_id=requested_job_id or None, auth_session=self.current_auth_session())
             except SqagStorageAccessError as exc:
                 self.send_json(storage_access_error_payload(exc), status=exc.status)
@@ -42444,6 +42757,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         except QuoteBasisTooLarge:
             self.send_json(quote_too_long_answer(), status=413)
             return
+        except RequestBodyError as refused:
+            self.send_json(refused_request_answer(refused), status=refused.status)
+            return
         except ValueError as exc:
             self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
             return
@@ -42541,6 +42857,15 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         quote_ids = {safe_quote_session_id(patch.get(name), "") for name in ("session_id", "copied_from_session_id")}
         return frozenset().union(*(storage.quote_session_file_checksums(quote_id) for quote_id in quote_ids if quote_id))
 
+    def refuse_files_of(self, payload: dict[str, Any]) -> bool:
+        """Answer a request with a file that would be left out of its work without a word; True when it was answered."""
+        try:
+            refuse_unusable_reference_files(payload.get("images"))
+        except RequestBodyError as refused:
+            self.send_json(refused_request_answer(refused), status=refused.status)
+            return True
+        return False
+
     def refuse_save_over_limit(self, payload: dict[str, Any], *, saves_quote: bool = True) -> bool:
         """Answer a request whose quote is too long to save, or would add PDFs over the page limit; True when it was
         answered."""
@@ -42548,7 +42873,11 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             self.send_json(quote_too_long_answer(), status=413)
             return True
         try:
+            refuse_unusable_reference_files(quote_session_patch_source(payload).get("draft_files"))
             message = quote_save_limit_message(payload, lambda: self.quote_files_held(payload))
+        except RequestBodyError as refused:
+            self.send_json(refused_request_answer(refused), status=refused.status)
+            return True
         except SqagStorageAccessError as exc:
             self.send_json(storage_access_error_payload(exc), status=exc.status)
             return True
@@ -43419,6 +43748,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if needs_media_budget:
                 raise RequestBodyError(too_large, status=413) from None
             raise RequestBodyError("Request body must be valid JSON.") from exc
+        if isinstance(payload, dict):
+            label_reference_files(payload)
         if needs_media_budget and (
             not isinstance(payload, dict)
             or not reference_media_request_fits_budget(path, payload, length, lambda: self.quote_files_held(payload))

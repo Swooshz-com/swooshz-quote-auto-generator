@@ -156,6 +156,15 @@ export class AnalysisCases {
     return card(page);
   }
 
+  // A quote confirmed with every step filled in, open at this step.
+  async finishedQuote(page, panel = "customer") {
+    await this.quoteReady(page);
+    await this.run.confirm(page);
+    await settled(page);
+    if (panel !== "output") await this.run.openPanel(page, panel);
+    await settled(page);
+  }
+
   // An analysis that only asks how wide the counter is: the quote's first, or the one `begin` starts.
   async askQuestions(page, begin = () => this.start(page)) {
     await page.route(JOB_STATUS, async (route) => {

@@ -1,4 +1,4 @@
-// The exchange rate of a quote in another currency than its pricing reference, from Customer to the Excel (#443 rows 23,
+// The exchange rate of a quote in another currency than its pricing reference, from Upload to the Excel (#443 rows 23,
 // 24, 16 and 9, #209 row 63). One line costs SGD 100. Synthetic data, no paid AI.
 // Run one part: node scripts/playwright-exchange-rate.mjs new|picked|old|changed.
 import fs from "node:fs/promises";
@@ -17,10 +17,12 @@ const ITEM = { section: "Synthetic Structures", id: LINES[0].keyword, descriptio
   sale_unit_price: 100, default_quantity: 1, default_quote_amount: 100, remarks: [], extra_values: [], aliases: [], match_terms: ["synthetic timber wall"], object_families: ["synthetic_timber_wall"] };
 // The app puts these on every quote.
 const SERVICES = ["Lump sum for project management", "Waste disposal / Recycling at production venue"];
-const RATE_MISSING = "This step is blocked. Complete Customer details: Exchange rate above 0. Code: NEEDS_INPUT.";
-const RATE_IS_FOR_THE_PICKED = "Quote could not be saved. The exchange rate on the Customer step is for the pricing reference picked there. Press Next there to use that one, "
+const RATE_MISSING = "This step is blocked. Complete Upload details: Exchange rate above 0. Code: NEEDS_INPUT.";
+// Upload's button starts the analysis of a new quote.
+const RATE_MISSING_NEW = RATE_MISSING.replace("This step is", "AI analysis");
+const RATE_IS_FOR_THE_PICKED = "Quote could not be saved. The exchange rate on the Upload step is for the pricing reference picked there. Press Next there to use that one, "
   + "or choose this quote's own pricing reference again and enter its rate.";
-const ASKED = "This quote is in USD at an exchange rate of 1: SGD 100 is charged as USD 100. If that is wrong, type the rate on the Customer step, press Next, "
+const ASKED = "This quote is in USD at an exchange rate of 1: SGD 100 is charged as USD 100. If that is wrong, type the rate on the Upload step, press Next, "
   + "then press Confirm Quotation Basis on the Quote Basis step and make the Excel again.";
 const AT_CONFIRM = `Check the exchange rate. ${ASKED} If 1 is right, press Confirm Quotation Basis again. Code: NEEDS_INPUT.`;
 
@@ -33,12 +35,12 @@ const rate = async (page, value) => {
   await page.locator("#quoteExchangeRate").fill(value);
   await page.locator("#quoteExchangeRate").press("Tab");
 };
-// Next that stays on Customer, with what it says. A greyed Next still answers with its reason, once a running save is done.
+// Next that stays on Upload, with what it says. A greyed Next still answers with its reason, once a running save is done.
 const refused = async (page) => {
   await page.waitForFunction(() => !appIsBusy() && !state.customerStepCheckpointSaveBusy, null, { timeout: 60000 });
   await page.locator("#sideNextButton").click({ force: true });
-  await page.waitForFunction(() => (stepMessagePopup.isOpen() || state.activeSidePanel !== "customer") && !appIsBusy(), null, { timeout: 30000 });
-  same(await page.evaluate(() => state.activeSidePanel), "customer", "Next left Customer");
+  await page.waitForFunction(() => (stepMessagePopup.isOpen() || state.activeSidePanel !== "images") && !appIsBusy(), null, { timeout: 30000 });
+  same(await page.evaluate(() => state.activeSidePanel), "images", "Next left Upload");
   const words = await said(page);
   await page.locator("#stepMessagePopupClose").click();
   return words;
@@ -49,8 +51,7 @@ const next = async (flow, to) => {
     .catch(async () => assert(false, "Next did not open " + to, [await flow.page.evaluate(() => state.activeSidePanel), await said(flow.page)]));
   await flow.idle();
 };
-const fromCustomerToOutput = async (flow) => {
-  await next(flow, "quote_company");
+const fromUploadToOutput = async (flow) => {
   await next(flow, "basis");
   await staff.toOutput(flow.page);
 };
@@ -78,13 +79,9 @@ async function withAnotherReference(flow, { code, cost }) {
   await page.waitForFunction(() => !state.isBooting && state.pricingReferences.length > 1 && !appIsBusy(), null, { timeout: 60000 });
 }
 
-// A pricing reference picked on Customer stays picked over Back and Next, a look at Settings and a refresh, each before Next.
+// A pricing reference picked on Upload stays picked over a look at Settings and a refresh, each before Next.
 async function lookAround(flow, label) {
   const { page } = flow, basis = page.locator("#selectedPricingReferenceSummary"), waits = "Selected. Continue to apply this pricing reference.";
-  await page.locator("#sideBackButton").click();
-  await page.waitForFunction(() => state.activeSidePanel === "images", null, { timeout: 30000 });
-  await next(flow, "customer");
-  same(await picked(page), label, "the picked pricing reference was lost on Back");
   await page.locator("#settingsButton").click();
   await page.locator("#pricingReferenceModal").waitFor({ state: "visible" });
   await page.locator("#pricingReferenceCloseButton").click();
@@ -104,7 +101,7 @@ const confirmAsks = async (flow, when, press) => {
   await run.openPanel(page, "basis");
   await flow.idle();
   await press(page.locator("#sideNextButton"));
-  await page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel === "output" || stepMessagePopup.isOpen()), null, { timeout: 60000 });
+  await page.waitForFunction(() => !appIsBusy() && (state.activeSidePanel !== "basis" || stepMessagePopup.isOpen()), null, { timeout: 60000 });
   same([await page.evaluate(() => state.activeSidePanel), await said(page)], ["basis", AT_CONFIRM], "Confirm does not ask about a rate of 1 " + when);
 };
 // Keys on Confirm: one held down, which the browser repeats, and one pressed twice.
@@ -153,33 +150,32 @@ const parts = {
   // A rate is asked for every other currency, and SGD 100 at 0.75 is USD 75 up to the Excel.
   async new(flow) {
     const { page } = flow;
-    await run.buildToBasis(page, { atCustomer: async () => {
+    await run.buildToBasis(page, { atUpload: async () => {
       same(await box(page), "1", "the rate is not 1 in the pricing reference's own currency");
       await currency(page, "USD");
-      same([await box(page), await refused(page)], ["", RATE_MISSING], "a new currency does not ask for its rate");
+      same([await box(page), await refused(page)], ["", RATE_MISSING_NEW], "a new currency does not ask for its rate");
       await rate(page, "0.75");
       await currency(page, "THB");
-      same([await box(page), await refused(page)], ["", RATE_MISSING], "the rate typed for USD stayed for THB");
+      same([await box(page), await refused(page)], ["", RATE_MISSING_NEW], "the rate typed for USD stayed for THB");
       // A code that is not three letters says so. Staff may fill in another box first: the cursor stays where they type.
       await currency(page, "__CUSTOM__");
       await page.locator("#quoteCurrencyCustom").fill("12");
       const unused = 'Currency "12" is not used: a custom currency needs its three letters, such as JPY. Type them, or choose a currency from the list. This quote is still in THB.';
-      same([await refused(page), await page.locator("#sideNextButton").getAttribute("title")], [`This step is blocked. ${unused} Code: NEEDS_INPUT.`, unused],
+      same([await refused(page), await page.locator("#sideNextButton").getAttribute("title")], [`AI analysis blocked. ${unused} Code: NEEDS_INPUT.`, unused],
         "a custom currency of the wrong shape does not say why");
-      await page.locator("#showName").fill("");
-      await page.locator("#showName").pressSequentially("Synthetic Show");
-      same(await page.locator("#showName").inputValue(), "Synthetic Show", "typing in another box moved the cursor to the currency");
+      await page.locator("#knownDetails").pressSequentially("Synthetic hall");
+      same(await page.locator("#knownDetails").inputValue(), "Synthetic hall", "typing in another box moved the cursor to the currency");
       await currency(page, "USD");
       same(await box(page), "0.75", "the rate typed for USD did not come back");
     } });
     await staff.toOutput(page);
     await check(flow, "USD", [75], [75, 6.75, 81.75], "on a new quote");
     // A currency chosen on a finished quote: later steps wait for its rate. 1 typed on purpose is taken.
-    await run.openPanel(page, "customer");
+    await run.openPanel(page, "images");
     await currency(page, "EUR");
     same([await box(page), await refused(page)], ["", RATE_MISSING], "a finished quote does not ask for the rate of its new currency");
     await rate(page, "1");
-    await fromCustomerToOutput(flow);
+    await fromUploadToOutput(flow);
     await check(flow, "EUR", [100], [100, 9, 109], "at a typed rate of 1");
     const id = await flow.quoteId();
     await staff.toDashboard(page);
@@ -190,7 +186,7 @@ const parts = {
     const copy = await flow.duplicate(id), words = await said(page);
     assert(words.startsWith("Quote copied.") && !words.includes("exchange rate"), "the copy asks about the 1 staff typed", words);
     await dismiss(page);
-    await run.openPanel(page, "customer");
+    await run.openPanel(page, "images");
     await currency(page, "THB");
     same([await box(page), await refused(page)], ["", RATE_MISSING], "an opened copy does not ask for the rate of its new currency");
     await flow.refresh();
@@ -200,7 +196,7 @@ const parts = {
     same([commercials.currency, commercials.exchange_rate, commercials.grand_total], ["EUR", 1, 109], "the copy was worked out with a rate nobody typed");
     await dismiss(page);
     await rate(page, "26.5");
-    await fromCustomerToOutput(flow);
+    await fromUploadToOutput(flow);
     await check(flow, "THB", [2650], [2650, 238.5, 2888.5], "on the copy, once its rate is typed");
   },
 
@@ -209,7 +205,7 @@ const parts = {
   async picked(flow) {
     const { page } = flow;
     await withAnotherReference(flow, { code: "AUD", cost: 100 });
-    await run.buildToBasis(page, { atCustomer: async () => {
+    await run.buildToBasis(page, { atUpload: async () => {
       assert(await picked(page) !== "Synthetic Reference", "the list already shows the pricing reference to pick");
       await pick(page, "Synthetic Reference");
       await lookAround(flow, "Synthetic Reference");
@@ -232,7 +228,7 @@ const parts = {
       await page.locator("#excelGeneratingCloseButton").click();
       await stillInUsd(when);
     };
-    await run.openPanel(page, "customer");
+    await run.openPanel(page, "images");
     await currency(page, "THB");
     await stillInUsd("once THB is chosen");
     await pick(page, "Synthetic Other");
@@ -249,10 +245,10 @@ const parts = {
     await pick(page, "Synthetic Reference");
     same([await box(page), await refused(page)], ["", RATE_MISSING], "a rate of 1 nobody typed is in the box");
     await rate(page, "26.5");
-    await fromCustomerToOutput(flow);
+    await fromUploadToOutput(flow);
     await check(flow, "THB", [2650], [2650, 238.5, 2888.5], "once its rate is typed");
-    await run.openPanel(page, "customer");
-    same(await page.locator("#selectedPricingReferenceSummary").textContent(), "Managed in Settings.", "Customer still speaks of a picked pricing reference that Next took");
+    await run.openPanel(page, "images");
+    same(await page.locator("#selectedPricingReferenceSummary").textContent(), "Managed in Settings.", "Upload still speaks of a picked pricing reference that Next took");
   },
 
   // A quote saved before at a rate of 1 says so when it is opened, after a refresh and at Confirm. Staff follow the message
@@ -260,6 +256,8 @@ const parts = {
   async old(flow) {
     const { page } = flow;
     await run.buildToBasis(page);
+    // Finished, as that quote was: its company, logo and profile are this one's.
+    await staff.toOutput(page);
     const id = await flow.quoteId();
     await staff.toDashboard(page);
     await asSavedBefore(page, id);
@@ -280,9 +278,9 @@ const parts = {
       same(await page.evaluate(() => state.rateOfOneMeant), [], "a rate of 1 was taken as meant " + when);
       await flow.refresh();
     }
-    await run.openPanel(page, "customer");
+    await run.openPanel(page, "images");
     await rate(page, "0.75");
-    await fromCustomerToOutput(flow);
+    await fromUploadToOutput(flow);
     await check(flow, "USD", [75, 80], [155, 13.95, 168.95], "after the message was followed", [WALL, PAINTED]);
     await staff.toDashboard(page);
     await openSaying(flow, id, "", "with its rate typed");
@@ -298,7 +296,7 @@ const parts = {
     await page.waitForFunction(() => performance.now() - state.rateOfOneAskedAt > 1000, null, { timeout: 30000 });
     // By keyboard only.
     await page.locator("#sideNextButton").press("Enter");
-    await page.waitForFunction(() => state.activeSidePanel === "output" && !appIsBusy(), null, { timeout: 60000 });
+    await run.finishDetails(page);
     await flow.idle();
     await check(flow, "USD", [100, 80], [180, 16.2, 196.2], "after staff said that 1 is right", [WALL, PAINTED]);
     await staff.toDashboard(page);
@@ -312,7 +310,7 @@ const parts = {
   async changed(flow) {
     const { page } = flow;
     await withAnotherReference(flow, { code: "SGD", cost: 100 });
-    await run.buildToBasis(page, { atCustomer: () => pick(page, "Synthetic Reference") });
+    await run.buildToBasis(page, { atUpload: () => pick(page, "Synthetic Reference") });
     await staff.toOutput(page);
     const id = await flow.quoteId();
     await staff.toDashboard(page);
@@ -327,7 +325,7 @@ const parts = {
       await flow.idle();
     };
     await run.openDashboardQuote(page, id);
-    await run.openPanel(page, "customer");
+    await run.openPanel(page, "images");
     await currency(page, "USD");
     await flow.idle();
     await flow.changeReference({ currency: "USD" });
@@ -338,23 +336,24 @@ const parts = {
     await pick(page, "Synthetic Reference");
     same([await box(page), await refused(page)], ["", RATE_MISSING], "after a refresh the 1 of SGD prices counts for USD prices");
     await rate(page, "1.35");
-    await next(flow, "quote_company");
+    await next(flow, "basis");
     await staff.toDashboard(page);
 
     await run.openDashboardQuote(page, copy);
     await dismiss(page);
-    await run.openPanel(page, "customer");
-    // Next asks for every box Reset Draft empties, so the same words are typed again.
-    const boxes = ["#clientNameEditor", "#clientAttentionEditor", "#clientTitleEditor", "#clientAddressEditor", "#projectTitleEditor", "#showName", "#projectNumberEditor"];
-    const words = await Promise.all(boxes.map((name) => page.locator(name).evaluate((node) => node.value ?? node.innerText)));
-    await page.locator("#clearCustomerButton").click();
+    await run.openPanel(page, "images");
+    await page.locator("#resetImagesButton").click();
+    const asked = await page.locator("#resetDraftConfirmDetail").textContent();
     await page.locator("#confirmResetDraftButton").click();
     await flow.idle();
-    for (const [index, name] of boxes.entries()) await page.locator(name).fill(words[index]);
-    await pick(page, "Synthetic Other");
-    await next(flow, "quote_company");
-    await run.openPanel(page, "customer");
+    // Its rows are still priced with the list as it was, so the card stays in SGD, and the save is not refused.
+    same([asked.includes("pricing reference's"), await page.evaluate(() => [collectQuoteCurrency(), collectQuoteExchangeRate(), state.outputRows.length > 0]), await said(page)],
+      [false, ["SGD", 1, true], ""], "Reset Draft took the quote to the currency of its changed list");
+    await page.locator("#imageInput").setInputFiles({ name: "again.png", mimeType: "image/png", buffer: await run.png(page, 800, 600) });
+    await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
     await currency(page, "USD");
+    same(await box(page), "", "Reset Draft put in a 1 for the currency of the changed list");
+    await pick(page, "Synthetic Other");
     same([await box(page), await refused(page)], ["", RATE_MISSING], "Reset Draft put in a 1 for the currency of the changed list");
   },
 };

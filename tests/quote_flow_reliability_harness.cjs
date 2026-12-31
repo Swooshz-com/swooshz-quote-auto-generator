@@ -6,6 +6,11 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const textConstant = name => source.match(new RegExp(`^const ${name} = "(.*)";$`, "m"))[1];
+const SIDE_PANEL_SEQUENCE = JSON.parse(source.match(/^const SIDE_PANEL_SEQUENCE = (.*);$/m)[1]);
+// Upload whose files and details are saved: its Next only asks to start the analysis.
+const UPLOAD_NEXT = ["withQuoteStepLoading", "goToNextSidePanel", "advanceUploadStep", "goOnFromUpload"];
+const UPLOAD_ALREADY_SAVED = { renderMessages() {}, pendingPricingReferenceSelectionChanged: () => false, pricingReferenceChoiceIsOwed: () => false, keptDraftJobForPage: () => null,
+  takePricingReferenceTaxToGoOn: () => false, quoteSessionDraftIsConfirmed: () => true, quoteSessionDraftComparisonKey: () => "", sessionFileRecordsFromDraft: () => [] };
 function extract(name) {
   const match = new RegExp("(?:async )?function " + name + "\\(").exec(source);
   assert(match, "Missing production function " + name);
@@ -166,7 +171,7 @@ async function generationOutputCases() {
       resetCurrentQuoteDraftState:()=>{Object.assign(st,{quoteSessionId:'',lineItems:[],outputRows:[]});},saveSessionState:()=>{pageSaves.push(st.quoteSessionId);},
       // What the opened copy shows is covered in the browser (tests/test_copy_opens_browser.py).
       currentQuoteSessionDraftState:()=>({outputRows:st.outputRows}),renderQuoteStepContents:noop,restoredWorkflowStage:()=> 'completed',setWorkflowStage:noop,
-      restoredQuoteSessionSidePanel:()=> 'output',setSidePanel:panel=>{st.activeSidePanel=panel;},renderQuoteCommercialReviewState:noop,showQuoteFlow:()=>{st.activeAppView='quote';},
+      restoredQuoteSessionSidePanel:()=> 'output',sidePanelBlockReason:()=> '',missingUploadFields:()=>[],setSidePanel:panel=>{st.activeSidePanel=panel;},renderQuoteCommercialReviewState:noop,showQuoteFlow:()=>{st.activeAppView='quote';},
       replacedExchangeRateMessage:()=> '',pricingReferenceTaxChangedMessage:()=> '',quoteSaveConflict:{held:()=>false,report:()=>false},
     });
     if(outcome==='malformed-snapshot')c.applyQuoteSessionSnapshot=actualApplySnapshot;
@@ -412,10 +417,10 @@ async function lifecycleCases() {
   const families = ["images", "customer", "quote_company", "dependency_customer", "dependency_images", "dependency_basis", "basis"];
   let cases = 0;
   for (const family of families) for (const phase of ["ordinary", "cancel_before", "cancel_pending", "pagehide_pending"]) for (const outcome of ["success", "failure", "throw"]) {
-    const f = lifecycleFixture(["withQuoteStepLoading", "advanceCustomerStep", "goToNextSidePanel", "confirmQuoteDependencyChange", "confirmBasis", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows"]);
+    const f = lifecycleFixture(["withQuoteStepLoading", "advanceCustomerStep", "advanceUploadStep", "saveUploadStep", "goOnFromUpload", "goToNextSidePanel", "confirmQuoteDependencyChange", "confirmBasis", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows"]);
     const { context: c, state, elements } = f;
     const panel = family.replace("dependency_", "");
-    const panels = ["images", "customer", "quote_company", "basis", "output"];
+    const panels = SIDE_PANEL_SEQUENCE;
     state.activeSidePanel = panel;
     c.SIDE_PANEL_SEQUENCE = panels;
     c.activeSidePanelIndex = () => panels.indexOf(state.activeSidePanel);
@@ -424,16 +429,18 @@ async function lifecycleCases() {
     c.quoteSessionHasFreshOutputExports = () => false;
     c.ensureClientQuoteSessionId = () => "quote-test";
     c.quoteHasRows = () => true;
-    c.takePricingReferenceTaxToGoOn = () => false;
     c.exchangeRateIsMissing = () => false;
     c.untypedRateOfOneMessage = () => "";
     c.customerStepCheckpointForCurrent = () => ({ sessionId: "quote-test" });
     c.hasReferenceFilesForNavigation = () => true;
-    c.markQuoteSessionDraftSaveStartedAfterCustomerStep = () => { state.quoteSessionDraftSaveStarted = true; };
+    c.markQuoteSessionDraftSaveStarted = () => { state.quoteSessionDraftSaveStarted = true; };
     c.currentQuoteSessionDraftState = () => ({});
     c.safeQuoteSessionId = id => id;
     c.quoteCommercialStrictDataEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    c.pendingPricingReferenceSelectionChanged = () => false;
+    Object.assign(c, UPLOAD_ALREADY_SAVED, { quoteSessionDraftIsConfirmed: () => false });
+    c.uploadBlockReason = () => "";
+    c.missingQuoteCompanyFields = () => [];
+    c.sameCustomerStep = (saved, current) => saved.sessionId === current.sessionId;
     c.saveSessionState = () => {};
     c.updateSidePanelNav = () => {};
     c.hideQuoteDependencyConfirmModal = () => {};
@@ -470,7 +477,6 @@ async function lifecycleCases() {
       return { session_id: "quote-test" };
     }
     c.saveQuoteSessionDraftState = family === "basis" ? async () => ({ session_id: "quote-test" }) : operation;
-    c.startQuoteSessionDraftSaveAfterCustomerStep = operation;
     c.refreshLineItemsFromServer = async () => ({ ok: Boolean(await operation()), data: {} });
     if (phase === "cancel_before") f.beforeunload();
     const pending = family.startsWith("dependency_") ? c.confirmQuoteDependencyChange() : c.goToNextSidePanel();
@@ -516,8 +522,9 @@ async function lifecycleCases() {
   await c.fetchCompanyProfileExport("profile-test");
   c.finishDashboardOperation(); assert.equal(cleared, 1); assert.equal(logged, 3);
   assert.equal((await c.jsonFromResponse(abortedBody, { persistSession: false })).page_unloading, true);
-  const mode = lifecycleFixture(["withQuoteStepLoading", "goToNextSidePanel"]);
-  mode.beforeunload(); mode.state.activeSidePanel = "quote_company";
+  const mode = lifecycleFixture(UPLOAD_NEXT);
+  Object.assign(mode.context, UPLOAD_ALREADY_SAVED);
+  mode.beforeunload(); mode.state.activeSidePanel = "images";
   await mode.context.goToNextSidePanel(); assert(mode.calls.includes("analysis_choice"));
   mode.state.activeSidePanel = "output"; const before = mode.calls.length;
   await mode.context.goToNextSidePanel(); assert.equal(mode.calls.length, before);
@@ -587,8 +594,11 @@ async function lifecycleCases() {
     calls.length = 0;
     c.quoteDependencyChangesForNext = () => [];
     state.activeSidePanel = "quote_company";
-    await c.goToNextSidePanel();
-    assert.deepEqual(calls, ["analysis_choice"]);
+    const { context: upload, calls: uploadCalls } = fixture(UPLOAD_NEXT);
+    upload.state.activeSidePanel = "images";
+    Object.assign(upload, UPLOAD_ALREADY_SAVED);
+    await upload.goToNextSidePanel();
+    assert.deepEqual(uploadCalls, ["analysis_choice"], "Upload, already saved, asks to start the analysis");
     calls.length = 0;
     state.activeSidePanel = "basis";
     let release, settled = false;
@@ -801,8 +811,8 @@ async function lifecycleCases() {
     assert.equal(openedUrls.length, 2);
   } else if (mode === "ack") {
     for (const panel of ["images", "quote_company"]) {
-      const { context: c, state, elements } = fixture(["withQuoteStepLoading", "goToNextSidePanel"]);
-      const panels = ["images", "customer", "quote_company", "basis", "output"];
+      const { context: c, state, elements } = fixture(["withQuoteStepLoading", "advanceUploadStep", "saveUploadStep", "goOnFromUpload", "goToNextSidePanel"]);
+      const panels = SIDE_PANEL_SEQUENCE;
       c.SIDE_PANEL_SEQUENCE = panels;
       c.activeSidePanelIndex = () => panels.indexOf(state.activeSidePanel);
       c.setSidePanel = (next) => { state.activeSidePanel = next; return true; };
@@ -811,7 +821,9 @@ async function lifecycleCases() {
       let requests = 0, fail = true;
       const save = async () => { requests++; if (fail) { state.quoteSessionLoadError = "Could not be saved. Reference: ERR-1234ABCD."; return null; } return { session_id: "quote-test" }; };
       c.saveQuoteSessionDraftState = save;
-      c.startQuoteSessionDraftSaveAfterCustomerStep = save;
+      Object.assign(c, UPLOAD_ALREADY_SAVED, { quoteSessionDraftIsConfirmed: () => false,
+        ensureClientQuoteSessionId: () => "quote-test", readPricingReferencesBeforeChoice: async () => {}, uploadBlockReason: () => "", markQuoteSessionDraftSaveStarted() {} });
+      state.outputRows = [];
       state.activeSidePanel = panel;
       assert.equal(await c.goToNextSidePanel(), false);
       assert.equal(state.activeSidePanel, panel, "failed Next save must restore its source step");
@@ -819,7 +831,7 @@ async function lifecycleCases() {
       assert.equal(requests, 1);
       fail = false;
       assert.equal(await c.goToNextSidePanel(), true);
-      assert.equal(state.activeSidePanel, panel === "images" ? "customer" : "basis");
+      assert.equal(state.activeSidePanel, panel === "images" ? "basis" : "output");
       assert(elements.excelGeneratingModal.hidden && !state.isPreparingOutput);
       assert.equal(requests, 2, "one retry must produce one save");
     }
@@ -837,7 +849,7 @@ async function lifecycleCases() {
     c.safeQuoteSessionId = (id) => id;
     c.currentBrowserRecoveryScope = () => "synthetic-scope";
     c.currentPricingReference = () => ({ digest_sha256: "sha256:" + "a".repeat(64) });
-    c.customerDetailsBlockReason = () => "";
+    c.missingCustomerFields = () => [];
     c.quoteCommercialReviewRequired = () => false;
     state.quoteSessionId = "quote-test";
     state.pricingReferenceId = "reference-test";
@@ -852,7 +864,7 @@ async function lifecycleCases() {
     assert.equal(JSON.stringify(c.customerStepCheckpointForCurrent()), before);
     details.client.address = "Different Street Singapore";
     assert.notEqual(JSON.stringify(c.customerStepCheckpointForCurrent()), before);
-    c.customerDetailsBlockReason = () => "missing";
+    c.missingCustomerFields = () => ["Client name"];
     assert.equal(c.customerStepCheckpointForCurrent(), null);
   } else throw Error("Unknown mode");
   console.log(JSON.stringify({ mode, status: "PASS" }));

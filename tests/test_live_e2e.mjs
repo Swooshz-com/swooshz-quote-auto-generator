@@ -1184,7 +1184,7 @@ test("every size a byte budget adds is bounded by something the page cannot rais
 });
 
 // The lock facts on a page with the app's own names (webapp/static/app.js) and its strict compare.
-test("the Quote Basis lock facts name every checkpoint difference and why the current checkpoint is unavailable", async () => {
+test("the Customer step facts name every checkpoint difference and why the current checkpoint is unavailable", async () => {
   const { chromium } = await import("playwright");
   const source = await fs.readFile(path.join(root, "webapp", "static", "app.js"), "utf8");
   const cut = (from) => source.slice(source.indexOf(from), source.indexOf("\n}\n", source.indexOf(from)) + 3);
@@ -1203,12 +1203,12 @@ test("the Quote Basis lock facts name every checkpoint difference and why the cu
         window.safeQuoteSessionId = (value) => value;
         window.currentBrowserRecoveryScope = () => "scope";
         window.currentPricingReference = () => (${JSON.stringify(reference)});
-        window.customerDetailsBlockReason = () => "";
+        window.missingCustomerFields = () => [];
         window.quoteCommercialReviewRequired = () => false;
         window.pendingPricingReferenceSelectionChanged = () => false;
-        window.sidePanelBlockReason = () => "Click Next in Customer to save this step before continuing.";
+        window.stepUnfinishedReason = () => "Click Next in Customer to save this step before continuing.";
       </script>`);
-      return rehearsalCheck.basisLockFacts(page);
+      return rehearsalCheck.customerStepFacts(page);
     };
     const saved = '{ recoveryScope: "a", customer: { project: { title: "t" } } }';
     const copyOnly = await facts(saved, '{ recoveryScope: "b", customer: { project: { title: "t" } } }');

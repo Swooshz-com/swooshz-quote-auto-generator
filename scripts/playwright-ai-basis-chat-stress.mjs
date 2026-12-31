@@ -528,16 +528,7 @@ async function main() {
     }
     await page.locator("#imageIntake").waitFor({ state: "visible" });
     await seedQuoteDraftFromTestFixture(page);
-    await page.locator("#sideNextButton", { hasText: "Next: Customer" }).click();
-    await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 15000 });
-    if (!(await page.locator("#showName").inputValue()).trim()) {
-      await page.locator("#showName").fill("Synthetic Expo");
-    }
-
-    await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
-    await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
-    await page.waitForFunction(() => customerStepCheckpointIsCurrent(), null, { timeout: 15000 });
-    await page.locator("#sideNextButton").click();
+    await page.locator("#sideNextButton", { hasText: "Start Analysis" }).click();
     await page.locator("#analysisConfirmModal:not([hidden])").waitFor({ timeout: 15000 });
     const quoteListLoadsBeforeAnalysis = quoteListLoads.length;
     await page.locator("#analysisConfirmStartButton").click();
@@ -743,6 +734,14 @@ async function main() {
     }
     await page.locator("#sideNextButton:not(.is-disabled)").waitFor({ timeout: 15000 });
     await page.locator("#sideNextButton").click();
+    await page.locator("#customerDetailsPanel.is-active").waitFor({ timeout: 15000 });
+    if (!(await page.locator("#showName").inputValue()).trim()) {
+      await page.locator("#showName").fill("Synthetic Expo");
+    }
+    await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
+    await page.locator("#quoteCompanyPanel.is-active").waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => customerStepCheckpointIsCurrent(), null, { timeout: 15000 });
+    await page.locator("#sideNextButton", { hasText: "Next: Output" }).click();
     await page.locator("#outputSidePanel.is-active").waitFor({ timeout: 15000 });
     const quotedPriceSelector = '.output-unit-price-cell[data-output-edit-field="unit_price_override"][data-output-denomination="quote"]';
     const pendingUnitPriceCells = page.locator('#pricingMatchesBody ' + quotedPriceSelector, { hasText: "???" });

@@ -289,7 +289,7 @@ async function emptied() {
   // Nothing changed since: there is nothing to confirm, and the page says what to do.
   await run.openPanel(page, "basis");
   const asked = watchPrices(page);
-  await run.confirm(page);
+  await run.confirm(page, { goOn: false });
   const nothingLeft = page.getByText("Every row was deleted in Output, so there is nothing to confirm. To bring a row back, change its line on Quote Basis, or X the line and tick it again.");
   await nothingLeft.first().waitFor({ state: "visible", timeout: 15000 });
   await idle(page);
@@ -379,6 +379,7 @@ async function deletedAgain() {
     same(sizes((await confirmAgain(on)).rows), { carpet: 36, table: 2, cabinet: 3 }, "a row deleted again after Reset Draft is back" + (on === copy ? " on a copy" : ""));
   }
   await copy.context().close();
+  await run.moveTo(page, `198.51.100.${++browsers}`);
   // A line X'd and ticked after its last deletion still brings its row back.
   await tagAll(page, ["chair"], "Exclude");
   await tagAll(page, ["chair"]);
@@ -397,6 +398,7 @@ async function deletedAgain() {
     "with every row of a reopened quote deleted, more than the changed line's row is back, or it is not named");
   const excel = (await workbookText(page, "deleted-again.xlsx")).filter(([, quantity]) => Number(quantity) > 0);
   assert(excel.length === 1 && excel[0][0].includes("carpet tile") && excel[0][1] === "40", "the Excel holds rows staff deleted", excel);
+  await run.moveTo(page, `198.51.100.${++browsers}`);
   // On such a reopened quote with one row deleted and brought back by its line, a second deletion of it counts too.
   await tagAll(page, ["table"], "Exclude");
   await tagAll(page, ["table"]);
@@ -434,9 +436,9 @@ async function lost() {
     await says("the first dialog");
     await closeDialog(page);
     const version = await saved();
-    await run.openPanel(page, "customer");
+    await run.openPanel(page, "images");
     await page.locator("#sideNextButton").click();
-    await says("Next on Customer");
+    await says("Next on Upload");
     await page.route(DETAIL, (route) => (route.request().method() === "GET" ? route.abort("connectionreset") : route.continue()));
     await page.locator("#reopenQuoteButton").click();
     await says("a Reopen that fails");

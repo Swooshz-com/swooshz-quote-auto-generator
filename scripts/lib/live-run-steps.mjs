@@ -252,7 +252,7 @@ function mustBeForCustomers(words, file, texts = []) {
 }
 
 // A new quote with the four files and the picked price list, saved up to Quote Company.
-async function startQuote(kit, app, number, priceList) {
+async function startQuote(kit, app, priceList) {
   const { page } = app;
   const files = await kit.files(app);
   await app.home();
@@ -263,10 +263,9 @@ async function startQuote(kit, app, number, priceList) {
   const shown = await page.locator("#fileList .file-item").evaluateAll((items) => items.map((item) => [item.querySelector("strong").innerText.trim(), item.querySelectorAll("button[data-remove-image]").length]));
   must(JSON.stringify(shown) === JSON.stringify(files.map(({ name }) => [name, 1])), "not every file is listed by its name with a remove button", shown.length);
   must((await app.text("#imageUploadStatus")) === `${files.length} new reference files added.`, "the page does not say that the files were added");
-  await app.next("customer");
   const saved = await priceLists(kit.admin);
   const listed = await page.locator("#profileSelect option:not([value=''])").allTextContents();
-  must(listed.sort().join("\n") === saved.map(({ label }) => label).sort().join("\n"), "Customer does not list the workspace's price lists", [listed.length, saved.length]);
+  must(listed.sort().join("\n") === saved.map(({ label }) => label).sort().join("\n"), "Upload does not list the workspace's price lists", [listed.length, saved.length]);
   const list = priceList ? page.locator("#profileSelect option").filter({ hasText: priceList }) : page.locator("#profileSelect option:not([disabled]):not([value=''])").first();
   const value = await list.getAttribute("value");
   await page.locator("#profileSelect").selectOption(value);
@@ -280,20 +279,36 @@ async function startQuote(kit, app, number, priceList) {
     must(shown.join() === basis.join(), "Reference basis does not show the price list's currency and tax", shown);
   };
   await mustShowBasis();
-  const typed = { ...CUSTOMER, "#projectNumberEditor": number, "#quoteDate": new Date().toISOString().slice(0, 10) };
-  await app.fill(typed);
-  await app.next("quote_company");
+  // Start Analysis saves the quote before it asks; Cancel leaves it on Upload.
+  await page.locator("#sideNextButton").click();
+  await page.locator("#analysisConfirmModal.is-open").waitFor();
+  await page.locator("#analysisConfirmCancelButton").click();
+  await page.locator("#analysisConfirmModal").waitFor({ state: "hidden" });
+  await app.idle();
   const id = await app.quoteId();
   const { pricing_reference: used, draft_state: { quoteDetails: details } } = await app.server(id);
   must(used.id === picked.id && used.source === picked.source, "the quote does not use the picked price list");
-  const unsaved = Object.entries(typed).filter(([box, words]) => SAVED_AS[box].reduce((part, key) => part?.[key], details) !== words).map(([box]) => box);
-  must(!unsaved.length, "the Customer step is not saved on the server", unsaved);
   must(details.currency === picked.currency && taxWords(details.tax) === taxWords(picked.tax), "the quote is not saved with the price list's currency and tax", [details.currency, details.tax]);
   // The page writes Reference basis anew once the price list is the quote's.
-  await app.panel("customer");
   await mustShowBasis();
-  await app.panel("quote_company");
-  return { quote: id, own_price_list: Boolean(priceList), files: files.length, basis, boxes_saved: Object.keys(typed).length };
+  return { quote: id, own_price_list: Boolean(priceList), files: files.length, basis };
+}
+
+// Customer, where Confirm leads: filled in and saved with Next.
+async function fillCustomer(kit, app, id, number, words = {}) {
+  await app.panel("customer");
+  const typed = { ...CUSTOMER, "#projectNumberEditor": number, "#quoteDate": new Date().toISOString().slice(0, 10), ...words };
+  await app.fill(typed);
+  await app.next("quote_company");
+  const { draft_state: { quoteDetails: details } } = await app.server(id);
+  const unsaved = Object.entries(typed).filter(([box, value]) => SAVED_AS[box].reduce((part, key) => part?.[key], details) !== value).map(([box]) => box);
+  must(!unsaved.length, "the Customer step is not saved on the server", unsaved);
+  return { boxes_saved: Object.keys(typed).length };
+}
+
+async function fillLogo(kit, app) {
+  await app.page.locator("#headerLogoInput").setInputFiles((await kit.files(app))[0]);
+  await app.page.locator("#headerLogoPreview img").waitFor();
 }
 
 // Signed out, before each sign-in.
@@ -351,11 +366,10 @@ async function openViewOnly(app) {
 const onQuoteCompany = (seat) => [
   step(seat, "QC-02", "Save a company profile: a name is needed, and the same name asks first", async (kit, app) => {
     const { page } = app;
-    kit.need("draft", "the run's new quote");
+    kit.need("confirmed", "the run's quote in another currency, confirmed");
     const name = kit.named("company");
     await app.fill(COMPANY);
-    await page.locator("#headerLogoInput").setInputFiles((await kit.files(app))[0]);
-    await page.locator("#headerLogoPreview img").waitFor();
+    await fillLogo(kit, app);
     await app.saveProfileAs("");
     must((await app.text("#profileNameError")) === "Enter a reusable profile name before saving.", "a profile with no name is not refused");
     await app.nameProfile(name);
@@ -677,25 +691,21 @@ const onFinishedQuote = (seat) => [
   }, { skips: { "DB-09": "a stale file that is still kept, the link of a stale PDF" } }),
 ];
 
-// A quote in another currency than its price list's, with its company typed in, not loaded, and a Quote Basis made up with no
+const ofStep = (boxes, panel) => Object.fromEntries(Object.entries(boxes).filter(([box]) => (box in CUSTOMER) === (panel === "customer")));
+
+// A quote in another currency than its price list's, with its company loaded from a profile, and a Quote Basis made up with no
 // AI: what an analysis may not give, and what each sign-in must see.
-// meanwhile: what else is done while the quote waits at Quote Basis.
-const onMadeUpBasis = (seat, meanwhile = []) => [
+// meanwhile: what else is done while the quote waits at Quote Basis. profiles: at Quote Company, before the run's profile.
+const onMadeUpBasis = (seat, { meanwhile = [], profiles = [] } = {}) => [
   step(seat, "QB-09", "With no AI: Confirm refuses an unanswered question, an undecided line and a blank quantity", async (kit, app) => {
     const { page } = app;
     const list = kit.need("priceList", "the run's price list");
-    if (seat === "admin") await startQuote(kit, app, `T-${kit.tag}-2`, list);
+    if (seat === "admin") await startQuote(kit, app, list);
     else await app.openQuote(kit.need("draft", "the run's staff quote"));
-    await app.panel("customer");
+    await app.panel("images");
     await page.locator("#quoteCurrency").selectOption(CURRENCY);
     await page.locator("#quoteExchangeRate").fill(String(RATE));
     await page.locator("#quoteExchangeRate").press("Tab");
-    const typed = (panel) => Object.fromEntries(Object.entries({ ...COMPANY, ...FORMULAS }).filter(([box]) => (box in CUSTOMER) === (panel === "customer")));
-    await app.fill(typed("customer"));
-    await app.next("quote_company");
-    await app.fill(typed("quote_company"));
-    await page.locator("#headerLogoInput").setInputFiles((await kit.files(app))[0]);
-    await page.locator("#headerLogoPreview img").waitFor();
     const refused = (reason) => app.confirmRefused(reason && `This step is blocked. ${reason} Code: NEEDS_INPUT.`);
     await app.giveBasis(MADE_UP, [{ id: "test-question", question: "TEST: which two sides are open?", answer: "", status: "open" }]);
     const said = [await refused("Answer all clarification questions before confirming quotation basis.")];
@@ -729,13 +739,33 @@ const onMadeUpBasis = (seat, meanwhile = []) => [
     await app.tickAll();
     const wanted = [["test-sized-note", 2], ["test-no-size", 1], [SERVICE, 1], ["standard-waste-disposal", 1]];
     for (const { id: line, quantity } of MADE_UP) if (quantity) wanted.push([line, Number((await app.lineNow(await app.lineOf(line))).quantity)]);
-    const [rows, boxes] = await app.boxesDuring(() => app.confirmBasis());
+    const [rows, boxes] = await app.boxesDuring(() => app.confirmBasis({ toOutput: false }));
     must(boxes.some((box) => box.startsWith("Preparing Output|")), "the box Preparing Output did not show", boxes);
-    await mustBeInTheTable(app, rows);
     must(rows.length === wanted.length && wanted.every(([line, quantity]) => rows.some((row) => row.id === line && row.quantity === quantity && row.unit)), "Output does not have the lines that were confirmed", rows.map((row) => [row.id, row.quantity]));
     must(["test-sized-note", "test-no-size"].every((line) => rows.find((row) => row.id === line).unit === "nos"), "a size without a unit of the list is not in nos");
+    kit.have.confirmed = id;
+    return { rows: rows.length, no_size: "1 nos", opens: "Customer" };
+  }),
+  step(seat, "CU-07", "The Customer step of that quote, with words that look like formulas", async (kit, app) => {
+    const seen = await fillCustomer(kit, app, kit.need("confirmed", "the run's quote in another currency, confirmed"), `T-${kit.tag}-${seat}`, ofStep(FORMULAS, "customer"));
+    return seen;
+  }),
+  ...profiles,
+  ...onQuoteCompany(seat),
+  step(seat, "QC-02", "Load that profile, type terms and notes that look like formulas, and go on to Output", async (kit, app) => {
+    const { page } = app;
+    const id = kit.need("confirmed", "the run's quote in another currency, confirmed");
+    await app.pickProfile(kit.need("profile", "the run's company profile"));
+    await page.locator("#loadPresetButton").click();
+    await page.waitForTimeout(400);
+    if (await page.locator("#confirmProfileLoadButton").isVisible()) await page.locator("#confirmProfileLoadButton").click();
+    await app.idle();
+    await app.fill(ofStep(FORMULAS, "quote_company"));
+    await app.next("output");
+    const rows = await app.rows();
+    await mustBeInTheTable(app, rows);
     kit.have.output ??= id;
-    return { rows: rows.length, no_size: "1 nos" };
+    return { rows: rows.length };
   }),
   ...onListPrices(seat),
   step(seat, "OUT-05 OUT-07 RU-07", "abc and -5 are refused as a price, Use reference price brings the list's back, and a row with no price holds the Excel and the PDF", async (kit, app) => {
@@ -882,47 +912,19 @@ export const CORE_STEPS = [
     await app.closeSettings();
     return { says: "now use the run's template" };
   }, { skips: "the keyboard, a built-in price list, the names in the list, the box once the template is deleted" }),
-  step("admin", "UP-02 CU-01 CU-07", "A new quote: four kinds of file, a price list, the Customer step saved", async (kit, app) => {
-    const seen = await startQuote(kit, app, `T-${kit.tag}`, kit.have.priceList);
+  step("admin", "UP-02 CU-01", "A new quote: four kinds of file and a price list", async (kit, app) => {
+    const seen = await startQuote(kit, app, kit.have.priceList);
     kit.have.draft = seen.quote;
     return seen;
   }),
-  ...onQuoteCompany("admin"),
-  step("staff", "UP-02 CU-01 CU-07", "Staff: a new quote with four kinds of file, the Customer step saved", async (kit, app) => {
-    const seen = await startQuote(kit, app, `T-${kit.tag}-S`, kit.have.priceList);
+  step("staff", "UP-02 CU-01", "Staff: a new quote with four kinds of file and a price list", async (kit, app) => {
+    const seen = await startQuote(kit, app, kit.have.priceList);
     kit.have.draft = seen.quote;
     return seen;
   }),
-  step("staff", "QC-04", "Staff: a profile of their own, which an admin does not see, and a shared one they cannot delete", async (kit, app) => {
-    const { page } = app;
-    kit.need("draft", "the run's staff quote");
-    const name = kit.named("own company");
-    await app.fill(COMPANY);
-    await app.saveProfileAs(name);
-    await app.profileSaved();
-    const seen = await kit.admin.page.request.get(`${app.window.baseUrl}/api/profiles`);
-    must(seen.status() === 200 && !(await seen.text()).includes(name), "an admin sees a staff member's own profile");
-    const shared = await page.evaluate((own) => state.companyProfiles.filter((profile) => profile.label !== own && profile.permissions?.canDelete === false).map((profile) => profile.id)[0] ?? null, name);
-    if (shared) {
-      await page.locator("#presetSelect").selectOption(await page.evaluate((id) => companyProfileOptionValue(id), shared));
-      await page.locator("#profileActionsMenuButton").click();
-      must(await page.locator("#deletePresetButton").isDisabled(), "staff can delete a shared profile");
-      await page.keyboard.press("Escape");
-    }
-    await app.pickProfile(name);
-    await app.deleteProfile();
-    must((await app.profileOption(name).count()) === 0, "the deleted profile is still listed");
-    return { shared_profile_tried: Boolean(shared) };
-  }, { skips: "a shared profile, where shared_profile_tried is false" }),
-  ...onQuoteCompany("staff"),
   step("admin", "AN-02", "Start Analysis asks first, and Cancel starts nothing", async (kit, app) => {
     const { page } = app;
     kit.need("draft", "the run's new quote");
-    await app.pickProfile(kit.need("profile", "the run's company profile"));
-    await page.locator("#loadPresetButton").click();
-    await page.waitForTimeout(400);
-    if (await page.locator("#confirmProfileLoadButton").isVisible()) await page.locator("#confirmProfileLoadButton").click();
-    await app.idle();
     const before = kit.sent("POST /api/jobs");
     await page.locator("#sideNextButton").click();
     await page.locator("#analysisConfirmModal.is-open").waitFor();
@@ -976,10 +978,21 @@ export const CORE_STEPS = [
     const id = kit.need("quote", "the run's analysed quote");
     await app.panel("basis");
     await app.decideAll();
-    const rows = await app.confirmBasis();
+    const rows = await app.confirmBasis({ toOutput: false });
     must(rows.length > 0 && rows.every((row) => row.quantity > 0 && row.unit), "a row has no quantity or unit");
+    kit.have.decided = id;
+    return { rows: rows.length, opens: "Customer" };
+  }),
+  step("admin", "CU-07", "The Customer step, then the company typed in and saved as a profile, which an Excel needs, and on to Output", async (kit, app) => {
+    const id = kit.need("decided", "the run's analysed quote, confirmed");
+    const seen = await fillCustomer(kit, app, id, `T-${kit.tag}`);
+    await app.fill(COMPANY);
+    await fillLogo(kit, app);
+    await app.saveProfileAs(kit.named("first company"));
+    await app.profileSaved();
+    await app.next("output");
     kit.have.output = id;
-    return { rows: rows.length };
+    return seen;
   }),
   ...onListPrices("admin", "RU-08 PR-08"),
   ...onOutput("admin"),
@@ -1043,7 +1056,7 @@ export const CORE_STEPS = [
   ...onMadeUpBasis("admin"),
   ...onFiles("admin", "typed", Object.values(FORMULAS)),
   onTotals("admin", "typed"),
-  ...onMadeUpBasis("staff", [step("admin", "DB-02 DB-15", "Staff's quote at Quote Basis, for the admin: who made it, view only, and Next says why not", async (kit, app) => {
+  ...onMadeUpBasis("staff", { meanwhile: [step("admin", "DB-02 DB-15", "Staff's quote at Quote Basis, for the admin: who made it, view only, and Next says why not", async (kit, app) => {
     const theirs = kit.as("staff").need("typed", "the run's staff quote");
     const { staff } = kit.seats;
     const ids = async (seat) => (await quoteList(seat)).map((quote) => quote.session_id);
@@ -1063,6 +1076,7 @@ export const CORE_STEPS = [
     must((await app.text("body")).includes("View only: this quote was made by another staff member. You can read every step and download its files, but not change it."), "the quote does not say that it is view only");
     const on = await app.controlsOn(["images", "customer", "quote_company", "basis"]);
     must(on === 0, "a view-only quote can be changed", on);
+    await app.panel("quote_company");
     must((await app.page.locator("#sideNextButton").getAttribute("aria-disabled")) === "true", "Next is not greyed");
     const said = [];
     for (let press = 0; press < 2; press += 1) {
@@ -1076,7 +1090,27 @@ export const CORE_STEPS = [
     must(said.every((words) => words === "This step is blocked. This quote has no Output yet. Code: STATE_CONFLICT."), "Next does not say why it stops", said);
     must(kit.sent("POST /api/quote-sessions") === saves, "looking at the quote saved it");
     return { quotes_listed: cards.length, made_by: "the staff sign-in", note: "View only", controls_on: on, said: said[0], saves: 0 };
-  }), ...onQuantities("staff")]),
+  }), ...onQuantities("staff")], profiles: [step("staff", "QC-04", "Staff: a profile of their own, which an admin does not see, and a shared one they cannot delete", async (kit, app) => {
+    const { page } = app;
+    kit.need("confirmed", "the run's staff quote, confirmed");
+    const name = kit.named("own company");
+    await app.fill(COMPANY);
+    await app.saveProfileAs(name);
+    await app.profileSaved();
+    const seen = await kit.admin.page.request.get(`${app.window.baseUrl}/api/profiles`);
+    must(seen.status() === 200 && !(await seen.text()).includes(name), "an admin sees a staff member's own profile");
+    const shared = await page.evaluate((own) => state.companyProfiles.filter((profile) => profile.label !== own && profile.permissions?.canDelete === false).map((profile) => profile.id)[0] ?? null, name);
+    if (shared) {
+      await page.locator("#presetSelect").selectOption(await page.evaluate((id) => companyProfileOptionValue(id), shared));
+      await page.locator("#profileActionsMenuButton").click();
+      must(await page.locator("#deletePresetButton").isDisabled(), "staff can delete a shared profile");
+      await page.keyboard.press("Escape");
+    }
+    await app.pickProfile(name);
+    await app.deleteProfile();
+    must((await app.profileOption(name).count()) === 0, "the deleted profile is still listed");
+    return { shared_profile_tried: Boolean(shared) };
+  }, { skips: "a shared profile, where shared_profile_tried is false" })] }),
   ...onOutput("staff"),
   onTotals("staff", "typed"),
   ...onFiles("staff", "typed", Object.values(FORMULAS)),

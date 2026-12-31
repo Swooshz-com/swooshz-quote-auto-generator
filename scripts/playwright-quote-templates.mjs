@@ -599,7 +599,7 @@ try {
   step("Quote Company has no template control for an admin");
   await page.locator("#pricingReferenceCloseButton").click();
   await page.locator("#newQuoteButton").click();
-  // The step bar keeps Quote Company locked until images are uploaded; the card does not need them.
+  // The step bar keeps Quote Company locked until the basis is confirmed; the card does not need it.
   await page.evaluate(() => setSidePanel("quote_company", { force: true }));
   await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
   assert.equal(await page.locator("#quoteTemplateSelect").count(), 0);

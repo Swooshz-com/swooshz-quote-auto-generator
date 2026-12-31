@@ -211,8 +211,16 @@ try {
   }
 
   // Customer: the format shows in the date box, and B, I and U do not lie over the words being typed.
+  await size({ width: 1280, height: 900 });
+  await run.tag(page, "thing", "Exclude");
+  await run.tag(page, "vinyl", "Exclude");
+  await run.tickOpenLines(page);
+  await run.confirm(page, { goOn: false });
+  await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 60000 });
+  await flow.idle();
+  await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
+  await page.locator("#projectTitleEditor").fill(TITLE);
   await size(PHONE);
-  await run.openPanel(page, "customer");
   await page.locator("#quoteDate").click();
   for (const command of ["bold", "italic", "underline"]) await page.locator(`[data-date-format-command="${command}"]`).click();
   const dateLook = await page.locator("#quoteDate").evaluate((box) => { const look = getComputedStyle(box); return [look.fontWeight, look.fontStyle, look.textDecorationLine].join(" "); });
@@ -336,31 +344,28 @@ try {
     await page.waitForFunction((name) => state.activeSidePanel === name && !appIsBusy(), step, { timeout: 30000 });
   };
   await next("quote_company");
+  await run.fillCompany(page);
   const header = await page.locator("#headerDetailsEditor").innerText();
   await page.locator("#headerDetailsEditor").fill("");
   await refusedNext("Header details empty", PHONE, "quote_company", "#headerDetailsEditor");
   await page.locator("#headerDetailsEditor").fill(header);
   // Every detail a blocked step can name has its box, big enough to see, found as the page finds it.
   const boxless = {};
-  for (const [step, list] of [["customer", "missingCustomerFields"], ["quote_company", "missingQuoteCompanyFields"]]) {
+  for (const [step, list, count] of [["images", "missingUploadFields", 2], ["customer", "missingCustomerFields", 9], ["quote_company", "missingQuoteCompanyFields", 9]]) {
     await run.openPanel(page, step);
-    Object.assign(boxless, await page.evaluate((list) => {
+    Object.assign(boxless, await page.evaluate(([list, count]) => {
       const named = [...String(globalThis[list]).matchAll(/missing\.push\("([^"]+)"\)/g)].map((match) => match[1]);
-      if (named.length < 9) return { [list]: `only ${named.length} details found` };
+      if (named.length < count) return { [list]: `only ${named.length} details found` };
       return Object.fromEntries(named.map((name) => [name, BlockedStepMessage.boxesNamedIn?.(name).map((box) => box.getBoundingClientRect()) || []])
         .filter(([, boxes]) => boxes.length !== 1 || boxes[0].width < 20 || boxes[0].height < 20));
-    }, list));
+    }, [list, count]));
   }
   check("every detail a blocked step names has its box", !Object.keys(boxless).length, boxless);
   await flow.idle();
 
   // Output: all five steps, the logo, prices and amounts.
   await size({ width: 1280, height: 900 });
-  await next("basis");
-  await run.tag(page, "thing", "Exclude");
-  await run.tag(page, "vinyl", "Exclude");
-  await run.tickOpenLines(page);
-  await run.confirm(page);
+  await next("output");
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
   await flow.idle();
   await size(PHONE);

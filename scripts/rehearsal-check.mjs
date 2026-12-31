@@ -672,7 +672,8 @@ async function pressAndSave(run, button, there) {
   if (end !== "there") throw new Error(`${button} did not lead to ${there} (${end}). ${await stepBlockReason(run, before)}`);
 }
 
-async function createQuoteDraft(run, images, projectNumber) {
+// A new quote left on Upload: its booth render and its pricing reference.
+async function createQuoteDraft(run, images) {
   const wait = quoteSaveWaitMs(run.trace.saveTimes, Date.now());
   if (wait > 0) {
     run.result.quote_save_waits_ms.push(wait);
@@ -686,8 +687,22 @@ async function createQuoteDraft(run, images, projectNumber) {
   await page.locator("#imageIntake").waitFor({ state: "visible", timeout: 15000 });
   await page.locator("#imageInput").setInputFiles({ name: "rehearsal-booth-render.png", mimeType: "image/png", buffer: images.render });
   await page.locator("#fileList .file-item").filter({ hasText: "rehearsal-booth-render.png" }).waitFor({ state: "visible", timeout: 15000 });
-  await pressAndSave(run, "#sideNextButton", "#customerDetailsPanel.is-active");
   await page.locator("#profileSelect").selectOption({ label: PACK_LABEL });
+  // Start Analysis saves the new quote and then asks; Cancel starts nothing, so no AI is called.
+  await pressAndSave(run, "#sideNextButton", "#analysisConfirmModal:not([hidden])");
+  await page.locator("#analysisConfirmCancelButton").click();
+  await pressAndSave(run, "#topbarBrandButton", "#quoteDashboardPanel.is-active");
+  // The page opens the dashboard only once the whole quote is saved: any save of this quote counts, and the server says what it holds.
+  const saved = await waitUntil(() => [...run.trace.saves].reverse().find((item) => item.sequence > start && item.status === 200
+    && item.body?.quote_session?.session_id), "the new quote's save", 30000);
+  const sessionId = saved.body.quote_session.session_id;
+  assert((await quoteSession(run, sessionId)).draft_files?.length === 1, "The new quote lost its booth render.");
+  return sessionId;
+}
+
+// Customer and Quote Company, which open once Quote Basis is confirmed, up to Output.
+async function finishDetails(run, sessionId, images, projectNumber) {
+  const page = run.page;
   for (const [selector, value] of [
     ["#clientNameEditor", CUSTOMER], ["#clientAttentionEditor", "Rehearsal Review Team"],
     ["#clientTitleEditor", "Synthetic Project Lead"], ["#clientAddressEditor", "Synthetic address"],
@@ -712,21 +727,13 @@ async function createQuoteDraft(run, images, projectNumber) {
     ["#companyTitleEditor", "Project Manager"], ["#companyDateLabelEditor", "Date:"],
     ["#personLabelEditor", "Name:"], ["#stampLabelEditor", STAMP_LABEL], ["#dateLabelEditor", "Date:"],
   ]) await page.locator(selector).fill(value);
-  await pressAndSave(run, "#topbarBrandButton", "#quoteDashboardPanel.is-active");
-  // The page opens the dashboard only once the whole quote is saved. On a slow browser the save that follows the logo may have
-  // sent it all before the click, which then sends nothing: any save of this quote counts, and the server says what it holds.
-  const saved = await waitUntil(() => [...run.trace.saves].reverse().find((item) => item.sequence > start && item.status === 200
-    && item.body?.quote_session?.session_id
-    && item.payload?.draft_state?.quoteDetails?.company?.name === COMPANY
-    && item.payload?.draft_state?.quoteDetails?.signature?.company_signatory === SIGNATORY
-    && (!companyOption || item.payload?.quote_company_profile?.id === companyOption)), "the new quote's saved details and company profile", 30000);
-  const sessionId = saved.body.quote_session.session_id;
+  await pressAndSave(run, "#sideNextButton", "#outputSidePanel.is-active");
   const readback = await quoteSession(run, sessionId);
   assert(readback.customer_summary?.customer_name === CUSTOMER, "The new quote lost its customer details.");
   const { company = {}, signature = {}, quote_text: words = {} } = readback.draft_state?.quoteDetails || {};
   assert(company.name === COMPANY && signature.company_signatory === SIGNATORY && words.stamp_label === STAMP_LABEL,
     "The new quote lost its company details.");
-  return sessionId;
+  assert(!companyOption || readback.quote_company_profile?.id === companyOption, "The new quote lost its company profile.");
 }
 
 // Why the page did not go on: codes and counts only, never quote text.
@@ -829,7 +836,7 @@ async function waitForJob(run, type, fromIndex, timeoutMs) {
   });
 }
 
-async function confirmAndGenerate(run, sessionId, fixture, { pdf: makePdf = true } = {}) {
+async function confirmAndGenerate(run, sessionId, fixture, images, projectNumber, { pdf: makePdf = true } = {}) {
   await reopenQuote(run, sessionId);
   const page = run.page;
   await page.locator("#sideNextButton").waitFor({ state: "visible", timeout: 15000 });
@@ -837,7 +844,7 @@ async function confirmAndGenerate(run, sessionId, fixture, { pdf: makePdf = true
   const normalizationsBefore = run.trace.normalizations.length;
   await page.locator("#sideNextButton").click();
   const normalization = await waitUntil(() => run.trace.normalizations[normalizationsBefore], "basis confirmation", 30000).catch(async (error) => {
-    const reason = await page.evaluate(() => [basisConfirmBlockReason(), missingDetailFields().join(", ")].filter(Boolean).join("; ")).catch(() => "");
+    const reason = await page.evaluate(() => basisConfirmBlockReason()).catch(() => "");
     throw new Error(`${error.message} ${reason}`.trim());
   });
   assert(normalization.status === 200 && normalization.body?.status === "normalized", "Basis confirmation failed.");
@@ -845,6 +852,8 @@ async function confirmAndGenerate(run, sessionId, fixture, { pdf: makePdf = true
     const row = (normalization.body.line_items || []).find((line) => line.pricing_keyword === item.id);
     assert(row && Number(row.catalog_unit_price) === item.price, "A confirmed line lost its catalogue price.");
   }
+  await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 30000 });
+  await finishDetails(run, sessionId, images, projectNumber);
   await page.locator("#pricingMatchesBody tr").nth(fixture.items.length - 1).waitFor({ state: "visible", timeout: 20000 });
 
   const xlsxJobs = run.trace.jobs.length;
@@ -951,7 +960,7 @@ async function reopenSeed(run, seed) {
   });
   await run.step("draft quote reopens", async () => {
     const readback = await quoteSession(run, seed.draft_session_id);
-    assert(readback.customer_summary?.customer_name === CUSTOMER, "The draft quote lost its customer details.");
+    assert(readback.draft_files?.length === 1, "The draft quote lost its booth render.");
     assert(readback.status?.quote_generated !== true, "The draft quote is marked generated.");
     await reopenQuote(run, seed.draft_session_id);
   });
@@ -959,11 +968,11 @@ async function reopenSeed(run, seed) {
 
 async function newGeneratedQuote(run, images, fixture, label, { pdf = true } = {}) {
   const projectNumber = `REH-${Date.now().toString(36).toUpperCase()}`;
-  const sessionId = await run.step(`${label}: create quote`, () => createQuoteDraft(run, images, projectNumber));
+  const sessionId = await run.step(`${label}: create quote`, () => createQuoteDraft(run, images));
   await run.step(`${label}: deterministic basis`, () => seedBasis(run, sessionId, fixture));
   const files = pdf ? "XLSX and PDF" : "XLSX only";
   const artifacts = await run.step(`${label}: confirm and generate ${files}`, async () => {
-    const value = await confirmAndGenerate(run, sessionId, fixture, { pdf });
+    const value = await confirmAndGenerate(run, sessionId, fixture, images, projectNumber, { pdf });
     run.lastArtifacts = value;
     return { xlsx_sha256: value.xlsx.sha256, pdf_sha256: value.pdf?.sha256 ?? null };
   });
@@ -997,8 +1006,7 @@ export function settleAnalysis(budget, usd, { job = null, error = null }) {
 }
 
 async function aiAnalysis(run, images) {
-  const projectNumber = `REH-AI-${Date.now().toString(36).toUpperCase()}`;
-  const sessionId = await createQuoteDraft(run, images, projectNumber);
+  const sessionId = await createQuoteDraft(run, images);
   await reopenQuote(run, sessionId).catch(() => {});
   const jobsBefore = run.trace.jobs.length;
   run.budget.admit("AI image analysis");
@@ -1190,9 +1198,9 @@ async function walkQuote(run, sessionId) {
   assert(page.bad_blocks === 0, `${page.bad_blocks} block(s) lack exactly one tick-all and one X.`);
   assert(page.empty_booth_boxes === 0, "A Detected booth box is empty.");
   assert(page.missing_quantity_boxes === 0, `${page.missing_quantity_boxes} line(s) with no quantity have no quantity box.`);
-  // Pass A: why each walked quote's Quote Basis is locked, so the agent UAT knows which locks to expect.
+  // Pass A: why each walked quote's later steps wait for Next in Customer, so the agent UAT knows which to expect.
   // A view-only quote has no lock: every step opens and nothing on it can be changed.
-  if (run.options.downloadFiles && !detail.view_only) detail.basis_lock = await basisLockFacts(run.page);
+  if (run.options.downloadFiles && !detail.view_only) detail.customer_step = await customerStepFacts(run.page);
   return { ...detail, ...page };
 }
 
@@ -1357,12 +1365,12 @@ export function saveStub(run, readback, stubbed) {
 const QUOTE_SAVE_ROUTES = new Set([WHOLE_QUOTE_SAVE_ROUTE, LINE_SAVE_ROUTE]);
 const stubbedQuoteSaves = (stubbed) => stubbed.filter((entry) => entry.method === "POST" && QUOTE_SAVE_ROUTES.has(entry.path)).length;
 
-// The app's own reason for a Quote Basis lock that only Next in Customer clears.
+// The app's own reason for a lock that only Next in Customer clears.
 const CUSTOMER_NEXT_LOCK = "Click Next in Customer to save this step before continuing.";
 
-// Why Quote Basis is locked on the reopened quote, read from the app's own checkpoint
-// functions: reason codes and checkpoint field names only, never their values.
-export async function basisLockFacts(page) {
+// Whether Quote Basis is locked on the reopened quote, and why Quote Company and Output wait for Next in Customer, read
+// from the app's own checkpoint functions: reason codes and checkpoint field names only, never their values.
+export async function customerStepFacts(page) {
   const facts = await page.evaluate((customerNextLock) => {
     const button = document.querySelector("#quoteBasisButton");
     const saved = state.customerStepCheckpoint;
@@ -1387,12 +1395,12 @@ export async function basisLockFacts(page) {
       !currentBrowserRecoveryScope() && "recovery_scope",
       !currentPricingReference() && "pricing_reference",
       Boolean(currentPricingReference()) && !PRICING_REFERENCE_DIGEST_RE.test(String(currentPricingReference().digest_sha256 || "")) && "reference_digest",
-      Boolean(customerDetailsBlockReason()) && "customer_details",
+      missingCustomerFields().length > 0 && "customer_details",
       quoteCommercialReviewRequired() && "commercial_review",
     ].filter(Boolean);
     return {
-      locked: Boolean(button?.disabled || button?.classList.contains("is-locked")),
-      customer_next: sidePanelBlockReason("basis") === customerNextLock,
+      basis_locked: Boolean(button?.disabled || button?.classList.contains("is-locked")),
+      customer_next: stepUnfinishedReason("customer", "Output") === customerNextLock,
       saved_checkpoint: isPlainObject(saved),
       differs,
       current_unavailable: unavailable,
@@ -1407,34 +1415,15 @@ export async function basisLockFacts(page) {
   return { ...facts, copy_only: copyOnly };
 }
 
-// Opens Quote Basis on the reopened quote as a user would, and records why it was locked.
-// The copy of live runs with its own session secret, so the browser recovery scope in every
-// saved Customer checkpoint differs there and Quote Basis opens locked: a user then presses
-// Next in Customer, whose save the probe's stub answers. The lock is recorded, never skipped.
-// Any other lock (a Customer field that also differs, a missing checkpoint, a pending pricing
-// reference) would lock the quote on live too, so it fails the probe with its facts.
-// `facts.basis_lock` is filled before anything can fail, so a failed probe keeps the lock's facts.
-async function openQuoteBasis(page, stubbed, facts) {
-  const lock = facts.basis_lock = { ...(await basisLockFacts(page)), unlocked_by: null, next_saves: 0 };
-  if (lock.locked) {
-    // Worded so the facts never follow "secret:", which the sensitive-fixture scan blocks.
-    assert(lock.copy_only, `Quote Basis is locked beyond what the copy's own session key causes, facts ${JSON.stringify(lock)}`);
-    await page.locator("#customerDetailsButton").click();
-    await page.waitForFunction(() => state.activeSidePanel === "customer", null, { timeout: 30000 });
-    // Next would ask to confirm changed inputs and clear the quote's results: not what this measures.
-    const changes = await page.evaluate(() => quoteDependencyChangesForNext());
-    if (changes.length) lock.next_would_confirm = changes;
-    assert(changes.length === 0, `Next in Customer would ask to confirm changed ${changes.join(", ")}: ${JSON.stringify(lock)}`);
-    // The quote saves the Next press itself caused, answered by the stub.
-    const savesBefore = stubbedQuoteSaves(stubbed);
-    await page.locator("#sideNextButton").click();
-    const moved = await page.waitForFunction(() => state.activeSidePanel === "quote_company" && !state.customerStepCheckpointSaveBusy, null, { timeout: 30000 }).then(() => true, () => false);
-    lock.next_saves = stubbedQuoteSaves(stubbed) - savesBefore;
-    const after = await basisLockFacts(page);
-    if (!moved || after.locked) lock.after_next = after;
-    assert(moved && !after.locked, `Next in Customer did not unlock Quote Basis: ${JSON.stringify(after)}`);
-    lock.unlocked_by = "customer_next";
-  }
+// Opens Quote Basis on the reopened quote as a user would. The copy of live runs with its own session secret, so the browser
+// recovery scope in every saved Customer checkpoint differs there, and Quote Company and Output wait for Next in Customer.
+// A saved checkpoint that differs in anything else would lock them on live too, so it fails the probe with its facts.
+// `facts.customer_step` is filled before anything can fail, so a failed probe keeps them.
+async function openQuoteBasis(page, facts) {
+  const step = facts.customer_step = await customerStepFacts(page);
+  assert(!step.basis_locked, `Quote Basis is locked, facts ${JSON.stringify(step)}`);
+  // Worded so the facts never follow "secret:", which the sensitive-fixture scan blocks.
+  assert(!step.customer_next || !step.saved_checkpoint || step.copy_only, `Output is locked beyond what the copy's own session key causes, facts ${JSON.stringify(step)}`);
   await page.locator("#quoteBasisButton").click();
 }
 
@@ -1463,7 +1452,7 @@ async function clickBudgetOnQuote(run, sessionId) {
     await waitForDashboardQuote(run, page, sessionId, "attached", 30000);
     assert(await page.evaluate((id) => modifyDashboardQuote(id), sessionId) === true, "The quote did not reopen for the click probe.");
     // A reopened quote may open on another panel: open Quote Basis as a user would.
-    await openQuoteBasis(page, stubbed, facts);
+    await openQuoteBasis(page, facts);
     await page.locator("#basisReviewSurface li[data-basis-key]").first().waitFor({ state: "visible", timeout: 30000 });
     const check = (ok, message, detail) => { if (!ok) facts.failures.push(scrubText(message + (detail === undefined ? "" : ": " + JSON.stringify(detail)))); };
     await probeOpenQuote(page, { quotePosts, facts, check, draftLimit: openedDraftLimit(readback.draft_state) });
@@ -1525,7 +1514,7 @@ export async function runChecks(options, playwright) {
         else company = await run.step("company profile", () => seedCompanyProfile(run));
         const published = await newGeneratedQuote(run, images, fixture, "published quote");
         const excelOnly = await newGeneratedQuote(run, images, fixture, "Excel-only quote", { pdf: false });
-        const draftId = await run.step("draft quote", () => createQuoteDraft(run, images, `REH-DRAFT-${Date.now().toString(36).toUpperCase()}`));
+        const draftId = await run.step("draft quote", () => createQuoteDraft(run, images));
         run.skip("damaged pricing reference", "No app route creates a damaged pack; the fail-closed message stays covered by the unit tests.");
         run.result.seed = {
           pricing_reference_id: pack.pricing_reference_id,

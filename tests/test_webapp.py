@@ -5505,7 +5505,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(result["line_items"][0]["description"], "Workspace fallback item")
         self.assertEqual(result["line_items"][0]["quantity"], 36)
 
-    def test_hosted_draft_missing_workspace_profile_fails_closed_without_bundled_defaults(self):
+    def test_hosted_draft_missing_workspace_profile_goes_on_without_starter_lines_or_bundled_defaults(self):
         tmp_path = test_temp_root() / f"hosted-draft-missing-profile-{time.time_ns()}"
         database_url = f"sqlite:///{(tmp_path / 'sqag-storage.sqlite3').as_posix()}"
         env = isolated_env(
@@ -5538,9 +5538,8 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             storage.save_pricing_reference(workspace_pricing_reference("workspace-pricing"))
             result = webapp.draft_quote_basis(payload, auth_session=auth_session)
 
-        self.assertEqual(result["status"], "blocked")
-        self.assertEqual(result["errors"], [webapp.PROFILE_SELECTION_ERROR_MESSAGE])
-        self.assertNotIn("line_items", result)
+        self.assertEqual((result["status"], result["source"]), ("drafted", "openai"))
+        self.assertEqual(result["line_items"], [])
 
     def test_protected_draft_job_missing_remote_ai_is_blocked_not_degraded(self):
         payload = valid_payload()
@@ -7973,7 +7972,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         with mock.patch.object(webapp, "profile_defaults_source_for_payload", return_value=profile) as source:
             prompt = draft_prompt(payload)
 
-        source.assert_called_once()  # A missing or foreign profile is still refused before any prompt.
+        source.assert_not_called()  # Not even read for it: the analysis comes before the Quote Company step (#732).
         for marked in ("Marked Label", "Marked description", "Marked Generator", "marked-profile"):
             self.assertNotIn(marked, prompt)
         self.assertTrue(prompt.startswith("Analyze the uploaded reference images and quote context for a quotation."))
@@ -13100,18 +13099,21 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(brief["company"]["logo_data_url"], "")
         self.assertTrue(any("Header logo" in error for error in errors))
 
-    def test_create_draft_job_requires_complete_quote_details_before_ai(self):
+    def test_only_a_file_asks_for_complete_quote_details(self):
+        # The analysis is the second step, before the Customer and Quote Company steps are filled in (#732).
         payload = valid_payload()
         payload["client"]["address"] = ""
         payload["project_number"] = ""
 
-        with mock.patch.object(webapp, "draft_quote_basis") as draft:
-            result = webapp.create_job("draft", payload)
-
-        self.assertEqual(result["status"], "blocked")
-        self.assertIn("Client address", result["errors"][0])
-        self.assertIn("Project number", result["errors"][0])
-        draft.assert_not_called()
+        for job_type in ("draft", "basis_chat"):
+            with self.subTest(job=job_type):
+                self.assertIsNone(webapp.quote_job_admission(copy.deepcopy(payload), job_type)[1])
+        for job_type in ("generate", "generate_pdf"):
+            with self.subTest(job=job_type), mock.patch.object(webapp, "run_job_worker") as worker:
+                result = webapp.create_job(job_type, copy.deepcopy(payload))
+                self.assertEqual(result["status"], "blocked")
+                self.assertEqual(result["errors"], ["Fill quote details before continuing: Client address, Project number."])
+                worker.assert_not_called()
 
     def test_create_draft_job_publishes_completed_result(self):
         ai_draft = {
@@ -13721,7 +13723,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         prompt = draft_prompt(payload)
 
         self.assertIn('"source": "default"', prompt)
-        self.assertIn("Do not derive booth dimensions from the quotation title", prompt)
+        self.assertIn("Do not derive booth dimensions from any title shown in the references", prompt)
         # The server adds its own default-size reminder under Detected booth (#334).
         self.assertIn("The booth itself is never a quote line", prompt)
         self.assertNotIn("must appear as a Confirm line", prompt)
@@ -13791,7 +13793,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         content = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))["input"][0]["content"]
         input_files = [item for item in content if item.get("type") == "input_file"]
         uploaded_images = [item for item in content if item.get("type") == "input_image" and item.get("detail") == "high"]
-        self.assertEqual(input_files[0]["filename"], "synthetic-deck.pdf")
+        self.assertEqual(input_files[0]["filename"], "reference-1.pdf")
         self.assertEqual(input_files[0]["file_data"], synthetic_pdf())
         self.assertEqual(len(uploaded_images), 2)
 
@@ -13826,7 +13828,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         content = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))["input"][0]["content"]
         input_files = [item for item in content if item.get("type") == "input_file"]
         high_detail_images = [item for item in content if item.get("type") == "input_image" and item.get("detail") == "high"]
-        self.assertEqual(input_files[0]["filename"], "synthetic-deck.pdf")
+        self.assertEqual(input_files[0]["filename"], "reference-1.pdf")
         self.assertEqual(input_files[0]["file_data"], synthetic_pdf())
         self.assertEqual(
             [item["image_url"] for item in high_detail_images],
@@ -13859,7 +13861,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         input_files = [item for item in content if item.get("type") == "input_file"]
         uploaded_images = [item for item in content if item.get("type") == "input_image" and item.get("detail") == "high"]
         self.assertEqual(len(input_files), 1)
-        self.assertEqual(input_files[0]["filename"], "synthetic-deck.pdf")
+        self.assertEqual(input_files[0]["filename"], "reference-1.pdf")
         self.assertEqual(input_files[0]["file_data"], synthetic_pdf())
         self.assertEqual(len(uploaded_images), 1)
 
@@ -13888,7 +13890,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         input_files = [item for item in content if item.get("type") == "input_file"]
         uploaded_images = [item for item in content if item.get("type") == "input_image" and item.get("detail") == "high"]
         self.assertEqual(len(input_files), 1)
-        self.assertEqual(input_files[0]["filename"], "synthetic-deck.pdf")
+        self.assertEqual(input_files[0]["filename"], "reference-1.pdf")
         self.assertEqual(len(uploaded_images), 2)
         self.assertEqual(uploaded_images[-1]["image_url"],
                          webapp.ai_image_copy_for_upload(base64.b64decode(synthetic_image("JPEG").partition(",")[2])))
@@ -15948,6 +15950,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
                     "draft_state": {
                         "outputRows": [{"description": "Edited output row", "quantity": 2}],
                         "workflowStage": "completed",
+                        "basisConfirmed": True,
                         "quoteCommercialReview": durable_missing_snapshot_review(),
                         "activeSidePanel": "output",
                         "analysisFindings": [{"text": "Synthetic visible finding"}],
@@ -18939,7 +18942,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("&& !state.isRecoveryScopeTransitioning", js)
         self.assertIn("quoteSessionHasFreshOutputExports", js)
         self.assertIn("&& quoteSessionHasFreshOutputExports()", js)
-        self.assertIn("markQuoteSessionDraftSaveStartedAfterCustomerStep", js)
+        self.assertIn("function markQuoteSessionDraftSaveStarted(", js)
         self.assertIn("quoteSessionRestoredSessionId", js)
         self.assertIn("rememberRestoredQuoteSessionBaseline", js)
         self.assertIn("currentQuoteSessionIsRestoredFromDashboard", js)
@@ -18953,9 +18956,9 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("requestedSessionId = ensureClientQuoteSessionId()", js)
         self.assertIn("currentQuoteSessionPayload({ ...options, sessionId: requestedSessionId })", js)
         self.assertIn("activeAppView", js)
-        self.assertIn("startQuoteSessionDraftSaveAfterCustomerStep", js)
+        self.assertIn("async function saveUploadStep(", js)
         self.assertIn("options.includeDraftState === true && quoteSessionDraftStateCanSave()", js)
-        quote_detail_change_body = js.split("function handleQuoteDetailFieldChange", 1)[1].split("async function startQuoteSessionDraftSaveAfterCustomerStep", 1)[0]
+        quote_detail_change_body = js.split("function handleQuoteDetailFieldChange", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("quoteCommercialFieldChanged(event.target)", quote_detail_change_body)
         self.assertIn("markOutputRowsDirty();", quote_detail_change_body)
         self.assertIn("queueQuoteSessionDraftStateSave", quote_detail_change_body)
@@ -18963,15 +18966,14 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         add_images_body = js.split("async function addImagesFromFiles", 1)[1].split("function removeImageAt", 1)[0]
         self.assertNotIn("ensureQuoteSession", add_images_body)
         next_panel_body = js.split("async function goToNextSidePanel", 1)[1].split("function handleQuoteBasisClick", 1)[0]
-        self.assertIn('nextPanel === "customer"', next_panel_body)
-        self.assertIn("startQuoteSessionDraftSaveAfterCustomerStep", next_panel_body)
+        self.assertIn('if (state.activeSidePanel === "images") return await advanceUploadStep();', next_panel_body)
         self.assertIn("saveQuoteSessionDraftState", next_panel_body)
         wire_events_body = js.split("function wireEvents", 1)[1].split("function renderQuoteDashboard", 1)[0]
         self.assertIn("saveQuoteSessionDraftStateAfterPanelMove(panelName)", wire_events_body)
         start_new_quote_body = js.split("async function startNewQuote()", 1)[1].split("function resetCurrentQuoteDraftState()", 1)[0]
         self.assertIn("clearSessionState", start_new_quote_body)
         self.assertIn("resetCurrentQuoteDraftState", start_new_quote_body)
-        self.assertNotIn("markQuoteSessionDraftSaveStartedAfterCustomerStep", start_new_quote_body)
+        self.assertNotIn("markQuoteSessionDraftSaveStarted", start_new_quote_body)
         self.assertNotIn("quoteDraftShouldPersistToDashboard()", start_new_quote_body)
         self.assertNotIn("saveQuoteSessionDraftState", start_new_quote_body)
         self.assertNotIn("saveCurrentQuoteSession", start_new_quote_body)
@@ -19357,7 +19359,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertNotIn("Koncept World", html)
         self.assertNotIn('id="regenerateAnalysisButton"', html)
         self.assertIn("Start Analysis", js)
-        self.assertIn("Fill Customer and Quote Company before AI analysis", js)
+        self.assertNotIn("before AI analysis", js)
         self.assertNotIn('id="assistantSubtitle"', html)
         self.assertNotIn('id="chatPrompt"', html)
         self.assertNotIn('id="chatForm"', html)
@@ -19634,7 +19636,7 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn(".pricing-reference-panel", css)
         self.assertIn(".pricing-reference-source-badge", css)
         self.assertIn(".pricing-reference-heading", css)
-        self.assertIn(".pricing-reference-heading {\n  display: flex;", css)
+        self.assertIn(".pricing-reference-heading {\n  display: contents;", css)
         self.assertIn(".company-preset-heading {\n  display: flex;", css)
         self.assertIn("flex-direction: column;\n  flex-wrap: wrap;\n  align-items: flex-start;", css)
         self.assertIn("gap: 8px;\n  width: 100%;", css)
@@ -19696,10 +19698,9 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("if (appIsBusy()) return;", js)
         self.assertIn("state.isPreparingOutput", js)
         self.assertIn("await loadProfiles();", js)
-        self.assertIn("Complete Customer details before starting analysis", js)
-        self.assertIn("Complete Quote Company details before starting analysis", js)
-        self.assertIn("Complete Customer details before opening Quote Company", js)
-        self.assertIn('if (step === "quote_company") return startAnalysisBlockReason();', js)
+        self.assertIn('missingDetailsReason("Complete Upload details", missingUploadFields())', js)
+        self.assertNotIn("details before starting analysis", js)
+        self.assertIn('if (step === "images") return quoteHasDerivedResults() ? uploadBlockReason({ pressed: true }) : startAnalysisBlockReason({ pressed: true });', js)
         self.assertNotIn("|| (isBasisStep ? basisBlockReason : sidePanelBlockReason(nextPanel))", js)
         self.assertIn('elements.sideNextButton.setAttribute("aria-disabled"', js)
         self.assertIn('elements.sideNextButton.classList.add("primary-button")', js)
@@ -19785,10 +19786,10 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("[hidden]", css)
         self.assertIn("sidePanelBlockReason", js)
         self.assertIn("Add reference files before opening this step.", js)
-        self.assertIn("Complete Customer and Quote Company details before opening Output", js)
+        self.assertIn("Complete Customer and Quote Company details before generating quotation", js)
         self.assertNotIn('pricingBlockReason.replace("opening Pricing", "opening Output")', js)
-        self.assertIn("Click Start Analysis from Quote Company before opening Quote Basis.", js)
-        self.assertIn("Confirm Quotation Basis before opening Output.", js)
+        self.assertIn("Click ${uploadNextName()} in Upload before opening Quote Basis.", js)
+        self.assertIn("Confirm Quotation Basis before opening ${opening}.", js)
         self.assertIn("Resolve all review lines before confirming quotation basis.", js)
         self.assertIn('querySelectorAll("button[data-side-panel]")', js)
         self.assertNotIn('querySelectorAll("[data-side-panel]")', js)
@@ -19827,7 +19828,9 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         apply_reference_body = js.split("function applyPendingPricingReferenceSelection()", 1)[1].split("function handleProfileSelectionChange()", 1)[0]
         profile_change_body = js.split("function handleProfileSelectionChange()", 1)[1].split("function buildPayload(options = {})", 1)[0]
         next_panel_body = js.split("async function goToNextSidePanel", 1)[1].split("function handleQuoteBasisClick", 1)[0]
-        quote_company_next_body = next_panel_body.split('if (state.activeSidePanel === "quote_company") {', 1)[1].split('if (state.activeSidePanel === "basis") {', 1)[0]
+        upload_save_body = js.split("async function saveUploadStep(", 1)[1].split("\nasync function ", 1)[0]
+        upload_next_body = js.split("async function advanceUploadStep()", 1)[1].split("\nasync function ", 1)[0]
+        upload_goes_on_body = js.split("function goOnFromUpload()", 1)[1].split("\n}", 1)[0]
         self.assertIn("loadDefaultProfilePreset({ silent: true })", initial_values_body)
         self.assertNotIn("state.pricingReferenceId =", profile_change_body)
         self.assertNotIn("clearGeneratedQuoteState();", profile_change_body)
@@ -19837,11 +19840,14 @@ assert.strictEqual(referenceFileTypeLabel(stalePdf), "PDF");
         self.assertIn("clearGeneratedQuoteState();", apply_reference_body)
         self.assertIn("persistLastPricingReferenceSelection();", apply_reference_body)
         self.assertIn('state.activeSidePanel === "customer"', next_panel_body)
-        self.assertIn("applyPendingPricingReferenceSelection();", next_panel_body)
-        self.assertIn("requestStartAnalysis();", quote_company_next_body)
-        self.assertIn("quoteHasDerivedResults()", quote_company_next_body)
-        self.assertIn('setSidePanel("basis"', quote_company_next_body)
-        self.assertIn("saveQuoteSessionDraftState", quote_company_next_body)
+        self.assertIn('setSidePanel("output"', next_panel_body)
+        self.assertIn("return await advanceUploadStep();", next_panel_body)
+        self.assertIn("applyPendingPricingReferenceSelection();", upload_save_body)
+        self.assertIn("saveQuoteSessionDraftState", upload_save_body)
+        self.assertIn("withQuoteStepLoading(saveUploadStep) === true ? goOnFromUpload() : false", upload_next_body)
+        self.assertIn("requestStartAnalysis()", upload_goes_on_body)
+        self.assertIn("quoteHasDerivedResults()", upload_goes_on_body)
+        self.assertIn('setSidePanel("basis"', upload_goes_on_body)
         self.assertIn('id="quoteDependencyConfirmModal"', html)
         self.assertIn("quoteDependencyChangesForNext()", next_panel_body)
         self.assertNotIn("loadDefaultProfilePreset", profile_change_body)
@@ -19883,7 +19889,7 @@ const firstImage = {
   session_file_key: "first-key",
 };
 const state = {
-  activeSidePanel: "customer",
+  activeSidePanel: "images",
   images: [firstImage],
   blockingClarificationQuestions: [],
   originalAnalysisSnapshot: null,
@@ -19906,7 +19912,7 @@ eval([
   "pendingPricingReferenceSelection",
   "quoteHasDerivedResults",
   "analyzedReferenceFileSignature",
-  "referenceFilesChangedSinceAnalysis",
+  "referenceFilesDifferFromResults", "referenceFilesChangedSinceAnalysis",
   "pendingPricingReferenceSelectionChanged",
   "quoteDependencyChangesForNext",
 ].map(extractFunction).join("\n"));
@@ -19923,10 +19929,10 @@ assert.deepStrictEqual(quoteDependencyChangesForNext(), []);
 elements.profileSelect.value = "local::reference-b";
 state.pricingReferenceSelectionIntent = { id: "reference-b", source: "local" };
 assert.deepStrictEqual(quoteDependencyChangesForNext(), ["pricing_reference"]);
-// A pick stays while staff look at Upload, and only Next on Customer takes it (#443).
-state.activeSidePanel = "images";
-assert.deepStrictEqual(quoteDependencyChangesForNext(), []);
+// Only Next on Upload takes a pick, no later step (#443).
 state.activeSidePanel = "customer";
+assert.deepStrictEqual(quoteDependencyChangesForNext(), []);
+state.activeSidePanel = "images";
 
 elements.profileSelect.value = "bundled::reference-a";
 state.pricingReferenceSelectionIntent = null;
@@ -20048,7 +20054,7 @@ eval([
   "referenceFileSignatureIsStrong",
   "quoteHasDerivedResults",
   "analyzedReferenceFileSignature",
-  "referenceFilesChangedSinceAnalysis",
+  "referenceFilesDifferFromResults", "referenceFilesChangedSinceAnalysis",
   "quoteCompanyPresentationSignature",
   "invalidateGeneratedExportsForPresentationChange",
   "invalidateGeneratedExportsIfPresentationChanged",
@@ -20372,7 +20378,7 @@ assert.strictEqual(navUpdates, 2);
 
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
-    def test_static_dependency_confirmation_does_not_chain_start_analysis(self):
+    def test_static_dependency_confirmation_saves_upload_once_then_asks_to_analyse(self):
         node = require_node(self)
 
         script = r"""
@@ -20399,9 +20405,14 @@ function extractAsyncFunction(name) {
 
 const state = {
   pendingQuoteDependencyChanges: ["pricing_reference"],
-  activeSidePanel: "quote_company",
+  activeSidePanel: "images",
+  outputRows: [],
 };
 let routedPanel = "";
+const asked = [];
+function quoteHasDerivedResults() { return false; }
+async function saveUploadStep() { return Boolean(await saveQuoteSessionDraftState()); }
+async function goOnFromUpload() { asked.push(saveCalls); }
 let nextCalls = 0;
 let saveCalls = 0;
 function appIsBusy() { return false; }
@@ -20424,10 +20435,12 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
   await confirmQuoteDependencyChange();
   // The chosen reference is taken as the server has it now (PR 656 G2 L6).
   assert.deepStrictEqual(referenceSteps, ["read", "apply"]);
-  assert.strictEqual(routedPanel, "quote_company");
-  assert.strictEqual(state.activeSidePanel, "quote_company");
+  assert.strictEqual(routedPanel, "images");
+  assert.strictEqual(state.activeSidePanel, "images");
   assert.strictEqual(nextCalls, 0);
   assert.strictEqual(saveCalls, 1);
+  // The old results are gone: staff are asked once, after the save.
+  assert.deepStrictEqual(asked, [1]);
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
@@ -20703,7 +20716,7 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
         self.assertIn("Signature", html)
         self.assertNotIn("Customer Section", html)
         self.assertNotIn("Quotation Company Section", html)
-        self.assertIn("Load images, complete Customer and Quote Company, then start analysis to review the draft here.", js)
+        self.assertIn("Add reference files on Upload, then press Start Analysis there to review the draft here.", js)
         self.assertIn("grid-template-areas", css)
         self.assertIn('"rail"', css)
         self.assertIn('"workspace"', css)
@@ -20722,18 +20735,17 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
         self.assertLess(html.index('id="clearQuoteCompanyButton"'), html.index('id="quoteCompanyPanel"'))
         self.assertGreater(html.index('id="profileSelect"'), html.index('id="imageInput"'))
         self.assertLess(html.index('id="profileSelect"'), html.index('id="clientName"'))
-        self.assertIn("setDetailsDrawer", js)
         self.assertNotIn("setSideDrawer", js)
         self.assertIn("setSidePanel", js)
         self.assertIn("SIDE_PANEL_SEQUENCE", js)
-        self.assertIn('SIDE_PANEL_SEQUENCE = ["images", "customer", "quote_company", "basis", "output"]', js)
-        self.assertIn('basis: ["Quote Basis", "Confirm Draft", "Review the drafted basis', js)
+        self.assertIn('SIDE_PANEL_SEQUENCE = ["images", "basis", "customer", "quote_company", "output"]', js)
+        self.assertIn('basis: ["Confirm Draft", "Review the drafted basis', js)
         self.assertNotIn('pricing: ["Pricing", "Price Review", "Catalog matches', js)
-        self.assertIn('output: ["Output", "Editable Pricing", "Review quotation rows', js)
+        self.assertIn('output: ["Editable Pricing", "Review quotation rows', js)
         self.assertIn('setSidePanel("basis", { force: true })', js)
         self.assertIn("goToNextSidePanel", js)
         self.assertIn("Confirm Quotation Basis", js)
-        self.assertNotIn("Next: Output", js)
+        self.assertIn('quote_company: "Next: Output"', js)
         self.assertIn("addImagesFromFiles", js)
         self.assertIn("currentGenerator", js)
         self.assertNotIn("generatorType", js)
@@ -20781,9 +20793,8 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
         static_dir = ROOT / "webapp" / "static"
         js = (static_dir / "app.js").read_text(encoding="utf-8")
 
-        self.assertIn('if (step === "quote_company") return startAnalysisBlockReason();', js)
-        self.assertIn('if (panelName === "quote_company")', js)
-        self.assertIn('customerDetailsBlockReason("Complete Customer details before opening Quote Company")', js)
+        self.assertIn('if (step === "images") return quoteHasDerivedResults() ? uploadBlockReason({ pressed: true }) : startAnalysisBlockReason({ pressed: true });', js)
+        self.assertIn("missingDetailsReason(`Complete Customer details before opening ${opening}`, missingCustomerFields())", js)
         self.assertNotIn('isAnalysisStep ? startAnalysisBlockReason()', js)
         self.assertNotIn("sidePanelBlockReason(nextPanel))", js)
 
@@ -20794,7 +20805,6 @@ const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 
-globalThis.generationProfileIdForPayload = () => "synthetic-profile"; globalThis.NO_COMPANY_PROFILE_REASON = "";
 function extractFunction(name) {
   const marker = `function ${name}(`;
   const start = source.indexOf(marker);
@@ -20842,6 +20852,7 @@ const state = {
   workflowStage: "needs_images",
   basisConfirmed: false,
   aiFailed: false,
+  analysisFindings: [],
   blockingClarificationQuestions: [],
   headerLogo: { data_url: "data:image/jpeg;base64,/9j/4AAQ" },
   isAnalysisRunning: false,
@@ -20876,6 +20887,12 @@ let checkpointVerified = true;
 function customerStepCheckpointIsCurrent() { return checkpointVerified; }
 // A usable rate; the refusal of one that is not is covered by scripts/playwright-reset-draft-confirm.mjs.
 function exchangeRateIsMissing() { return false; }
+function unusedCurrencyReason() { return ""; }
+function pendingPricingReference() { return null; }
+function pendingPricingReferenceSelectionChanged() { return false; }
+function pickedPricingReference() { return null; }
+function currentGenerator() { return { analyzeLabel: "Start Analysis" }; }
+const [SIDE_PANEL_SEQUENCE, SIDE_PANEL_NAMES] = ["SIDE_PANEL_SEQUENCE", "SIDE_PANEL_NAMES"].map((name) => (0, eval)(`(${source.match(new RegExp(`^const ${name} = (.*);$`, "m"))[1]})`));
 for (const name of ["ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON", "REFERENCE_FILES_GONE_REASON"]) {
   globalThis[name] = source.match(new RegExp(`const ${name} = "(.*)";`))[1];
 }
@@ -20892,8 +20909,16 @@ eval([
   "pictureLogoDataUrl",
   "missingQuoteCompanyFields",
   "missingDetailFields",
-  "customerDetailsBlockReason",
-  "quoteCompanyDetailsBlockReason",
+  "missingDetailsReason",
+  "missingUploadFields",
+  "uploadBlockReason",
+  "uploadNextName",
+  "quoteDraftHasAiAnalysis",
+  "quoteDraftHasOutputState",
+  "quoteHasDerivedResults",
+  "revisionNumber",
+  "quoteBasisStepHasContent",
+  "stepUnfinishedReason",
   "referenceFileHasPayload",
   "hasReferenceFilesForNavigation",
   "hasReferenceFilesForAnalysis",
@@ -20932,8 +20957,9 @@ assert.strictEqual(restoredDetails.signature.company_title, "Saved title");
 
 assert.strictEqual(startAnalysisBlockReason(), "Add at least one reference file before starting analysis.");
 state.images = [{ name: "render.jpg", type: "image/jpeg", size: 12, session_file_key: "stored-reference-key" }];
-assert.strictEqual(sidePanelBlockReason("customer"), "");
-assert.strictEqual(sidePanelBlockReason("quote_company"), "");
+const beforeAnalysis = "Confirm Quotation Basis before opening Customer.";
+assert.strictEqual(sidePanelBlockReason("basis"), "Click Start Analysis in Upload before opening Quote Basis.");
+assert.strictEqual(sidePanelBlockReason("customer"), beforeAnalysis);
 assert.strictEqual(
   startAnalysisBlockReason(),
   "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis."
@@ -20945,61 +20971,46 @@ assert.strictEqual(startAnalysisBlockReason(), "");
 picturesAreComing = false;
 state.images = [{ name: "render.jpg", type: "image/jpeg", size: 12, data_url: "data:image/jpeg;base64,ZmFrZQ==" }];
 assert.strictEqual(startAnalysisBlockReason(), "");
-elements.companyDateLabel.value = "";
+// The analysis asks for nothing of Customer or Quote Company (#732).
+const typed = Object.fromEntries(Object.entries(elements).map(([name, box]) => [name, box.value]));
+const { headerLogo } = state;
+for (const box of Object.values(elements)) box.value = "";
+state.headerLogo = null;
 assert.strictEqual(startAnalysisBlockReason(), "");
-elements.dateLabel.value = "";
-assert.strictEqual(startAnalysisBlockReason(), "");
-elements.companyDateLabel.value = "Date:";
-assert.strictEqual(startAnalysisBlockReason(), "");
-elements.companyDateLabel.value = "";
-elements.quoteDate.value = "";
-assert.strictEqual(startAnalysisBlockReason(), "Complete Customer details before starting analysis: Quote date.");
-elements.quoteDate.value = "2026-06-08";
-elements.notesHeading.value = "";
-assert.strictEqual(startAnalysisBlockReason(), "");
-elements.acceptanceText.value = "";
-assert.strictEqual(startAnalysisBlockReason(), "Complete Quote Company details before starting analysis: Acceptance text.");
-elements.clientAddress.value = "";
-assert.strictEqual(
-  sidePanelBlockReason("quote_company"),
-  "Complete Customer details before opening Quote Company: Client address."
-);
-assert.strictEqual(
-  startAnalysisBlockReason(),
-  "Complete Customer details before starting analysis: Client address."
-);
-state.outputRows = [{ description: "Restored output row", quantity: 1 }];
-state.originalOutputRows = [{ description: "Original restored output row", quantity: 1 }];
-state.workflowStage = "completed";
+assert.strictEqual(canStartAnalysis(), true);
+assert.strictEqual(sidePanelBlockReason("customer"), beforeAnalysis);
+for (const [name, value] of Object.entries(typed)) elements[name].value = value;
+state.headerLogo = headerLogo;
+
+// The analysis came and was confirmed: Customer opens, then each step names what is still missing before it.
+state.workflowStage = "basis_review";
+state.lineItems = [{ description: "Synthetic row" }];
+assert.strictEqual(sidePanelBlockReason("basis"), "");
+assert.strictEqual(sidePanelBlockReason("customer"), beforeAnalysis);
 state.basisConfirmed = true;
 assert.strictEqual(sidePanelBlockReason("customer"), "");
 assert.strictEqual(sidePanelBlockReason("quote_company"), "");
-assert.strictEqual(sidePanelBlockReason("basis"), "");
 assert.strictEqual(sidePanelBlockReason("output"), "");
-state.outputRows = [];
-state.originalOutputRows = [];
-state.workflowStage = "needs_images";
-state.basisConfirmed = false;
+for (const [box, name] of [["quoteDate", "Quote date"], ["clientAddress", "Client address"], ["showName", "Show name"]]) {
+  elements[box].value = "";
+  for (const [panel, opening] of [["quote_company", "Quote Company"], ["output", "Output"]]) {
+    assert.strictEqual(sidePanelBlockReason(panel), `Complete Customer details before opening ${opening}: ${name}.`);
+  }
+  assert.strictEqual(sidePanelBlockReason("customer"), "");
+  elements[box].value = typed[box];
+}
 assert.ok(syncCalls > 0, "missing detail checks should sync rich-text sources first");
-elements.clientAddress.value = "10 Sample Street\nSingapore 000010";
-elements.showName.value = "";
-assert.strictEqual(
-  sidePanelBlockReason("quote_company"),
-  "Complete Customer details before opening Quote Company: Show name."
-);
-assert.strictEqual(
-  startAnalysisBlockReason(),
-  "Complete Customer details before starting analysis: Show name."
-);
-elements.showName.value = "Brazil Experience Expo";
-elements.notesHeading.value = "Notes";
-elements.acceptanceText.value = "Accepted by customer";
-assert.strictEqual(startAnalysisBlockReason(), "");
+// Empty labels that a quotation can do without hold nothing back; a missing acceptance text holds Output only.
+for (const box of ["companyDateLabel", "dateLabel", "notesHeading"]) elements[box].value = "";
+assert.strictEqual(sidePanelBlockReason("output"), "");
+elements.acceptanceText.value = "";
+assert.strictEqual(sidePanelBlockReason("output"), "Complete Quote Company details before opening Output: Acceptance text.");
 assert.strictEqual(sidePanelBlockReason("quote_company"), "");
-assert.strictEqual(canStartAnalysis(), true);
+elements.acceptanceText.value = typed.acceptanceText;
 checkpointVerified = false;
 assert.ok(sidePanelBlockReason("quote_company").includes("Click Next in Customer"));
 checkpointVerified = true;
+state.basisConfirmed = false;
 state.workflowStage = "pricing_review";
 state.outputRows = [{ description: "Restored output row", quantity: 1 }];
 state.quoteBasisSections = [];
@@ -21192,7 +21203,7 @@ assert.strictEqual(hasSubmittedQuoteBasis(), false);
         self.assertNotIn("downloadFileIsFresh()", download_handler)
         self.assertIn(".excel-generating-panel", css)
         self.assertNotIn('pricing: ["Pricing", "Price Review", "Catalog matches', js)
-        self.assertIn('output: ["Output", "Editable Pricing", "Review quotation rows', js)
+        self.assertIn('output: ["Editable Pricing", "Review quotation rows', js)
         self.assertIn("/api/jobs", js)
         self.assertIn("pollJob", js)
         self.assertNotIn('id="downloads"', html)
@@ -23976,7 +23987,7 @@ const PRICING_REFERENCE_SOURCES = new Set(["company", "local", "bundled"]);
 const DEFAULT_CURRENCY_LABEL = "SGD";
 const LAST_SELECTION_STORAGE_KEY = "swooshz_last_selection_v1";
 const MISSING_PRICING_REFERENCES_MESSAGE = "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote.";
-const SIDE_PANEL_SEQUENCE = ["images", "customer", "quote_company", "basis", "output"];
+const SIDE_PANEL_SEQUENCE = ["images", "basis", "customer", "quote_company", "output"];
 let savedSelection = null;
 const window = {
   localStorage: {
@@ -23984,7 +23995,7 @@ const window = {
   },
 };
 const state = {
-  activeSidePanel: "customer",
+  activeSidePanel: "images",
   browserRecoveryScope: "scope-a",
   profileId: "",
   pricingReferenceId: "",
@@ -24045,10 +24056,12 @@ function renderPricingReferenceDeleteOptions() {}
 function appIsBusy() { return false; }
 function appBusyTitle() { return "Busy"; }
 function currentGenerator() { return { analyzeLabel: "Start Analysis" }; }
-function sidePanelBlockReason(panelName) { return panelName === "quote_company" && !currentPricingReference() ? "Complete Customer details before opening Quote Company: Quote Pricing Reference." : ""; }
+function sidePanelBlockReason() { return ""; }
 function basisConfirmBlockReason() { return ""; }
-function startAnalysisBlockReason() { return ""; }
-function customerDetailsBlockReason() { return ""; }
+function exchangeRateIsMissing() { return false; }
+function unusedCurrencyReason() { return ""; }
+function quoteHasDerivedResults() { return true; }
+function uploadHasWorkToClear() { return true; }
 function updateDownloadButton() {}
 function activeSidePanelIndex() { return Math.max(0, SIDE_PANEL_SEQUENCE.indexOf(state.activeSidePanel)); }
 function hasReferenceFilesForNavigation() { return state.images.some((image) => image?.data_url || image?.session_file_key || image?.name); }
@@ -24083,7 +24096,7 @@ eval([
   "pricingReferenceChoiceIsOwed", "pickedPricingReference", "shownPricingReferenceValue",
   "nextStepBlockReason",
   "updateSidePanelNav",
-  "customerNextBlockReason",
+  "uploadNextName", "missingDetailsReason", "missingUploadFields", "uploadBlockReason",
   "pendingPricingReference",
   "pendingPricingReferenceSelection",
   "pricingReferenceFromSelectionValue",
@@ -24096,7 +24109,8 @@ assert.ok(optionSelect.innerHTML.includes(MISSING_PRICING_REFERENCES_MESSAGE));
 assert.strictEqual(summary.textContent, MISSING_PRICING_REFERENCES_MESSAGE);
 
 updateSidePanelNav();
-assert.strictEqual(button.textContent, "Next: Quote Company");
+assert.strictEqual(button.textContent, "Next: Quote Basis");
+assert.strictEqual(button.title, MISSING_PRICING_REFERENCES_MESSAGE);
 // Greyed but still pressable, so a press says why (#250).
 assert.strictEqual(button.disabled, false);
 assert.strictEqual(button["aria-disabled"], "true");
@@ -24185,7 +24199,7 @@ function extractFunction(name) {
   throw new Error(`Unclosed function ${name}`);
 }
 
-const SIDE_PANEL_SEQUENCE = ["images", "customer", "quote_company", "basis", "output"];
+const SIDE_PANEL_SEQUENCE = ["images", "basis", "customer", "quote_company", "output"];
 const classList = () => ({ add() {}, remove() {}, toggle() {} });
 const control = () => ({
   hidden: false,
@@ -24231,6 +24245,8 @@ function hasReferenceFilesForNavigation() { return state.images.some((image) => 
 function hasReferenceFilesForAnalysis() { return state.images.some((image) => image?.data_url); }
 
 const blockedStepMessage = { refresh() {} };
+function uploadHasWorkToClear() { return state.images.length > 0; }
+function uploadNextName() { return "Next"; }
 eval(["nextStepBlockReason", "updateSidePanelNav"].map(extractFunction).join("\n"));
 
 updateSidePanelNav();
@@ -25233,47 +25249,56 @@ function extractFunction(name) {
   throw new Error(`Unclosed function ${name}`);
 }
 
-const SIDE_PANEL_SEQUENCE = ["images", "customer", "quote_company", "basis", "output"];
-let checkpointValid = true;
+const SIDE_PANEL_SEQUENCE = ["images", "basis", "customer", "quote_company", "output"];
+const SIDE_PANEL_NAMES = JSON.parse(source.match(/^const SIDE_PANEL_NAMES = (.*);$/m)[1].replace(/([a-z_]+):/g, '"$1":'));
+const state = {};
+let checkpointValid = true, companyMissing = [];
 function customerStepCheckpointIsCurrent() { return checkpointValid; }
+const missingCustomerFields = () => [], missingQuoteCompanyFields = () => companyMissing, uploadBlockReason = () => "", uploadNextName = () => "Start Analysis";
+const quoteOutputProgressForNavigation = () => Boolean(state.outputRows.length), hasCompletedQuoteBasis = () => state.basisConfirmed || quoteOutputProgressForNavigation();
+const quoteBasisStepHasContent = () => quoteOutputProgressForNavigation() || state.lineItems.length > 0;
+const splitLines = (value) => String(value || "").split("\\n").filter(Boolean);
 // These quotes have no line at all; the rule for undecided lines runs in tests/quote_truth_harness.cjs (opens).
 const normalizeQuoteBasisSections = () => [];
 eval([
-  "furthestQuoteSessionSidePanel",
-  "openingQuoteSessionSidePanel", "undecidedLines",
+  "missingDetailsReason", "stepUnfinishedReason", "sidePanelBlockReason",
+  "quoteBasisWaitsForConfirm", "firstUnfinishedStep", "openingQuoteSidePanel", "lastOpenStepUpTo", "undecidedLines",
   "restoredQuoteSessionSidePanel",
-  "checkpointGatedSidePanel",
 ].map(extractFunction).join("\n"));
 
+const empty = { quoteBasis: {}, quoteBasisSections: [], analysisFindings: [], lineItems: [], outputRows: [], basisConfirmed: false };
+// The page takes the saved quote over before it asks which step opens.
+const opens = (saved, options) => { Object.assign(state, empty, saved); return restoredQuoteSessionSidePanel(saved, options); };
+const modify = { restoreFurthestPanel: true };
 const completedQuoteViewedFromCustomer = {
   activeSidePanel: "customer",
-  workflowStage: "completed",
+  workflowStage: "completed", basisConfirmed: true,
   outputRows: [{ description: "Completed row" }],
 };
-assert.strictEqual(restoredQuoteSessionSidePanel(completedQuoteViewedFromCustomer), "customer");
-assert.strictEqual(
-  restoredQuoteSessionSidePanel(completedQuoteViewedFromCustomer, { restoreFurthestPanel: true }),
-  "output",
-);
+assert.strictEqual(opens(completedQuoteViewedFromCustomer), "customer");
+assert.strictEqual(opens(completedQuoteViewedFromCustomer, modify), "output");
 // #443 RO-02: Quote Basis edited after Output was built, not confirmed again: reopen on Quote Basis.
 const confirmedQuote = {
   activeSidePanel: "output", workflowStage: "completed", basisConfirmed: true,
   lineItems: [{ description: "Synthetic row" }], outputRows: [{ description: "Synthetic row" }],
 };
-assert.strictEqual(restoredQuoteSessionSidePanel({ ...confirmedQuote, activeSidePanel: "basis" }, { restoreFurthestPanel: true }), "output");
+assert.strictEqual(opens({ ...confirmedQuote, activeSidePanel: "basis" }, modify), "output");
 for (const activeSidePanel of ["basis", "output"]) {
-  assert.strictEqual(
-    restoredQuoteSessionSidePanel({ ...confirmedQuote, activeSidePanel, basisConfirmed: false }, { restoreFurthestPanel: true }),
-    "basis",
-  );
+  assert.strictEqual(opens({ ...confirmedQuote, activeSidePanel, basisConfirmed: false }, modify), "basis");
 }
-assert.strictEqual(restoredQuoteSessionSidePanel({ activeSidePanel: "quote_company" }), "quote_company");
+// Quote Company comes after Confirm: a quote never opens past the first step that is not finished (#732).
+assert.strictEqual(opens({ activeSidePanel: "quote_company" }), "images");
+assert.strictEqual(opens({ ...confirmedQuote, activeSidePanel: "quote_company" }), "quote_company");
+companyMissing = ["Header logo"];
+assert.strictEqual(opens(confirmedQuote), "quote_company");
+assert.strictEqual(opens(confirmedQuote, modify), "quote_company");
+companyMissing = [];
 checkpointValid = false;
-assert.strictEqual(restoredQuoteSessionSidePanel({ activeSidePanel: "quote_company" }), "customer");
-assert.strictEqual(restoredQuoteSessionSidePanel(completedQuoteViewedFromCustomer, { restoreFurthestPanel: true }), "customer");
+assert.strictEqual(opens({ ...confirmedQuote, activeSidePanel: "quote_company" }), "customer");
+assert.strictEqual(opens(completedQuoteViewedFromCustomer, modify), "customer");
 
 const DASHBOARD_OPERATION_MAX_AGE_MS = 15 * 60 * 1000;
-const state = { dashboardOperation: null, quoteSessions: [], dashboardActiveSessionId: "" };
+Object.assign(state, { dashboardOperation: null, quoteSessions: [], dashboardActiveSessionId: "" });
 function safeQuoteSessionId(value = "") {
   const text = String(value || "").trim();
   return /^quote-[A-Za-z0-9_-]{3,64}$/.test(text) ? text : "";
@@ -25838,7 +25863,7 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
         html = (static_dir / "index.html").read_text(encoding="utf-8")
         js = (static_dir / "app.js").read_text(encoding="utf-8")
 
-        self.assertIn('SIDE_PANEL_SEQUENCE = ["images", "customer", "quote_company", "basis", "output"]', js)
+        self.assertIn('SIDE_PANEL_SEQUENCE = ["images", "basis", "customer", "quote_company", "output"]', js)
         self.assertNotIn('data-side-panel="pricing"', html)
         self.assertNotIn('id="pricingButton"', html)
         self.assertNotIn('data-side-panel-content="pricing"', html)
@@ -25856,7 +25881,6 @@ assert.strictEqual(sanitizeRichTextHtml("<blink>Plain <em>x</em></blink>"), "Pla
         self.assertIn('id="resetOutputButton"', html)
         self.assertNotIn("Reset Quote Basis", html)
         self.assertIn("Download Excel", js)
-        self.assertNotIn("Next: Output", js)
 
     def test_static_output_rows_are_editable_and_download_validated(self):
         static_dir = ROOT / "webapp" / "static"
@@ -26765,11 +26789,10 @@ assert.ok(source.includes("refreshOutputRowsFromLineItems();"));
         self.assertIn(".company-preset-panel .settings-note", css)
         self.assertIn(".pricing-reference-control-group", css)
         self.assertIn(".pricing-reference-card", css)
-        self.assertIn("grid-template-columns: minmax(0, 260px) minmax(0, 292px) minmax(0, 1fr);", css)
         self.assertIn(".pricing-reference-controls,\n.company-preset-controls {\n  display: contents;", css)
         self.assertIn(".company-preset-panel {\n  box-sizing: border-box;\n  display: grid;\n  grid-template-columns: minmax(0, 260px) minmax(0, 460px) minmax(0, 1fr);", css)
         self.assertIn(".company-preset-panel .company-preset-profile-card {\n  grid-column: 2;", css)
-        self.assertIn(".pricing-reference-panel .pricing-reference-card,\n.company-preset-panel .company-preset-profile-card {\n  min-height: 156px;", css)
+        self.assertIn("\n\n.company-preset-panel .company-preset-profile-card {\n  min-height: 156px;", css)
         self.assertIn(".company-preset-card.company-preset-profile-card {\n  display: grid;\n  grid-template-columns: minmax(0, 258px) minmax(150px, 158px);", css)
         self.assertIn(".company-preset-profile-card .company-preset-fields {\n  align-self: center;\n  max-width: 260px;", css)
         self.assertNotIn(".company-preset-save-card {\n  grid-column: 3;", css)
@@ -27576,7 +27599,7 @@ assert.strictEqual(elements.quoteTaxRate.value, "8");
 
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
-    def test_static_customer_reset_restores_selected_pricing_reference_commercial_defaults(self):
+    def test_static_customer_reset_leaves_prices_and_results_and_upload_reset_restores_the_reference_defaults(self):
         node = require_node(self)
 
         script = r"""
@@ -27648,8 +27671,18 @@ const state = {
   },
   images: [{ name: "reference.png" }],
   quoteCommercialReview: null,
+  outputRows: [], downloadFile: null, pdfFile: null,
 };
 const document = { querySelectorAll() { return []; } };
+let resultsStay = true, exportsDropped = 0;
+function invalidateGeneratedExportsForPresentationChange() { exportsDropped += 1; }
+function quoteHasDerivedResults() { return resultsStay; }
+function commitActiveOutputEditor() { return "none"; }
+function appIsBusy() { return false; }
+function setImageUploadStatus() {}
+function renderMessages() {}
+function renderFiles() {}
+function resetPendingPricingReferenceSelection() {}
 let generatedCleared = false;
 let renderedProfiles = false;
 let workflowStage = "";
@@ -27707,10 +27740,17 @@ eval([
   "quoteCommercialReviewRequired",
   "resetQuoteCommercialFieldsToSelectedPricingReference",
   "renderSelectedPricingReferenceSummary",
-  "clearCustomerDetails",
+  "clearCustomerDetails", "uploadPricesCanGoBack", "uploadPricesDiffer", "resetImagesDraft",
 ].map(extractFunction).join("\n"));
 
+// Customer's own boxes only: the prices, the files and the lines are other steps' (#732).
 clearCustomerDetails();
+assert.deepStrictEqual([elements.clientName.value, elements.projectNumber.value, elements.quoteDate.value], ["", "", "2026-07-02"]);
+assert.deepStrictEqual([elements.quoteCurrency.value, elements.quoteExchangeRate.value, elements.quoteTaxLabel.value, elements.quoteTaxRate.value], ["AUD", "2", "VAT", "0"]);
+assert.deepStrictEqual([state.images.length, exportsDropped, generatedCleared, workflowStage], [1, 1, false, ""]);
+
+resetImagesDraft();
+assert.deepStrictEqual([state.images.length, generatedCleared, workflowStage], [0, false, ""], "the lines stay with the quote");
 
 assert.strictEqual(state.pricingReferenceId, "koncept-eq");
 assert.strictEqual(state.pricingReferenceSource, "local");
@@ -27729,9 +27769,9 @@ assert.deepStrictEqual(state.quoteCommercialTouched, {
 assert.deepStrictEqual(collectTaxDetails(), { label: "GST", rate: 0.09 });
 assert.strictEqual(collectQuoteCurrency(), "SGD");
 assert.strictEqual(collectQuoteExchangeRate(), 1);
-assert.strictEqual(generatedCleared, true);
-assert.strictEqual(renderedProfiles, true);
-assert.strictEqual(workflowStage, "ready_to_analyze");
+resultsStay = false;
+resetImagesDraft();
+assert.strictEqual(workflowStage, "needs_images");
 """
         completed = subprocess.run(
             [node, "-e", script],
@@ -27743,7 +27783,7 @@ assert.strictEqual(workflowStage, "ready_to_analyze");
 
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
-    def test_static_next_to_customer_initializes_untouched_commercial_defaults(self):
+    def test_static_opening_upload_initializes_untouched_commercial_defaults(self):
         node = require_node(self)
 
         script = r"""
@@ -27781,7 +27821,7 @@ const PRICING_REFERENCE_SOURCES = new Set(["company", "local", "bundled"]);
 const QUOTE_COMMERCIAL_REVIEW_STATUS = "REVIEW_REQUIRED";
 const CUSTOM_CURRENCY_VALUE = "__CUSTOM__";
 const CURRENCY_OPTIONS = [["SGD"], ["AUD"], ["CNY"], ["EUR"], ["GBP"], ["IDR"], ["MYR"], ["THB"], ["USD"]];
-const SIDE_PANEL_SEQUENCE = ["images", "customer", "quote_company", "basis", "output"];
+const SIDE_PANEL_SEQUENCE = ["images", "basis", "customer", "quote_company", "output"];
 const QUOTE_COMMERCIAL_FIELD_KEYS = ["quoteCurrency", "quoteExchangeRate", "quoteTaxLabel", "quoteTaxRate"];
 const elements = {
   quoteCurrency: { value: "SGD" },
@@ -27839,6 +27879,10 @@ const document = {
 };
 const window = { scrollTo() {} };
 
+const SIDE_PANEL_NAMES = {};
+// A new quote, not saved yet: nothing changed its pricing reference meanwhile.
+function quoteHasRows() { return false; }
+function takeReadPricingReference() { return false; }
 function currentGenerator() { return { intakeSubtitle: "Reference images and PDFs." }; }
 function currentProfile() { return state.profiles[0]; }
 function currentPricingReference() {
@@ -27894,7 +27938,7 @@ eval([
   "pricingReferenceSourceLabel",
   "selectedPricingReferenceTaxText",
   "renderSelectedPricingReferenceSummary",
-  "initializeFreshPricingReferenceForCustomer",
+  "initializeFreshPricingReference",
   "activeSidePanelIndex",
   "pricingReferenceChoiceIsOwed",
   "setSidePanel",
@@ -27903,8 +27947,8 @@ eval([
 let defaultApplications = 0;
 const applyDefaults = applyPricingReferenceCommercialDefaults;
 applyPricingReferenceCommercialDefaults = () => { defaultApplications += 1; return applyDefaults(); };
-assert.strictEqual(setSidePanel("customer", { notify: true }), true);
-assert.strictEqual(state.activeSidePanel, "customer");
+assert.strictEqual(setSidePanel("images", { notify: true }), true);
+assert.strictEqual(state.activeSidePanel, "images");
 assert.strictEqual(state.pricingReferenceId, "koncept-eq");
 assert.strictEqual(state.pricingReferenceSource, "local");
 assert.strictEqual(elements.profileSelect.value, "local::koncept-eq");
@@ -27922,8 +27966,8 @@ assert.strictEqual(elements.selectedPricingReferenceSummary.textContent, "Manage
 assert.strictEqual(elements.selectedPricingReferenceCurrency.textContent, "EUR");
 assert.strictEqual(elements.selectedPricingReferenceTax.textContent, "VAT 20%");
 assert.strictEqual(defaultApplications, 0, "refresh must not apply commercial defaults again");
-state.activeSidePanel = "images";
-assert.strictEqual(setSidePanel("customer", { notify: true }), true);
+state.activeSidePanel = "customer";
+assert.strictEqual(setSidePanel("images", { notify: true }), true);
 assert.strictEqual(elements.selectedPricingReferenceCurrency.textContent, "EUR");
 assert.strictEqual(state.pricingReferenceSelectionIntent, null);
 
@@ -27941,7 +27985,7 @@ for (const mutation of [
   elements.quoteTaxRate.value = "7";
   elements.quoteCurrency.value = "USD";
   const before = JSON.stringify({ state, elements });
-  assert.strictEqual(initializeFreshPricingReferenceForCustomer(), false);
+  assert.strictEqual(initializeFreshPricingReference(), false);
   assert.strictEqual(JSON.stringify({ state, elements }), before);
   Object.assign(state, originalState);
 }
@@ -27953,14 +27997,14 @@ assert.deepStrictEqual(state.quoteCommercialTouched, {
   quoteTaxRate: false,
 });
 
-state.activeSidePanel = "images";
+state.activeSidePanel = "customer";
 state.pricingReferenceId = "";
 state.pricingReferenceSource = "";
 state.quoteCommercialReview = {
   status: "REVIEW_REQUIRED",
 };
 elements.profileSelect.value = "";
-assert.strictEqual(setSidePanel("customer", { force: true }), true);
+assert.strictEqual(setSidePanel("images", { force: true }), true);
 assert.strictEqual(state.pricingReferenceId, "");
 assert.strictEqual(state.pricingReferenceSource, "");
 assert.strictEqual(elements.profileSelect.value, "");
@@ -27969,7 +28013,7 @@ state.quoteCommercialReview = null;
 state.pricingReferenceId = "missing-saved-reference";
 state.pricingReferenceSource = "local";
 elements.profileSelect.value = "local::missing-saved-reference";
-assert.strictEqual(setSidePanel("customer", { force: true }), true);
+assert.strictEqual(setSidePanel("images", { force: true }), true);
 assert.strictEqual(state.pricingReferenceId, "missing-saved-reference");
 assert.strictEqual(state.pricingReferenceSource, "local");
 assert.strictEqual(elements.profileSelect.value, "local::missing-saved-reference");
@@ -27982,7 +28026,7 @@ for (const references of [
 ]) {
   state.pricingReferences = references;
   const before = JSON.stringify({ state, elements });
-  assert.strictEqual(initializeFreshPricingReferenceForCustomer(), false);
+  assert.strictEqual(initializeFreshPricingReference(), false);
   assert.strictEqual(JSON.stringify({ state, elements }), before, "unavailable authority changed");
 }
 """
@@ -29462,7 +29506,6 @@ const syntheticBuildSessionSnapshot = () => ({ version, quoteSessionDraftSaveSta
   quoteCommercialLifecycle: state.quoteCommercialLifecycle, quoteCommercialReview: state.quoteCommercialReview,
   images: state.images, quoteDetails: { currency: "SGD" }, outputRows: [], lineItems: [{}],
   draftSource: state.draftSource, workflowStage: state.workflowStage });
-const furthestQuoteSessionSidePanel = () => "basis";
 const syntheticSessionFileRecordsFromDraft = () => [{ session_file_key: `synthetic-${fileVersion}`,
   file_role: "reference", name: "synthetic.png", type: "image/png", size: fileVersion,
   content_fingerprint: `sha256:${fileVersion}`, data_url: "data:image/png;base64,c3ludGhldGlj" }];
@@ -29551,6 +29594,10 @@ const analysisRunningMessage = () => "Synthetic analysis";
 const ANALYSIS_SENDING_MESSAGE = "Synthetic sending";
 const currentGenerator = () => ({ imageNoun: "image" });
 const missingDetailFields = () => [];
+const uploadBlockReason = () => "";
+const uploadNextName = () => "Start Analysis";
+const boothSizeGoesToAnalysis = () => false;
+const firstUnfinishedStep = () => state.activeSidePanel;
 const newClientJobId = () => "job-synthetic-stable";
 const quoteCommercialOverrideSnapshot = () => ({ owner: "quote", currency: "SGD" });
 let restoredOverrides = 0;
@@ -29577,7 +29624,7 @@ const normalizeDashboardOperation = value => value;
 const saveDashboardOperation = value => value;
 const syntheticSetDashboardLoadingState = () => {};
 const syntheticShowDashboard = () => { dashboardShown = true; };
-const markQuoteSessionDraftSaveStartedAfterCustomerStep = () => {};
+const markQuoteSessionDraftSaveStarted = () => {};
 const quoteDraftShouldPersistToDashboard = () => true;
 const discardCurrentQuoteDraftSession = async () => { throw Error("Unexpected discard"); };
 const dashboardOperationLoadingOptions = () => ({});
@@ -29677,7 +29724,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "quoteHasRows", "takeChangedPricingReference", "openBoxHoldsSave", "saveQuoteSessionDraftState", "ensureQuoteSession",
   "quoteSessionDraftSynchronizationFailureMessage", "standardServiceDecisionsForSave", "currentStandardServiceDecisions", "normalizeStandardServiceDecisions", "ownAnswer", "unreadDraftJob", "jobAnswerIsComplete", "readJob", "startJobOnce", "showQuoteBeforeAnalysis", "handleDraftBasis", "handleGenerate", "giveExcelAlreadyMade", "downloadFileIsFresh", "lineItemsSayTheSame", "recoveryDraftValueFingerprint", "saveFinishedRun", "outputRowsAreTheLines", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
-  "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "forgetConfirmedCopiedMatches",
+  "ensureSavedServerJobStarted", "startJob", "duplicateDashboardQuote", "saveDraftAsNewQuote", "samePricingReferenceBasis", "finishDashboardOperation", "copiedQuotePricingRow", "copiedQuoteBasis", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "forgetConfirmedCopiedMatches",
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved", "priceDuplicatedOutput",
   "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy", "draftHasOutput", "whileCopying", "showCopyOnPage", "openCopyOnPage",
   "sameLineItemSourceIdentities", "sameLineItemSourceOrder", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
@@ -32278,7 +32325,6 @@ assert.ok(!standardHtml.includes(">High Quality<"));
         self.assertIn("revealBlockedBasisAction();", blocked_basis_body)
         self.assertIn("function firstUnresolvedBasisLineRef", js)
         self.assertIn("function revealBlockedBasisAction", js)
-        self.assertNotIn("Next: Output", js)
 
         node = require_node(self)
 
@@ -34334,13 +34380,12 @@ assert.strictEqual(formatOutputTotalValue(invalidOverrideStats), "SGD 0.00 + ???
         self.assertIn("PRICING_SELECTION_STALE_MESSAGE", confirm_body)
         self.assertIn("showBlockedBasisAction(reasonNow, title, code);", confirm_body)
         self.assertNotIn("Pricing refresh unavailable", confirm_body)
-        missing_branch = confirm_body.split("if (missing.length)", 1)[1].split("state.isPreparingOutput", 1)[0]
         confirm_block_branch = confirm_body.split("if (confirmBlockReason)", 1)[1].split("if (state.aiFailed)", 1)[0]
-        empty_items_branch = confirm_body.split("if (nothingToQuote())", 1)[1].split("const missing", 1)[0]
+        empty_items_branch = confirm_body.split("if (nothingToQuote())", 1)[1].split("HeldOutput.hold();", 1)[0]
         self.assertIn("showBlockedBasisAction(() => basisConfirmBlockReason());", confirm_block_branch)
         self.assertIn("showBlockedBasisAction(", empty_items_branch)
-        self.assertIn("await saveQuoteSessionDraftState({ quoteGenerated: false });", missing_branch)
-        self.assertIn("showBlockedBasisAction(", missing_branch)
+        # Customer and Quote Company come after Confirm (#732): it asks for none of their details.
+        self.assertNotIn("missingDetailFields", confirm_body)
         self.assertIn("state.outputRows = snapshotOutputRows(state.originalOutputRows);", reset_body)
         self.assertIn("state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());", reset_body)
         # The rows go back as the last Confirm gave them, never rebuilt from Quote Basis. A price the server has ended since is
@@ -35538,39 +35583,12 @@ async function main() {
       buffer: Buffer.from(onePixelPng, "base64"),
     });
     await page.locator("#fileList .file-item").waitFor({ state: "visible", timeout: 15000 });
-    await page.locator("#sideNextButton", { hasText: "Next: Customer" }).click();
-    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     await page.waitForFunction((id) => Array.from(document.querySelectorAll("#profileSelect option")).some((option) => option.value === `company::${id}`), referenceId, { timeout: 30000 });
     const referenceValue = `company::${referenceId}`;
     await page.locator("#profileSelect").selectOption(referenceValue);
-    await page.locator("#clientNameEditor").fill("G3 Browser Client");
-    await page.locator("#clientAttentionEditor").fill("Browser Contact");
-    await page.locator("#clientTitleEditor").fill("Project Manager");
-    await page.locator("#clientAddressEditor").fill("1 Browser Street\nSingapore 000001");
-    await page.locator("#projectTitleEditor").fill("G3 Browser Quote");
-    await page.locator("#showName").fill("G3 Browser Show");
-    await page.locator("#quoteDate").fill("2026-09-11");
-    await page.locator("#projectNumberEditor").fill("G3-BROWSER-001");
-    await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
-    await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
-    await page.locator("#headerLogoInput").setInputFiles({
-      name: "g3-logo.png",
-      mimeType: "image/png",
-      buffer: Buffer.from(onePixelPng, "base64"),
-    });
-    await page.waitForFunction(() => Boolean(state.headerLogo?.data_url), null, { timeout: 15000 });
-    await page.locator("#headerDetailsEditor").fill("G3 Browser Quote Co\n1 Browser Street");
-    await page.locator("#termsHeadingEditor").fill("Commercial Terms");
-    await page.locator("#paymentTermsEditor").fill("Payment upon confirmation.");
-    await page.locator("#notesHeadingEditor").fill("Notes");
-    await page.locator("#acceptanceTextEditor").fill("We accept this quotation.");
-    await page.locator("#companySignatoryEditor").fill("G3 Signatory");
-    await page.locator("#companyTitleEditor").fill("Director");
-    await page.locator("#companyDateLabelEditor").fill("Date:");
-    await page.locator("#personLabelEditor").fill("Authorised person");
-    await page.locator("#stampLabelEditor").fill("Company stamp");
-    await page.locator("#dateLabelEditor").fill("Signed date:");
-    await page.locator("#quoteCompanyNameEditor").fill("G3 Browser Quote Co");
+    // Start Analysis saves the quote and asks; Cancel, as no AI is asked here.
+    await page.locator("#sideNextButton", { hasText: "Start Analysis" }).click();
+    await page.locator("#analysisConfirmCancelButton").click();
     await page.waitForFunction(() => Boolean(state.quoteSessionId), null, { timeout: 30000 });
 
     const fresh = await page.evaluate(async () => {
@@ -35606,7 +35624,7 @@ async function main() {
       state.originalOutputRows = snapshotOutputRows(state.outputRows);
       state.basisConfirmed = true;
       setWorkflowStage("completed");
-      setSidePanel("output", { force: true });
+      setSidePanel("customer", { force: true });
       const saved = await saveQuoteSessionDraftState({ quoteGenerated: true });
       if (!saved?.session_id) throw new Error(`fresh quote session was not saved: ${JSON.stringify({
         saved,
@@ -35638,6 +35656,39 @@ async function main() {
     assert.strictEqual(fresh.lineItem.pricing_basis_amount, 40);
     assert.strictEqual(fresh.lineItem.approved_quote_amount, 40);
     assert.strictEqual(fresh.outputRow.amount, 40);
+
+    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator("#clientNameEditor").fill("G3 Browser Client");
+    await page.locator("#clientAttentionEditor").fill("Browser Contact");
+    await page.locator("#clientTitleEditor").fill("Project Manager");
+    await page.locator("#clientAddressEditor").fill("1 Browser Street\nSingapore 000001");
+    await page.locator("#projectTitleEditor").fill("G3 Browser Quote");
+    await page.locator("#showName").fill("G3 Browser Show");
+    await page.locator("#quoteDate").fill("2026-09-11");
+    await page.locator("#projectNumberEditor").fill("G3-BROWSER-001");
+    await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
+    await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator("#headerLogoInput").setInputFiles({
+      name: "g3-logo.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(onePixelPng, "base64"),
+    });
+    await page.waitForFunction(() => Boolean(state.headerLogo?.data_url), null, { timeout: 15000 });
+    await page.locator("#headerDetailsEditor").fill("G3 Browser Quote Co\n1 Browser Street");
+    await page.locator("#termsHeadingEditor").fill("Commercial Terms");
+    await page.locator("#paymentTermsEditor").fill("Payment upon confirmation.");
+    await page.locator("#notesHeadingEditor").fill("Notes");
+    await page.locator("#acceptanceTextEditor").fill("We accept this quotation.");
+    await page.locator("#companySignatoryEditor").fill("G3 Signatory");
+    await page.locator("#companyTitleEditor").fill("Director");
+    await page.locator("#companyDateLabelEditor").fill("Date:");
+    await page.locator("#personLabelEditor").fill("Authorised person");
+    await page.locator("#stampLabelEditor").fill("Company stamp");
+    await page.locator("#dateLabelEditor").fill("Signed date:");
+    await page.locator("#quoteCompanyNameEditor").fill("G3 Browser Quote Co");
+    await page.locator("#sideNextButton", { hasText: "Next: Output" }).click();
+    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
 
     const savedDetail = await responseJson(page, `/api/quote-sessions/${fresh.sessionId}`);
     assert.strictEqual(savedDetail.status, 200, JSON.stringify(savedDetail.body));
@@ -35685,8 +35736,8 @@ async function main() {
     }));
     await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
     await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
-    await page.locator("#sideNextButton", { hasText: "Next: Quote Basis" }).click();
-    await page.locator("#quoteBasisPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator("#sideNextButton", { hasText: "Next: Output" }).click();
+    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     const unchangedAfter = await page.evaluate(() => ({
       basis: JSON.stringify(state.quoteBasisSections),
       lineItems: JSON.stringify(state.lineItems),
@@ -35755,21 +35806,21 @@ async function main() {
       await page.locator("#quoteDashboardPanel").waitFor({ state: "visible", timeout: 30000 });
       await page.locator(`.dashboard-session-card[data-quote-session-id="${fresh.sessionId}"]`).click();
       await page.locator(`[data-dashboard-panel-action="modify-session"][data-quote-session-id="${fresh.sessionId}"]`).click();
-      await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 30000 });
+      await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 30000 });
       await page.waitForFunction(() => state.quoteSessionRestoreBusy === false, null, { timeout: 30000 });
     } else {
-      await page.locator('button[data-side-panel="customer"]:not([disabled])').click();
-      await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 30000 });
+      await page.locator('button[data-side-panel="images"]').click();
+      await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 30000 });
     }
     const blockedRestored = await page.evaluate(() => ({
       panel: state.activeSidePanel,
-      forwardLocked: ["quote_company", "basis", "output"].every((panel) => document.querySelector(`[data-side-panel="${panel}"]`).disabled),
+      forwardLocked: ["basis", "customer", "quote_company", "output"].every((panel) => document.querySelector(`[data-side-panel="${panel}"]`).disabled),
       review: state.quoteCommercialReview,
       lifecycle: state.quoteCommercialLifecycle,
       output: JSON.stringify(state.outputRows),
       selected: elements.profileSelect.value,
     }));
-    assert.strictEqual(blockedRestored.panel, "customer");
+    assert.strictEqual(blockedRestored.panel, "images");
     assert.strictEqual(blockedRestored.forwardLocked, true);
     assert.deepStrictEqual(blockedRestored.review, mismatchReview);
     assert.strictEqual(blockedRestored.output, unchangedBefore.output);
@@ -35777,16 +35828,16 @@ async function main() {
     if (exerciseRestoration) {
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => state.isBooting === false, null, { timeout: 30000 });
-      await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 30000 });
+      await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 30000 });
     }
     const blockedReloaded = await page.evaluate(() => ({
       panel: state.activeSidePanel,
-      forwardLocked: ["quote_company", "basis", "output"].every((panel) => document.querySelector(`[data-side-panel="${panel}"]`).disabled),
+      forwardLocked: ["basis", "customer", "quote_company", "output"].every((panel) => document.querySelector(`[data-side-panel="${panel}"]`).disabled),
       review: state.quoteCommercialReview,
       output: JSON.stringify(state.outputRows),
       snapshot: state.quoteCommercialSnapshot,
     }));
-    assert.strictEqual(blockedReloaded.panel, "customer");
+    assert.strictEqual(blockedReloaded.panel, "images");
     assert.strictEqual(blockedReloaded.forwardLocked, true);
     assert.deepStrictEqual(blockedReloaded.review, mismatchReview);
     assert.strictEqual(blockedReloaded.output, unchangedBefore.output);
@@ -35806,8 +35857,8 @@ async function main() {
     ]);
     consoleProblems.length = 0;
 
-    await page.locator('button[data-side-panel="customer"]:not([disabled])').click();
-    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator('button[data-side-panel="images"]').click();
+    await page.locator("#imageIntake.is-active").waitFor({ state: "visible", timeout: 15000 });
     await page.locator("#profileSelect").click();
     const afterPointerOpen = await page.evaluate(() => ({
       review: state.quoteCommercialReview,
@@ -35825,10 +35876,8 @@ async function main() {
     await page.locator("#profileSelect").press("Escape");
     assert.strictEqual(await page.evaluate(() => state.pricingReferenceSelectionIntent), null, "opening the list by keyboard chose a reference");
     await page.locator("#profileSelect").press("ArrowDown");
-    // The choice stays while staff look at another step.
-    await page.locator('button[data-side-panel="images"]').click();
-    await page.locator('button[data-side-panel="customer"]:not([disabled])').click();
-    await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    // The later steps wait for Next, and the choice stays.
+    assert.strictEqual(await page.evaluate(() => setSidePanel("customer")), false);
     const afterKeyboardReselection = await page.evaluate(() => ({
       review: state.quoteCommercialReview,
       intent: state.pricingReferenceSelectionIntent,
@@ -35837,8 +35886,8 @@ async function main() {
     assert.deepStrictEqual(afterKeyboardReselection.review, mismatchReview);
     assert.deepStrictEqual(afterKeyboardReselection.intent, { id: referenceId, source: "company" });
     assert.strictEqual(afterKeyboardReselection.selectedValue, referenceValue);
-    await page.locator("#sideNextButton", { hasText: "Next: Quote Company" }).click();
-    await page.locator("#quoteCompanyPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
+    await page.locator("#sideNextButton", { hasText: "Next: Quote Basis" }).click();
+    await page.locator("#quoteBasisPanel.is-active").waitFor({ state: "visible", timeout: 15000 });
     const recovered = await page.evaluate(() => ({
       review: state.quoteCommercialReview,
       lifecycle: state.quoteCommercialLifecycle,

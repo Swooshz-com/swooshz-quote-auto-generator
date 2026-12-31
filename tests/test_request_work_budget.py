@@ -507,7 +507,8 @@ class RouteBudget:
     # The quote service's feature steps (#306 D2b-2), called directly so only the cores' own work is
     # counted, not the service's request and job transactions. Status is the step outcome. Each step
     # runs in one RequestWork scope (without it: 21, 42 and 81 connections).
-    # Draft: the staff draft guards and the analysis's own reads, the stage ended right before the
+    # Draft: the staff draft guards and the analysis's own reads (the company profile once, for its
+    # starter lines: an analysis asks for no details, #732), the stage ended right before the
     # paid call (no connection open there), then a second connection for the drafted result; no
     # job, spend claim or forensic run. Price: the normalize route's chain without the
     # route's session reads, on one copy of the price list read at its start (1 statement against
@@ -515,7 +516,7 @@ class RouteBudget:
     # one read of the live one, and no quote-session publication or forensic run (12 statements
     # against the worker's 95).
     SERVICE_EXPECTED = {
-        "service draft step": ("ok", 2, 4, 4, 0, 0),
+        "service draft step": ("ok", 2, 4, 3, 0, 0),
         "service price step": ("ok", 1, 2, 1, 0, 0),
         # The renderer reads the selected company pricing reference's current template tag once.
         "service export step": ("ok", 1, 2, 12, 2, 2),

@@ -73,7 +73,7 @@ try {
   };
   const refused = async () => {
     const answer = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/quote-sessions/pricing-selections");
-    await run.confirm(page);
+    await run.confirm(page, { goOn: false });
     const response = await answer;
     await popup.waitFor({ state: "visible", timeout: 30000 });
     await flow.idle();

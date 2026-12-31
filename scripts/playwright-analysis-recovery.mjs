@@ -141,7 +141,7 @@ try {
     await page.locator("#imageInput").setInputFiles([await otherBooth(page)]);
     await page.waitForFunction(() => state.images.length === 1);
     await settled(page);
-    await run.openPanel(page, "quote_company");
+    await run.openPanel(page, "images");
     await page.locator("#sideNextButton").click();
     const { asked, after } = await afterPress(page);
     return { ok: limit.job === starts[0] && asked.confirmOpen && CHANGED.test(asked.popup) && Boolean(sent[1]?.includes("other-booth.png"))
@@ -179,11 +179,9 @@ try {
     const limit = await reAnalyseToLimit(page);
     await run.openPanel(page, "images");
     await page.locator("#knownDetails").fill("Synthetic booth 9m x 4m with a counter.");
-    // Known details are part of the Customer step's save, so staff go on with Next to Quote Basis.
-    for (const panel of ["customer", "quote_company", "basis"]) {
-      await page.locator("#sideNextButton").click();
-      await page.waitForFunction((name) => state.activeSidePanel === name && !appIsBusy(), panel, { timeout: 30000 });
-    }
+    // Known details are part of Upload's save, so staff go on with Next to Quote Basis.
+    await page.locator("#sideNextButton").click();
+    await page.waitForFunction(() => state.activeSidePanel === "basis" && !appIsBusy(), null, { timeout: 30000 });
     await settled(page);
     await page.locator("#analyseAgainButton").click();
     const { asked, after } = await afterPress(page);
@@ -218,7 +216,7 @@ try {
 
   await testCase("keptJobUnchanged:next", async (page, starts) => {
     const limit = await startToLimit(page);
-    await run.openPanel(page, "quote_company");
+    await run.openPanel(page, "images");
     await page.locator("#sideNextButton").click();
     const { asked, after } = await afterPress(page);
     return { ok: limit.job === starts[0] && !asked.confirmOpen && !CHANGED.test(asked.popup) && basisArrived(after), detail: { limit, asked, after } };

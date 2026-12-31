@@ -111,9 +111,11 @@ class ProfileEditor {
   }
 
   async openQuoteCompany() {
-    await run.buildToBasis(this.page, { startAnalysis: false });
-    await this.page.locator("#analysisConfirmCancelButton").click();
-    await run.openPanel(this.page, "quote_company");
+    await run.buildToBasis(this.page, { loadCompany: false });
+    await run.tickOpenLines(this.page);
+    await run.tag(this.page, "carpet", "Custom");
+    await run.confirm(this.page, { goOn: false });
+    await run.finishDetails(this.page, { toOutput: false });
   }
 
   async readList(address) {
@@ -160,7 +162,11 @@ const LOGO = { name: "synthetic-logo.png", mimeType: "image/png",
   buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") };
 
 try {
-  await run.start({ raw: {} }, { storage: "sqlite" });
+  // One line to confirm, because Quote Company opens once Quote Basis is confirmed.
+  const line = { section: "Synthetic Floors", quantity: 36, unit: "sqm" };
+  await run.start({ raw: { analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
+    quote_basis_sections: [{ id: "synthetic-floors", title: line.section, lines: [{ id: "carpet", tag: "Include", text: "sqm synthetic carpet tile", quantity: 36, unit: "sqm", confidence_pct: 95 }] }],
+    line_items: [{ ...line, source_basis_line_id: "carpet", description: "sqm synthetic carpet tile" }] } }, { storage: "sqlite" });
   const setup = await run.signedInPage({ address: "198.51.100.1" });
   const stored = async (id) => {
     const answer = await setup.request.get(`${run.server.baseUrl}${REFERENCES}/${id}?source=company`);

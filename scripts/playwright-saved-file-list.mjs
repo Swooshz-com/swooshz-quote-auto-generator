@@ -139,10 +139,12 @@ const listsSentBy = (page) => {
 
 try {
   await run.start(scenario);
-  // Two quotes, each with two reference files and a logo, as staff save them.
+  // Two finished quotes, so every step opens, each with two reference files and a logo, as staff save them.
   const builder = await run.signedInPage();
   const built = async (prefix, seed) => {
     await run.buildToBasis(builder, { knownDetails: "Synthetic quote" });
+    await run.tickOpenLines(builder);
+    await run.confirm(builder);
     await idle(builder);
     const quote = await builder.evaluate(() => ({ id: state.quoteSessionId, file: state.images[0].name }));
     await removeFile(builder, quote.file);
@@ -187,7 +189,8 @@ try {
     if (signIns && signIns % 3 === 0) await run.restartServer();
     signIns += 1;
     await resetServerQuotes();
-    const page = await run.signedInPage();
+    // An address of its own, for the app's limit of saves a minute.
+    const page = await run.signedInPage({ address: `198.51.100.${10 + signIns}` });
     await idle(page);
     try { await body(page); } finally { await page.context().close(); }
   };
@@ -525,8 +528,9 @@ try {
       out.after[name] = [left.length, summary.project_name, await serverFiles(page)];
       left.length = 0;
     }
+    // From before the file is added: opening Upload for it reads the quote too.
+    for (let round = 0; round < 3; round += 1) left.push(answers.cutOff, answers.errorPage, answers.fileWithoutContent, answers.anotherServicesNotFound);
     await addFile(page, "new-render", 41);
-    left.push(answers.cutOff, answers.errorPage, answers.fileWithoutContent, answers.anotherServicesNotFound, answers.cutOff, answers.errorPage);
     await stepTab(page, "customer");
     out.leaving = await pressBack(page);
     out.unanswered = [left.length, await serverFiles(page)];
@@ -1156,6 +1160,9 @@ try {
       if (opened) await run.openDashboardQuote(page, quote);
       else {
         await run.buildToBasis(page, { knownDetails: "Synthetic quote" });
+        await run.tickOpenLines(page);
+        await run.confirm(page, { goOn: false });
+        await run.finishDetails(page, { toOutput: false });
         await idle(page);
         own = await page.evaluate(() => ({ id: state.quoteSessionId, files: state.images.map((image) => `${image.name}=unknown`) }));
       }
@@ -1293,6 +1300,7 @@ try {
   await scenarioStep("confirmDoesNotCountAnOwedFileAsSaved", () => inBrowser(async (page) => {
     await run.buildToBasis(page, { knownDetails: "Synthetic quote" });
     await run.tickOpenLines(page);
+    await run.confirm(page);
     await idle(page);
     const own = await page.evaluate(() => ({ id: state.quoteSessionId, file: state.images[0].name }));
     await toDashboard(page);
@@ -1300,6 +1308,7 @@ try {
     const out = result.confirmed = { opened: await view(page) };
     await setLogo(page, "new-logo", 99);
     await stepTab(page, "basis");
+    for (const tag of ["Exclude", "Include"]) { await run.tag(page, line.id, tag); await idle(page); }
     await run.confirm(page);
     await page.waitForFunction(() => state.basisConfirmed && state.activeSidePanel === "output", null, { timeout: 60000 });
     await idle(page);
@@ -1624,11 +1633,12 @@ try {
       && same(out.atTheEnd, ["files"]) && same(out.server, original), out);
   }));
 
-  // A quote of the case's own, analysed with the file it has and so ready for Confirm, whose files are then not read. The
+  // A quote of the case's own, finished with the file it has and confirmed again after a tick, whose files are then not read. The
   // limits are shortened here.
   const ownQuoteReadyToConfirm = async (page) => {
     await run.buildToBasis(page, { knownDetails: "Synthetic quote" });
     await run.tickOpenLines(page);
+    await run.confirm(page);
     await idle(page);
     const own = await page.evaluate(() => ({ id: state.quoteSessionId, file: state.images[0].name }));
     await toDashboard(page);
@@ -1645,6 +1655,7 @@ try {
     await ownQuoteReadyToConfirm(page);
     await setLogo(page, "new-logo", 99);
     await openTab(page, "basis");
+    for (const tag of ["Exclude", "Include"]) { await run.tag(page, line.id, tag); await idle(page); }
     await run.confirm(page);
     await page.waitForFunction(() => state.basisConfirmed && state.activeSidePanel === "output", null, { timeout: 60000 });
     await idle(page);
@@ -1788,7 +1799,7 @@ try {
         await new Promise((resolve) => { answer = resolve; });
         return answered ? route.fulfill(answered) : route.abort();
       });
-      await run.confirm(page);
+      await run.confirm(page, { goOn: false });
       const asked = Date.now();
       while (!answer && Date.now() - asked < 30000) await page.waitForTimeout(50);
       if (!answer) throw new Error("Confirm did not ask for the prices");

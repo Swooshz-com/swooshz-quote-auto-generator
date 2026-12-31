@@ -177,8 +177,8 @@ const cases = {
     for (const key of ["customer", "project", "company", "tags", "output"]) assert(same(key), "the copy differs from its source: " + key, { copy: copy[key], source: source[key] });
     assert(!copy.files[0] && !copy.files[1] && !copy.outputErrors, "the copy carries the source's files or asks for prices", copy);
     const copyRecord = await run.record(copyId);
-    assert(copyRecord.draft_state.activeSidePanel === "output" && !Object.values(await savedFiles(copyId)).some(Boolean),
-      "the saved copy is not at Output or holds files", { step: copyRecord.draft_state.activeSidePanel, files: await savedFiles(copyId) });
+    assert(copyRecord.draft_state.firstUnfinishedStep === "output" && !Object.values(await savedFiles(copyId)).some(Boolean),
+      "the saved copy is not at Output or holds files", { step: copyRecord.draft_state.firstUnfinishedStep, files: await savedFiles(copyId) });
     result.finished = { source: sourceId, copy: copyId, step: copy.step, output: copy.output };
 
     // Generate works on the copy, and the source keeps its own rows and files.
@@ -424,9 +424,10 @@ const cases = {
   // and confirmed again.
   // Its job title is typed on two lines: a copy that finds other Customer details stays without its catalogue prices.
   async otherCurrency(page) {
-    await run.buildToBasis(page, { loadCompany: false, atCustomer: async () => {
+    await run.buildToBasis(page, { loadCompany: false, atUpload: async () => {
       await page.locator("#quoteCurrency").selectOption("USD");
       await page.locator("#quoteExchangeRate").fill("0.75");
+    }, atCustomer: async () => {
       await page.locator("#projectTitleEditor").fill("Synthetic hall");
       await page.locator("#projectTitleEditor").press("End");
       await page.keyboard.press("Enter");

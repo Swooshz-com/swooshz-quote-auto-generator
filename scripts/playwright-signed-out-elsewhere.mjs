@@ -80,9 +80,7 @@ const typeUnsaved = async (page, words, box = "#clientNameEditor") => {
 };
 // A saved quote open on Customer in the first window, and a second window on the Dashboard.
 const twoWindows = async (page) => {
-  await cases.quoteReady(page);
-  await run.openPanel(page, "customer");
-  await settled(page);
+  await cases.finishedQuote(page);
   return { id: await quoteId(page), other: await LogoutPage.otherWindow(run, page) };
 };
 // A running first analysis in the first window, its answer held back, and a second window on the Dashboard.
@@ -214,9 +212,7 @@ async function everyWindow() {
   // an Output cell open for typing. When that later sign-in ends by itself, it goes to the sign-in form as ever.
   await testCase("aSignOutHeardLateLeavesTheWindowAsItIs", async (page) => {
     const { other } = await twoWindows(page);
-    await run.openPanel(page, "basis");
-    await page.locator("#sideNextButton").click();
-    await page.waitForFunction(() => state.activeSidePanel === "output" && state.outputRows.length && !appIsBusy(), null, { timeout: 60000 });
+    await run.openPanel(page, "output");
     await settled(page);
     await page.evaluate(() => {
       const hear = browserTabRecovery.onSignOut;
@@ -489,9 +485,7 @@ async function goesOnAgain() {
   // Going on under the new sign-in closes no Output cell staff are typing in, and saves what was changed while signed out.
   await testCase("anOpenCellStaysOpenWhenTheWindowGoesOn", async (page) => {
     const { id, other } = await twoWindows(page);
-    await run.openPanel(page, "basis");
-    await page.locator("#sideNextButton").click();
-    await page.waitForFunction(() => state.activeSidePanel === "output" && state.outputRows.length && !appIsBusy(), null, { timeout: 60000 });
+    await run.openPanel(page, "output");
     await settled(page);
     // Heard of, the sign-out would take the window away once the name is put away below.
     await missesTheSignOut(page);
@@ -790,7 +784,7 @@ async function samePerson() {
     const buffer = await run.png(page, 320, 200);
     await page.locator("#imageInput").setInputFiles({ name: "added-later.png", mimeType: "image/png", buffer });
     await page.locator("#fileList .file-item").nth(1).waitFor({ state: "visible" });
-    await page.locator('button[data-side-panel="customer"]').first().click();
+    await page.locator('button[data-side-panel="basis"]').first().click();
     const ends = await reachesSignIn(page);
     await signInAt(page);
     await settled(page);
@@ -1130,6 +1124,8 @@ async function freshTab() {
     const theirs = { customer: "Private Synthetic Customer", project: "Private Synthetic Project" };
     const notes = ["Private synthetic first notes", "Private synthetic second notes"];
     await run.buildToBasis(page, { details: theirs, knownDetails: notes[0] });
+    await run.tickOpenLines(page);
+    await run.confirm(page);
     await settled(page);
     const other = await LogoutPage.otherWindow(run, page);
     const picture = async (tab, name) => {
@@ -1163,7 +1159,7 @@ async function freshTab() {
     const empty = await picture(tab, "own-render.png");
     const upload = { files: empty.files, notes: empty.notes, waiting: empty.page.includes("left in another tab"), found: await found() };
     await tab.locator("#sideNextButton").click();
-    await tab.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+    await tab.locator("#analysisConfirmCancelButton").click();
     const fields = () => tab.evaluate(() => [...document.querySelectorAll("#customerDetailsPanel [contenteditable='true']")].map((field) => field.innerText.trim()).filter(Boolean));
     const customerFields = await fields();
     await settled(tab);
