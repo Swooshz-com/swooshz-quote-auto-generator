@@ -10768,6 +10768,22 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                     findings,
                 )
 
+    def test_internal_uat_coolify_env_template_needs_both_blender_helper_names_and_neither_value(self):
+        source_text = deploy_template.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
+        values, _ = deploy_template.parse_env_template(deploy_template.DEFAULT_TEMPLATE)
+        with tempfile.TemporaryDirectory() as tmp:
+            template = Path(tmp) / "sqag.uat.env.example"
+            for key, value in (("SQAG_BLENDER_HELPER_URL", "http://blender-helper:8080"), ("SQAG_BLENDER_HELPER_SIGNING_KEY", "k" * 48)):
+                line = f"{key}={values.get(key)}\n"
+                self.assertIn(line, source_text)
+                for label, other in (("missing", ""), ("filled in", f"{key}={value}\n"), ("another placeholder", f"{key}=<something>\n")):
+                    with self.subTest(key=key, label=label):
+                        template.write_text(source_text.replace(line, other), encoding="utf-8")
+                        result = deploy_template.verify_template(template)
+                        self.assertEqual(result["status"], "blocked")
+                        self.assertIn(key, {finding.key for finding in result["findings"]})
+                        self.assertNotIn(value, json.dumps([deploy_template.finding_to_dict(finding) for finding in result["findings"]]))
+
     def test_internal_uat_coolify_env_template_requires_exact_zdr_boolean(self):
         source_text = deploy_template.DEFAULT_TEMPLATE.read_text(encoding="utf-8")
         values, _ = deploy_template.parse_env_template(deploy_template.DEFAULT_TEMPLATE)

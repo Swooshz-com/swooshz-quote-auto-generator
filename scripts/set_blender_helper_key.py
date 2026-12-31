@@ -43,14 +43,14 @@ from typing import Any, Callable, Mapping
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts import live_rollback  # noqa: E402 (needs the path setup above)
+from scripts import check_rehearsal_map as rehearsal_map  # noqa: E402 (needs the path setup above)
+from scripts import live_rollback  # noqa: E402
 from scripts import neon_branch_guard as guard  # noqa: E402
 from scripts import rehearsal_database_url  # noqa: E402
 from webapp.design_converter import KEY_SETTING, URL_SETTING  # noqa: E402
 
 SCHEMA = "sqag-blender-helper-key/v1"
 HOST_SCHEMA = "sqag-blender-helper-host/v1"
-INSTANCES = ROOT / "deploy" / "blender-helper" / "instances.txt"
 LIVE = "live"
 SSH_HOST = "swooshz-vps"
 # The service's name and port in deploy/blender-helper/compose.yaml; the same for every app, each on its own network.
@@ -66,8 +66,8 @@ class Stopped(Exception):
 
 def app_services() -> dict[str, str]:
     """Each helper's name and its app's name, from deploy/blender-helper/instances.txt."""
-    rows = [line.split() for line in INSTANCES.read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")]
-    return {row[0]: row[-1] for row in rows}
+    helpers = rehearsal_map.read_helper_instances(ROOT / rehearsal_map.HELPER_INSTANCES)
+    return {name: helper.service for name, helper in helpers.items()}
 
 
 def coolify_path(app: str, uuid: str) -> str:

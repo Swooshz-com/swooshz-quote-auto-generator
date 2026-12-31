@@ -16,7 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import scripts.check_release_settings as checker  # noqa: E402
+from scripts.set_blender_helper_key import HELPER_URL  # noqa: E402
 from webapp.ai_gateway import INPUT_TOKENS_KEYS, input_tokens_value  # noqa: E402
+from webapp.design_converter import KEY_SETTING, URL_SETTING, HelperConverter  # noqa: E402
 from webapp.draft_input_budget import DRAFT_INPUT_RESERVE_TOKENS  # noqa: E402
 
 SETTINGS = ROOT / "deploy" / "internal" / "release-settings.json"
@@ -67,6 +69,17 @@ class ReleaseSettingsFileTests(unittest.TestCase):
                 self.assertEqual(input_tokens_value(shared[name]), 922000)
         pending = json.loads(run_checker("--require-complete")[1])["pending"]
         self.assertFalse(set(pending) & set(INPUT_TOKENS_KEYS.values()), pending)
+
+    def test_the_blender_helpers_address_is_shared_and_its_key_is_only_a_name(self) -> None:
+        # One of the two alone stops the app's start, so a release that lacks either must be told before its deploy.
+        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        self.assertEqual(data["shared"].get(URL_SETTING), HELPER_URL)
+        self.assertIsInstance(HelperConverter(data["shared"][URL_SETTING], b"k" * 48), HelperConverter)
+        self.assertIn(KEY_SETTING, data["never_in_git"])
+        self.assertFalse({URL_SETTING, KEY_SETTING} & set(data["optional"]))
+        every = checker.settings_names(data)
+        for name in (URL_SETTING, KEY_SETTING):
+            self.assertEqual(checker.compare_env_names(data, every - {name}, set())["missing"], [name])
 
     def write_settings(self, folder: Path, mutate) -> Path:
         data = json.loads(SETTINGS.read_text(encoding="utf-8"))
