@@ -22125,8 +22125,9 @@ def payload_with_saved_pictures(
 
     A picture that brings its contents stays as it was sent, and a request with nothing else asks storage nothing. An Excel
     or PDF needs only what was recorded of a picture; an analysis needs its bytes, and gets them here, before any AI money
-    is claimed. A Re asks about a line's words and sends the AI no picture, so its pictures stay as they came, whatever
-    became of the files; only a second 3D file stops it."""
+    is claimed. A Re asks about a line's words and sends the AI no file: its page gives only the name and type of each, a page
+    left open over an update still sends contents or keys, and either way its pictures stay as they came, whatever became of the
+    files. Only a second 3D file stops it, when its contents or its key came with it."""
     if job_type == "draft" and design_entries(payload):
         raise refused_design("staff_model_not_read")
     payload = payload_with_design_facts(payload)
@@ -35788,8 +35789,8 @@ def quote_publication_other_inputs_digest(patch: dict[str, Any]) -> str:
 
 
 def quote_files_are_as_made_now(storage: LocalSqagStorage | DatabaseSqagStorage, session_id: str) -> bool:
-    """Whether a run now would make the quote's current files again as they are, so Download Excel may give the one
-    already made (#429). Whoever serves the file still checks its publication proof.
+    """Whether a run now would make the quote's current files again as they are, so Download Excel and View PDF may give
+    the one already made (#429). Whoever serves the file still checks its publication proof.
 
     A profile, pricing reference or template that changed since, another release of the app, and a file made before the
     proof recorded these all say no. So does what cannot be read: the run that follows says what is wrong.
@@ -41532,28 +41533,14 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             storage = self.current_quote_session_storage()
             if storage is None:
                 return
-            valid_comparison, comparison = quote_publication_query(parsed.query)
-            only_as_made_now = parse_qs(parsed.query).get("only") == ["as-made-now"]
-            if not valid_comparison or (only_as_made_now and comparison is None):
-                self.send_saved_file_refusal({"error": "Not found"}, 404)
-                return
-            if only_as_made_now and not quote_files_are_as_made_now(storage, quote_session_download_match.group(1)):
-                self.send_response(204)
-                self.send_security_headers()
-                self.end_headers()
-                return
-            self.send_quote_session_download(quote_session_download_match.group(1), quote_session_download_match.group(2), storage, expected_publication=comparison)
+            self.send_quote_file_asked_for(quote_session_download_match.group(1), quote_session_download_match.group(2), storage, parsed.query)
             return
         quote_session_pdf_view_match = re.fullmatch(r"/api/quote-sessions/([A-Za-z0-9_-]+)/view/pdf", path)
         if quote_session_pdf_view_match:
             storage = self.current_quote_session_storage()
             if storage is None:
                 return
-            valid_comparison, comparison = quote_publication_query(parsed.query)
-            if not valid_comparison:
-                self.send_saved_file_refusal({"error": "Not found"}, 404)
-                return
-            self.send_quote_session_download(quote_session_pdf_view_match.group(1), "pdf", storage, inline=True, expected_publication=comparison)
+            self.send_quote_file_asked_for(quote_session_pdf_view_match.group(1), "pdf", storage, parsed.query, inline=True)
             return
         quote_session_detail_match = re.fullmatch(r"/api/quote-sessions/([A-Za-z0-9_-]+)", path)
         if quote_session_detail_match:
@@ -43965,6 +43952,25 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_quote_file_asked_for(
+        self, session_id: str, kind: str, storage: LocalSqagStorage | DatabaseSqagStorage, query: str, *, inline: bool = False,
+    ) -> None:
+        """A quote's saved Excel or PDF, to download or to view. `only=as-made-now` gives it only while a run now would make
+        the same file; `ask=as-made-now` asks just that, and the file stays here. Both answer 204 for no (#429)."""
+        valid_comparison, comparison = quote_publication_query(query)
+        asked = parse_qs(query)
+        just_asked = asked.get("ask") == ["as-made-now"]
+        only_as_made_now = just_asked or asked.get("only") == ["as-made-now"]
+        if not valid_comparison or (only_as_made_now and comparison is None):
+            self.send_saved_file_refusal({"error": "Not found"}, 404)
+            return
+        if only_as_made_now and not quote_files_are_as_made_now(storage, session_id):
+            self.send_response(204)
+            self.send_security_headers()
+            self.end_headers()
+            return
+        self.send_quote_session_download(session_id, kind, storage, inline=inline, expected_publication=comparison, just_asked=just_asked)
+
     def send_quote_session_download(
         self,
         session_id: str,
@@ -43973,6 +43979,7 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         *,
         inline: bool = False,
         expected_publication: str | None = None,
+        just_asked: bool = False,
     ) -> None:
         safe_id = safe_quote_session_id(session_id, "")
         normalized_kind = clean_text(kind).lower()
@@ -44001,6 +44008,9 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         safe_filename = safe_segment(artifact.get("filename"), expected_filename)
         if not body:
             self.send_saved_file_refusal({"error": "Not found"}, 404)
+            return
+        if just_asked:
+            self.send_json({"as_made_now": True})
             return
         try:
             append_runtime_telemetry(

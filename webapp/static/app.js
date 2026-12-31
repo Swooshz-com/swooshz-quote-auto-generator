@@ -12716,8 +12716,24 @@ function restoreRestorableOverlay() {
     requestStartAnalysis(state.pendingAnalysisMode);
     return;
   }
-  if (state.restorableOverlay === "excel_ready") showGeneratedExportReadyModal(false);
-  if (state.restorableOverlay === "pdf_ready") showGeneratedExportReadyModal(true);
+  // A run that ended after the refresh has opened it already.
+  if (["excel_ready", "pdf_ready"].includes(state.restorableOverlay) && !generatedExportReadyModalIsOpen()) {
+    void showExportReadyAgain(state.restorableOverlay);
+  }
+}
+
+// "PDF ready" or "Excel ready" once more after a refresh, while a run now would make the same file (#429). Else it stays
+// closed: View PDF and Download Excel make a new one. It also stays closed when staff went to work before the answer came, as
+// it would take the keys they press next: the same two buttons give the file.
+async function showExportReadyAgain(overlay) {
+  const viewPdf = overlay === "pdf_ready";
+  const { asMadeNow } = state.quoteViewOnly ? { asMadeNow: true } : await askForFileAsMadeNow({ viewPdf });
+  // Staff went on meanwhile.
+  if (state.restorableOverlay !== overlay || state.activeAppView !== "quote") return;
+  const staffAreAtWork = staffAreTyping() || activeOutputEditor || otherBoxIsOpen();
+  if (asMadeNow && !staffAreAtWork && showGeneratedExportReadyModal(viewPdf)) return;
+  state.restorableOverlay = "";
+  saveSessionState();
 }
 
 async function editSelectedPricingReference(options = {}) {
@@ -13865,8 +13881,9 @@ function sayDownloadBlocked(fileReady = () => downloadFileIsFresh(state.download
   showBlockedAction(() => downloadButtonBlockReason(rowsValid(), fileReady()), { details: false, title: STEP_BLOCKED_TITLE });
 }
 
-// A PDF already made for these rows opens as it is. Download Excel gives the Excel already made only when the server says a
-// run now would make the same one, else it makes a new one, so its rows are read as for a new file.
+// Both buttons give the file already made only when the server says a run now would make the same one, else they make a new
+// one (askForFileAsMadeNow). View PDF stays on for older rows that no new file takes, as their PDF may still be right (#569);
+// when it is not, the press says which rows to complete.
 function pdfRowsValid() {
   return outputRowsValid(state.outputRows, { newFile: !pdfFileIsFresh(state.pdfFile) });
 }
@@ -14091,22 +14108,33 @@ async function closePdfTabIfSessionEnded(opened) {
   if (opened && !opened.closed) opened.close();
 }
 
+// True while a press of View PDF is answered: another one then is the same press again.
+let viewPdfIsPressed = false;
+
 async function handleViewPdf(event) {
   event.preventDefault();
+  if (viewPdfIsPressed) return;
   if (elements.sideViewPdfButton.getAttribute("aria-disabled") === "true") {
     sayDownloadBlocked(() => pdfFileIsFresh(state.pdfFile), pdfRowsValid);
     return;
   }
   if (commitActiveOutputEditor() === "blocked") return;
-  if (pdfFileIsFresh(state.pdfFile)) return showGeneratedExportReadyModal(true);
+  // Opened to read: nothing is made, so the PDF that is there opens.
+  if (state.quoteViewOnly) return showGeneratedExportReadyModal(true);
   let pdfReady = false;
+  viewPdfIsPressed = true;
   showExcelGeneratingModal(generationLoadingModalOptions(true));
   quoteSaveConflict.beginRun();
   try {
-    await waitForUiPaint();
-    const generated = await handleGenerate({ viewPdf: true });
-    if (generated) pdfReady = showGeneratedExportReadyModal(true);
+    const { asMadeNow, answered } = pdfFileIsFresh(state.pdfFile) ? await askForFileAsMadeNow({ viewPdf: true }) : {};
+    if (asMadeNow) pdfReady = showGeneratedExportReadyModal(true);
+    else if (!answered) {
+      await waitForUiPaint();
+      const generated = await handleGenerate({ viewPdf: true });
+      if (generated) pdfReady = showGeneratedExportReadyModal(true);
+    }
   } finally {
+    viewPdfIsPressed = false;
     if (!pdfReady) hideExcelGeneratingModal();
     // A refused save or a stopped run is said once "Generating PDF" closes, or "PDF ready" after it (#209).
     quoteSaveConflict.reportAfterRun();
@@ -18928,6 +18956,8 @@ function sayUnreadReReply(data = {}) {
 function basisChatPayload(text, continuation = null) {
   return {
     ...buildPayload(),
+    // A Re asks about words. The server counts its pictures by name and type and reads none, so their contents stay here (#429).
+    images: state.images.slice(0, MAX_REFERENCE_IMAGES).map((image) => ({ name: image.name, type: referenceFileType(image) })),
     basis_chat: {
       ...(continuation ? { continues_job_id: continuation.jobId } : {}),
       question: text,
@@ -22222,10 +22252,15 @@ function showDashboard(options = {}) {
   }
 }
 
+// Nothing on this page is new, also right after a refresh: the server has acknowledged this draft with its files.
+function quoteIsAsAcknowledged() {
+  return Boolean(!ownQuoteSaves.changeIsUnheard() && recoveryCleanDraftVersion({ besideOpenWork: true }) && !draftFileContents.listIsOwed());
+}
+
 // The last save before the quote is left. True once the server holds it, its files included.
 async function saveQuoteBeforeLeaving(saveFailure) {
-  // Nothing on this page is new: a save still without an answer took nothing of staff's, so nobody else's change matters.
-  if (!ownQuoteSaves.changeIsUnheard() && recoveryCleanDraftVersion({ besideOpenWork: true }) && !draftFileContents.listIsOwed()) return true;
+  // A save still without an answer took nothing of staff's, so nobody else's change matters.
+  if (quoteIsAsAcknowledged()) return true;
   // The change may be saved already without the file list it was held back from: it is sent again even so, which gives
   // a slow server the time to answer with its files before staff leave.
   const save = () => saveQuoteSessionDraftState({
@@ -24805,8 +24840,7 @@ async function startJob(type, payload, options = {}) {
     payload: sent,
     ...(options.jobId ? { job_id: options.jobId } : {}),
   }, sending ? { headers: sending.headers } : {});
-  // A Re asks about words and needs no picture (server.py `payload_with_saved_pictures`), so those go as they are.
-  const images = type === "basis_chat" ? payload.images : draftFileContents.byKey(payload.images);
+  const images = draftFileContents.byKey(payload.images);
   let started = await send(images === payload.images ? payload : { ...payload, images });
   // The server lost one after all: it started nothing, and is asked once more with the contents.
   if (images !== payload.images && started.data?.reason_code === "stored_files_missing") started = await send(payload);
@@ -26039,19 +26073,28 @@ function adoptGenerationOutputRows(data = {}, inputRows = state.lineItems, optio
   return data;
 }
 
-// Download Excel on a quote that did not change gives the file already made, without a new run (#429). The server is asked,
-// as only it knows whether the template, the pricing reference, the company profile and this release of the app are still
-// the ones the file was made with. False when a run has to make the file, which also says what is wrong, if anything is.
-async function giveExcelAlreadyMade() {
+// Whether the Excel or PDF this page has is the one a run now would make (#429). The server is asked, as only it knows whether
+// the template, the pricing reference, the company profile and this release of the app are still the ones the file was made
+// with. asMadeNow: yes; with give, asMadeNow is the file itself. answered: the press needs no run, as it was a yes, sign-in
+// took over, another press started a run meanwhile, or this quote is no longer open to be changed here. Neither: a run has to
+// make the file, which also says what is wrong, if anything is.
+async function askForFileAsMadeNow({ viewPdf = false, give = false } = {}) {
   await quoteSessionDraftSavePromise?.catch(() => null);
-  const { quoteSessionId: sessionId, downloadFile: { url, name } } = state;
-  if (!quoteSessionDraftIsConfirmed(sessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft())) return false;
-  const { ok, status, blob, filename, authenticationRecovery, data } = await fetchFile(`${url}&only=as-made-now`, name || "quotation.xlsx");
-  if (authenticationRecovery || data?.page_unloading) return true;
-  // Another press started a run meanwhile, or this quote is no longer open to be changed here.
-  if (!ok || status !== 200) return state.isGenerating || state.quoteViewOnly || state.quoteSessionId !== sessionId;
-  downloadBlobFile(filename, blob);
-  return true;
+  const sessionId = state.quoteSessionId;
+  const file = viewPdf ? state.pdfFile : state.downloadFile;
+  if (!file?.url || !(quoteIsAsAcknowledged()
+    || quoteSessionDraftIsConfirmed(sessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft()))) return {};
+  const answer = await fetchFile(`${file.url}&${give ? "only" : "ask"}=as-made-now`, file.name || "quotation.xlsx");
+  if (answer.authenticationRecovery || answer.data?.page_unloading) return { answered: true };
+  if (answer.ok && answer.status === 200) return { answered: true, asMadeNow: give ? answer : true };
+  return { answered: state.isGenerating || state.quoteViewOnly || state.quoteSessionId !== sessionId };
+}
+
+// Download Excel on a quote that did not change gives the file already made, without a new run. False when a run has to make it.
+async function giveExcelAlreadyMade() {
+  const { asMadeNow, answered } = await askForFileAsMadeNow({ give: true });
+  if (asMadeNow) downloadBlobFile(asMadeNow.filename, asMadeNow.blob);
+  return Boolean(answered);
 }
 
 // The last save of an Excel or PDF run. The server has the file already, so staff get it without waiting for this save (#429).
