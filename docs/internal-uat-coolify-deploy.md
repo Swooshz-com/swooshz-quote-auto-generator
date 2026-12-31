@@ -57,6 +57,14 @@ create, test, delete, with no new decisions per run.
   live is rolled back if it fails (step 8.6). Paid AI on a
   run is capped at US$1 (`scripts/lib/ai-budget.mjs`) and never starts without
   `--ai-ok`.
+- **3D helper:** each app has a Blender helper of its own beside it, on a closed
+  network that holds only the two ([what it is](blender-helper.md)).
+  `deploy/blender-helper/instances.txt` names the networks and addresses,
+  `scripts/blender_helper_host.sh` starts, checks and stops a helper on the
+  server, `scripts/set_blender_helper_key.py` gives it and its app the same new
+  key, and `scripts/check_blender_helper.py` sends one made-up file through the
+  app. The app and its helper speak one signed language, so they change
+  together, forward and back.
 - **Production-branch guard:** `scripts/neon_branch_guard.py` checks a database
   URL before anything writes to a rehearsal database. It refuses live's
   default-branch endpoint listed in the map's `production_guard` and its
@@ -153,6 +161,9 @@ delete the resources the map names as rehearsal, and copy live's migration
 ledger rows into the rehearsal branch, without asking again. It never covers
 live resources, live env changes, live migrations, new keys or image pruning.
 Those keep their own approvals.
+It does not cover the 3D helper either: a test app's helper, its network, its
+key and its two settings each need the owner's own OK for that release
+(INT-SQAG-202612310007). Step 1 asks for them.
 
 ### Per-release order
 
@@ -173,6 +184,15 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      until the limit resets or the owner raises it. Live stays on its current
      version meanwhile. Also read the project's data transfer of this month:
      from 80% of the plan's 500 GB, warn the owner before going on.
+   - **Room for the 3D helper.** Look; this changes nothing:
+
+     ```powershell
+     ssh.exe swooshz-vps "docker version --format '{{.Server.Version}}'; docker buildx version; nproc; free -g; df -h /var/lib/docker; docker inspect --format '{{.Config.Image}}' coolify"
+     ```
+
+     Go on with Docker 28 or newer, a line for `buildx`, 6 GB of memory under
+     `available` and 10 GB of free disk. With less, stop and tell the owner.
+     Write down the number of processors and the last line, Coolify's version.
    - Each release adds a plain-words entry to `webapp/whats_new.json` before
      it deploys: at the top, merged before the image is built, dated the day
      of the release, naming every change staff can notice: each a short row
@@ -213,7 +233,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      candidate without the file, or with a broken one, is refused.
    - **Ask the owner once**, before any test app is made, for every answer this
      release needs that can be given now: paid AI, the copy of live with its test
-     staff sign-in, live migrations and changes of live's settings. For paid AI,
+     staff sign-in, live migrations, changes of live's settings and the 3D helper.
+     For the 3D helper, name each thing: a helper, its network, its key and its two
+     settings for `quote-rehearsal`, the same for `quote-rehearsal-copy`, the same
+     for live when its helper is new or changes, and the restart of Coolify's
+     proxy in step 7 when it is due. Both test apps name their helper's network,
+     so without that OK neither can be deployed. For paid AI,
      list the checklist lines marked `$` with the app each runs on, count their
      calls with the checks' own (steps 4 and 6, and `verify` on the copy), and ask
      for that sum and a third more. Run those lines together, last on each app.
@@ -268,6 +293,53 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    $build.result
    $build.image_env_names | Set-Content -Encoding ascii "_tmp\deploy-$short-out\image-env-names.txt"
    ```
+
+   **The 3D helper's image.** See which helpers are on the server. An error that
+   asks for an argument means there is none:
+
+   ```powershell
+   ssh.exe swooshz-vps 'docker inspect --format ''{{.Name}} {{.State.Status}} {{.Image}} {{index .Config.Labels `com.docker.compose.project.config_files`}}'' $(docker ps -aq --filter label=com.docker.compose.service=blender-helper)'
+   ```
+
+   Each line names the helper, its state, its image id and a file in its folder
+   (`/root/sqag-helper-build-<its commit, short>`).
+   - **Live has one and nothing of it changed:** the first command here prints
+     nothing. Keep that helper: take its image id and folder, build nothing, and
+     only look at it in 8.3.
+
+     ```powershell
+     git diff --stat <its commit> $sha -- blender_helper deploy/blender-helper scripts/blender_helper_host.sh
+     $helperImage = "<its image id, sha256:...>"
+     $helperFolder = "<its folder>"
+     ```
+
+   - **Else build it** from the archive that is already there. The first number
+     must be `0` and the last line `pass`:
+
+     ```powershell
+     python "_tmp\deploy-$short\scripts\fetch_blender_helper_dist.py" "_tmp\deploy-$short-out\blender-dist"
+     scp.exe -r -o BatchMode=yes "_tmp\deploy-$short-out\blender-dist" "swooshz-vps:/root/sqag-helper-dist-$short"
+     ssh.exe swooshz-vps "rm -f /root/sqag-helper-$short.exit"
+     ssh.exe swooshz-vps "nohup bash -c 'bash /root/sqag-build-$short.sh build-helper --commit $sha --tar /root/sqag-build-$short.tar --tar-sha256 $tarSha --dist /root/sqag-helper-dist-$short > /root/sqag-helper-$short.json 2> /root/sqag-helper-$short.log; echo `$? > /root/sqag-helper-$short.exit' < /dev/null > /dev/null 2>&1 &"
+     ssh.exe swooshz-vps "until [ -e /root/sqag-helper-$short.exit ]; do sleep 15; done; cat /root/sqag-helper-$short.exit"
+     ssh.exe swooshz-vps "cat /root/sqag-helper-$short.json" | Set-Content -Encoding utf8 "_tmp\deploy-$short-out\helper-build-record.json"
+     $helper = Get-Content "_tmp\deploy-$short-out\helper-build-record.json" -Raw | ConvertFrom-Json
+     $helperImage = $helper.image_id
+     $helperFolder = $helper.workdir
+     $helper.result
+     ```
+
+   - **Keep the helper's folder on the server** for as long as that helper is
+     there: `check`, `stop` and `start --keep-key` run from it. The made-up
+     models are in it too (`models`).
+   - **Keep the archive and `/root/sqag-helper-dist-<short>` until step 9.**
+     Coolify's nightly clean-up may remove an image that no container uses. So
+     look before each helper is started: this must print the id. If it does not,
+     build it again with `--workdir` and a new folder:
+
+     ```powershell
+     ssh.exe swooshz-vps "docker image inspect --format '{{.Id}}' $helperImage"
+     ```
 
 3. **Create the rehearsal from the map.**
    - Create the Neon schema-only branch `rehearsal-<short>` of live's default
@@ -372,6 +444,19 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names NEONDB_SWOOSHZ_API_KEY,COOLIFY_SWOOSHZ_API_URL,COOLIFY_SWOOSHZ_API_TOKEN -- python scripts\rehearsal_database_url.py set-service --guard-result "$out\db-guard.json" --database-url-env SQAG_REHEARSAL_RUNTIME_DATABASE_URL --service-uuid <quote-rehearsal service uuid> --result "$out\db-url-set.json"
      Remove-Item Env:SQAG_REHEARSAL_RUNTIME_DATABASE_URL
      ```
+   - **Start the 3D helper before the first deploy**, with the owner's OK from
+     step 1. The app's network must be there first, and the key script needs the
+     service to exist:
+
+     ```powershell
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names COOLIFY_SWOOSHZ_API_URL,COOLIFY_SWOOSHZ_API_TOKEN -- python scripts\set_blender_helper_key.py --app rehearsal --app-uuid <quote-rehearsal service uuid> --image $helperImage --host-folder $helperFolder --result "$out\helper-key.json" --execute
+     ```
+
+     It makes the network, starts the helper with a new key, writes both settings
+     to the app and reads both names back. Go on only at exit 0. That exit also
+     shows that this Coolify takes both settings in one call and that the key
+     reaches the server. At any other exit do what the last line says and do not
+     deploy: one setting without the other stops the app's start.
    - Apply every compose or variable change, and every image swap, with
      Coolify's deploy API for the service: `POST /api/v1/deploy?uuid=<service
      uuid>`. A service restart does not re-render the compose, so it keeps the
@@ -382,13 +467,18 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      network. Set every other value first, then deploy once so the network
      exists: with the value empty the app exits at start ("auth boundary",
      exit 2) and restarts in a loop, which is expected here and never a pass.
-     List the container's networks, read the subnet of the service's own
-     network, set it as the value and redeploy at once. It must be one exact
-     subnet, never a trust-all range.
+     List the container's networks: there are two. The one that starts with
+     `sqag-blender-helper-` is the helper's, and its subnet is never the value.
+     Read the subnet of the other one, the service's own network, set it as the
+     value and redeploy at once. It must be one exact subnet, never a trust-all
+     range. The last command, the proxy's label, must print that same own
+     network: it is the one the proxy uses to reach the app. If it prints the
+     helper's or nothing, stop: the proxy could not reach the app.
 
      ```powershell
      ssh.exe swooshz-vps 'docker inspect --format ''{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}'' <rehearsal app container>'
      ssh.exe swooshz-vps 'docker network inspect --format ''{{range .IPAM.Config}}{{println .Subnet}}{{end}}'' <rehearsal service network>'
+     ssh.exe swooshz-vps 'docker inspect --format ''{{index .Config.Labels `traefik.docker.network`}}'' <rehearsal app container>'
      ```
 
    - Wait for health. Then check the bucket is empty from inside the
@@ -401,6 +491,20 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `clear_setup` again before any later check or clear. The script refuses
      any bucket or workspace that is not the rehearsal's, so it cannot touch
      live.
+
+   - **Look at the helper beside its app.** These two are `check` and the address
+     line from here on; for another app change the name after `--instance` and at
+     the end of the second:
+
+     ```powershell
+     ssh.exe swooshz-vps "bash $helperFolder/scripts/blender_helper_host.sh check --instance rehearsal --image $helperImage"
+     ssh.exe swooshz-vps 'docker network inspect --format ''{{range .Containers}}{{println .Name .IPv4Address}}{{end}}'' sqag-blender-helper-rehearsal'
+     ```
+
+     The first must say `"result":"pass"` and `"app_connected":true`. The second
+     must show the helper and the app, each at its address in
+     `deploy/blender-helper/instances.txt`, and nobody else. To compare, `check`
+     makes a container for a moment, never starts it and removes it again.
 
 4. **Seed on the current image.** `scripts/rehearsal-check.mjs` reads its
    credentials from the environment only and refuses them as arguments. For
@@ -473,11 +577,58 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    then run it once more only if the owner's recorded paid-AI OK still covers
    it. A second failure, of any kind, holds promotion.
 
+   **The 3D helper on the candidate.** Send the six made-up models through the
+   app, one after the other. It takes some minutes and no AI:
+
+   ```powershell
+   ssh.exe swooshz-vps "cd $helperFolder/models && for model in booth.blend booth.fbx booth.obj booth.3ds booth.glb booth_heavy.blend; do docker exec -i <rehearsal app container> bash -lc python\ /app/scripts/check_blender_helper.py\ `$model < `$model; done" | Tee-Object "$out\helper-models.jsonl"
+   ```
+
+   Six lines, each with `"result": "read"`, 4 pictures and the booth's size:
+   6 x 3 x 2.55 m with 9 parts, but 6 x 3 x 2.5 m with 8 parts for `booth.3ds`.
+   Any other line holds promotion.
+
 7. **Rollback drill.** Set `REHEARSAL_IMAGE_ID` back to the current image,
    redeploy and run the reopen profile with `--db-guard $guard` (result
    `reopen-rollback.json`). Then
    switch forward to the candidate again and run it once more (result
    `reopen-forward.json`). Any failed check holds promotion.
+
+   **The 3D helper in the drill.** Leave the helper, its network and the two
+   settings as they are when you go back: that is how a rollback leaves them on
+   live, and the current image must start beside them.
+   - After each of the two deploys, run `check` and the address line again
+     (step 3). The app must have the same address each time.
+   - **Helper off**, on the candidate. Stop it, then send `booth.blend` alone as in
+     step 6. The line must say `"result": "refused"` and "The 3D converter could
+     not convert this file right now":
+
+     ```powershell
+     ssh.exe swooshz-vps "bash $helperFolder/scripts/blender_helper_host.sh stop --instance rehearsal"
+     ```
+
+     When the page takes 3D files, also start an analysis there with a picture,
+     with a PDF and with a `.glb` beside a picture: all three must work without
+     the helper. They are paid, so count them in step 1.
+   - **Helper on again**, with the key it has. Then `check`, and `booth.blend`
+     once more, which must be read:
+
+     ```powershell
+     ssh.exe swooshz-vps "bash $helperFolder/scripts/blender_helper_host.sh start --instance rehearsal --image $helperImage --keep-key"
+     ```
+
+   - **Coolify's proxy**, before live gets its first helper and again after an
+     update of Coolify. It needs the owner's OK and a quiet hour: every site on
+     the server, live too, stops answering for some seconds. In Coolify open the
+     server, then **Proxy**, and restart it. Then open live and the other sites:
+     they must answer. This list must not name a `sqag-blender-helper-` network:
+
+     ```powershell
+     ssh.exe swooshz-vps 'docker inspect --format ''{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}'' coolify-proxy'
+     ```
+
+     If the proxy does not start, or the list names one, go at once to
+     [No site on the server answers](#no-site-on-the-server-answers).
 
    **Then the feature run on this test app, before a copy of live exists:**
    `scripts/live-feature-run.mjs` in full, with both sign-ins, as 8.2 runs it on
@@ -554,6 +705,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      never written in a chat or a file: a check's script reads it from Coolify
      into the one command that needs it, and the owner reads it in Coolify
      (8.2). Not `toolkit env`: that takes a value from the owner only.
+   - **Stop the first test app's 3D helper** (`stop --instance rehearsal`, as in
+     step 7). The server has room for one test helper at a time (owner,
+     INT-SQAG-202611270010). `quote-rehearsal` then refuses 3D files, which is
+     right.
    - In Coolify, create the service `quote-rehearsal-copy` from
      `deploy/rehearsal/compose-live-copy.yaml` with the host
      `quote-rehearsal-copy.<server-ip>.sslip.io`. Set its values as for
@@ -567,9 +722,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      password. Set its `SQAG_DATABASE_URL` only with `set-service` as in
      step 3, from the copy branch's runtime URL, with
      `--guard-result "$out\db-guard-copy.json"`, the copy service's uuid and
-     `--result "$out\db-url-set-copy.json"`. Derive the proxy subnet as in
-     step 3 (the first deploy restarts in a loop until it is set) and wait
-     for health.
+     `--result "$out\db-url-set-copy.json"`. Before the first deploy, start its
+     3D helper as in step 3, with `--app rehearsal-copy`, the copy service's uuid
+     and `--result "$out\helper-key-copy.json"`. Derive the proxy subnet as in
+     step 3 (the first deploy restarts in a loop until it is set), read the
+     proxy's label too, and wait for health. Then run `check` and the address line
+     for `rehearsal-copy`.
    - Then six parts, in this order: list the copy ids, plan the copy, copy,
      list the candidates, the owner approves the manifest, walk (Pass A).
      Opening a quote loads its uploaded files, and on the fresh copy those
@@ -612,7 +770,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `sqag-rehearsal` and reports counts only. It copies what the walk reads
      for each listed quote: its uploaded files, its published quote files and
      the layout of the company profile it names (`rows_by_owner_type` counts
-     each kind); pricing reference files are not needed:
+     each kind); pricing reference files are not needed. With 3D files in it the
+     copy can be large, at most about 7.8 GiB or some 25 minutes at 100 Mbit/s,
+     so read the size in the plan before the second command:
 
      ```powershell
      $env:SQAG_LIVE_COPY_DATABASE_URL = <the copy branch's runtime URL>
@@ -775,6 +935,60 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      quote; a quote locked there without `copy_only`, a quote Pass A failed
      with any other lock, or a lock that stays after Next in Customer, is a
      failure.
+   - **Measure the 3D helper on the copy**, before the hand-off, and write each
+     number down. Send one file at a time, and none while live's own helper works
+     on one (part 2 of the 3D helper in 8.3 shows how to look).
+     1. **Live beside it.** Send step 6's six models through the copy app. In a
+        second window ask live every 3 seconds, first with nothing running, then
+        while one converts, and open the other sites too:
+
+        ```powershell
+        1..100 | ForEach-Object { curl.exe -s -o NUL -w "%{http_code} %{time_total}`n" "https://<live host>/api/health"; Start-Sleep 3 }
+        ssh.exe swooshz-vps "free -m"
+        ```
+
+        If live answers with an error or clearly slower, or `available` falls under
+        1000, stop the helper and hold: the owner decides.
+     2. **Time and memory of each model:** `seconds` and
+        `helper_blender_peak_bytes` in the six lines. The helper refuses a file
+        after 600 seconds. If one comes near that, tell the owner.
+     3. **The whole container, not Blender's number alone.** The 4 GB cap of the
+        helper and the 2 GB cap of the app count everything in the container.
+        Read both after the largest file:
+
+        ```powershell
+        ssh.exe swooshz-vps 'for c in <helper container> <copy app container>; do id=$(docker inspect --format {{.Id}} $c); d=$(dirname $(find /sys/fs/cgroup -path \*$id\* -name memory.peak | head -n 1)); echo $c $(cat $d/memory.peak); grep oom_kill $d/memory.events; done'
+        ```
+
+        `oom_kill` must be 0 for both, else hold: it goes back to the builder. The
+        number beside the name is the highest use in bytes since the container
+        started. It also counts file pages the system can drop, so near the cap is
+        a warning, not a failure: tell the owner.
+     4. **The largest file through the real address.** Staff may add 128 MiB, which
+        travels as about 179 MB of text. Coolify's proxy waits 60 seconds for a
+        whole request, so a line that sends slower than about 24 Mbit/s is cut off.
+        Add `booth_heavy.blend` to a quote on the copy, save, reload and reopen it.
+        Write down the seconds of the upload and the speed of the line. If it is cut
+        off, tell the owner, who chooses between a longer wait in the proxy (it
+        counts for every site on that server) and telling staff. 128 MiB is the
+        owner's decision and is never lowered without them.
+     5. **Cloudflare before live?** The test hosts are not behind it, so number 4
+        cannot show this. The command prints a line when live is behind it. Its
+        smaller plans refuse a request over 100 MB: tell the owner before 8.3.
+
+        ```powershell
+        curl.exe -sI "https://<live host>/api/health" | Select-String "cf-ray"
+        ```
+
+     6. **Helper off.** Stop the copy's helper, and on the page start the analysis
+        of a quote that has only a `.blend`. Staff must read "The 3D converter
+        could not convert this file right now. Try again later, or send the design
+        package or a .glb export.", and the AI account must show no new call. Start
+        the helper again with `--keep-key`: the same analysis then works, and is
+        paid.
+
+     Numbers 4 and 6 need the page. While it takes no 3D file (checklist line
+     RU-09), record them `NOT RUN` with that reason.
    - **Hand-off message**, from the acting thread to the owner:
 
      > The test app is ready for your UAT: https://quote-rehearsal-copy.<server-ip>.sslip.io.
@@ -915,6 +1129,53 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      made before the switch: the candidate stops every AI feature at
      configuration without them. An earlier image ignores them, so a rollback
      can leave them set.
+   - **The 3D helper of live**, when its helper is new or changed (step 2). Each
+     part needs the owner's OK that names it: the helper with its network, the two
+     settings, the lines in live's compose file. If live's helper is kept, only
+     run `check` for `live` and go on with the pin.
+     1. Stop the copy's helper, now that the owner's test is done
+        (`stop --instance rehearsal-copy`).
+     2. Count what runs on live. A new key cuts off a file that is being converted,
+        and the deploy ends every analysis; one can take 45 minutes. Wait until it
+        says `0 running now`, or tell the person first:
+
+        ```powershell
+        Get-Content -Raw scripts\live_read_only_facts.py | ssh.exe swooshz-vps "docker exec -i <live container> bash -lc 'python - running'"
+        ```
+
+        `not answered` is not a zero: find out why before going on.
+     3. Give live its helper. Go on only at exit 0:
+
+        ```powershell
+        node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names COOLIFY_SWOOSHZ_API_URL,COOLIFY_SWOOSHZ_API_TOKEN -- python scripts\set_blender_helper_key.py --app live --app-uuid <live app uuid> --image $helperImage --host-folder $helperFolder --result "$out\helper-key-live.json" --execute
+        ```
+
+        From here until the deploy has finished, a live that already took 3D files
+        refuses them: "The 3D converter could not convert this file right now", in
+        its log `helper_unauthorised`. So deploy soon. Pictures and PDFs work as
+        before.
+     4. The first time only, put these lines into `deploy/internal/compose.yaml` on
+        `deployment/internal`, in the same commit as the pin below. The service's
+        `networks:` stands beside its `image:`. A rollback leaves them there:
+
+        ```yaml
+        services:
+          quote-internal:
+            networks:
+              blender-helper:
+                ipv4_address: "10.213.47.19"
+        networks:
+          blender-helper:
+            external: true
+            name: "sqag-blender-helper-live"
+        ```
+
+     5. **Right before the deploy**, open live's **Environment Variables** in
+        Coolify and look for both names, `SQAG_BLENDER_HELPER_URL` and
+        `SQAG_BLENDER_HELPER_SIGNING_KEY`. Look at the names only. With one of the
+        two missing live would not start and would be down: do part 3 again. The
+        names check above still calls both missing the first time, because it reads
+        the running container, which gets them with this deploy.
    - Commit the one-line image pin and its source comment on the
      `deployment/internal` branch, and push it.
    - Coolify holds live at one fixed commit and builds that one, whatever the
@@ -922,6 +1183,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      commit there is a fixed one (not `HEAD`), set it to the full id of the
      commit just pushed, save, and read it back. Without this, Coolify builds
      the previous version again and the deployment still says finished.
+   - Count what runs on live once more, whatever this release holds (the
+     command in part 2 above): the deploy ends it.
    - Deploy in Coolify. Record the UTC time the deployment finished as
      `$switchedAt` (for example `2026-11-21T03:00:00Z`).
    - Ask live. These two must print the same id, and it must not be the
@@ -935,6 +1198,18 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
      If both versions have the same `app.js`, use another file of
      `webapp/static` that differs, or look at the image live runs.
+
+   - **Look at live's 3D helper**, when live has one. This only looks; no file is
+     sent:
+     - `check` for `live` passes with `"app_connected":true`, and the address line
+       shows the helper and live, nobody else.
+     - The proxy's label on live's container (step 3) names live's own network,
+       never the helper's.
+     - The names check above, run again, no longer calls the two names missing.
+
+     A fault here does not stop pictures and PDFs. Put it right as
+     [3D files are refused on live](#3d-files-are-refused-on-live) says. If live
+     itself does not answer, go back (8.5).
 
    **8.4 Pass B: the live read-only walk.** From the checkout of `main` that
    made Pass A (8.1), run the live read-only check with
@@ -1066,6 +1341,25 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      but Duplicate says "Failed. Please try again." and makes no copy; confirm
      it first. Nothing is lost. A download that answers 404 just after the file
      was made works when it is pressed again.
+   - **3D files after a rollback to a version that does not know them.** That
+     version opens the quote, but leaves its 3D file out of an analysis without a
+     word, and drops the file at the next save that changes the quote's files.
+     List those quotes and tell staff not to change their files or analyse them
+     until live is on the new version again. It prints ids only:
+
+     ```powershell
+     Get-Content -Raw scripts\live_read_only_facts.py | ssh.exe swooshz-vps "docker exec -i <live container> bash -lc 'python - 3d-quotes'"
+     ```
+
+   - **The 3D helper stays through a rollback:** its network, both settings and
+     the lines in live's compose file too. The version before starts beside them.
+     Only when this release changed a helper that live already had, the version
+     before needs its own helper back: give live that image and folder with a new
+     key (8.3, part 3), then run the rollback, whose deploy brings the key to the
+     app.
+   - **3D files off without a rollback**, with the owner's OK: in Coolify remove
+     both settings from live together, never one, and redeploy. Staff then read
+     that the 3D converter is not set up here. The network lines stay.
    - **A rollback by hand** goes the same way as the script, in this order:
      1. The settings that must go back first (**Retired names on rollback**,
         above). The script does not set them either.
@@ -1153,6 +1447,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      **Never do a line by hand on live:** no guard is there, and the run has
      already deleted its items. To have one run on live, give it a step, in this
      release's steps file or in the script itself.
+   - **3D files:** when the page takes them, this run adds a made-up `.blend` and
+     a made-up `.glb` to its own quotes, inside the same AI cap. Nothing else sends
+     a 3D file to live.
    - **Made-up items only:** the run makes its own quotes, pricing reference,
      template and profile, named `TEST - live check` with the run's tag (the
      checklist's `UAT ...` names stand for these), and keeps a list of them.
@@ -1203,6 +1500,17 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      Coolify and the `rehearsal-<short>` and `rehearsal-copy-<short>` Neon
      branches. The bucket itself stays. Never delete anything whose name does
      not say rehearsal.
+   - **Then the two test helpers**, after their apps: the script refuses the other
+     order, and Coolify would make an open network for an app whose network is gone.
+     Each must say `"result":"pass"`:
+
+     ```powershell
+     ssh.exe swooshz-vps "bash $helperFolder/scripts/blender_helper_host.sh stop --instance rehearsal --remove"
+     ssh.exe swooshz-vps "bash $helperFolder/scripts/blender_helper_host.sh stop --instance rehearsal-copy --remove"
+     ```
+
+     Keep the image and the folder of live's helper and of the one before it. The
+     archive and `/root/sqag-helper-dist-<short>` are no longer needed.
    - Drop the run's generated secrets. The copy's password went with the
      `quote-rehearsal-copy` service.
    - Store the build record, the preflight outputs, the guard results, every
@@ -1212,6 +1520,69 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - Image retention: keep the current, previous and candidate images. Removing
      any other image or old container is a separate owner-approved server
      action.
+
+### 3D files are refused on live
+
+Pictures, PDFs and a `.glb` beside a picture work without the helper, so there is
+time to do this in order. **After a restart of the server look at the helper
+first**, before staff ask.
+
+1. See which helper live has. Set the two values from the line that says
+   `sqag-blender-helper-live`:
+
+   ```powershell
+   ssh.exe swooshz-vps 'docker inspect --format ''{{.Name}} {{.State.Status}} {{.Image}} {{index .Config.Labels `com.docker.compose.project.config_files`}}'' $(docker ps -aq --filter label=com.docker.compose.service=blender-helper)'
+   $helperImage = "<its image id, sha256:...>"
+   $helperFolder = "<its folder, /root/sqag-helper-build-...>"
+   ```
+
+2. Compare it with what it should be:
+
+   ```powershell
+   ssh.exe swooshz-vps "bash $helperFolder/scripts/blender_helper_host.sh check --instance live --image $helperImage"
+   ```
+
+3. See what the app says of the last five files. It names no quote and no person:
+
+   ```powershell
+   ssh.exe swooshz-vps "docker exec <live container> bash -lc 'grep -rh design_file_read `$QUOTE_LOG_ROOT | grep -o kind[^}]* | tail -n 5'"
+   ```
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| `check` passes, the app says `converter_busy` | Three files are being read already. | Nothing. Staff try again in some minutes. |
+| `check` passes, the app says `model_...` | That one file is the cause. | Staff follow the sentence they got. |
+| `check`: "the helper is not running" | It was stopped. | Start it with its key (below), then `check`. |
+| `check` passes, the app says `helper_unauthorised` | The app and the helper have two different keys. | If a new key was just made, deploy live: it takes the key then. Else a new key (below). |
+| `check`: "there is not exactly one helper", or no line in 1 | The helper is gone, or its start was cut off. | A new key (below). |
+| `check`: "another container is on the network" | Something joined that does not belong. | Take that container off the network, then `check`. |
+| Staff read "not set up here" | Live has neither of the two settings. | It was switched off (8.5). Ask the owner before switching it on. |
+
+- **Start it with its key.** The app needs no deploy:
+
+  ```powershell
+  ssh.exe swooshz-vps "bash $helperFolder/scripts/blender_helper_host.sh start --instance live --image $helperImage --keep-key"
+  ```
+
+- **A new key** needs the owner's OK, as it writes live's settings and ends with a
+  deploy. Do parts 2, 3 and 5 of the 3D helper in step 8.3, then deploy live.
+  Nobody can look the old key up. When there is no line in 1, the image and folder
+  are those in the last release's `helper-build-record.json`.
+
+### No site on the server answers
+
+Coolify's proxy carries every site. If it took the network of a 3D helper, it may
+not start again. The first command shows its state and its networks. Take it off
+each one that starts with `sqag-blender-helper-`, then start it:
+
+```powershell
+ssh.exe swooshz-vps 'docker inspect --format ''{{.State.Status}} {{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}'' coolify-proxy'
+ssh.exe swooshz-vps "docker network disconnect <that network> coolify-proxy"
+ssh.exe swooshz-vps "docker start coolify-proxy"
+```
+
+Then open live. If it answers, run `check` for that helper. If the first command
+names no such network, the cause is another one: read `docker logs coolify-proxy`.
 
 ## Hosted Object Artifact Posture
 
@@ -1352,6 +1723,7 @@ Required names for any future hosted validation environment:
 | Storage | `SQAG_STORAGE_MODE`, `SQAG_ARTIFACT_STORAGE_MODE`, `SQAG_DATABASE_URL`, `SQAG_OBJECT_STORAGE_PROVIDER`, `SQAG_OBJECT_STORAGE_ENDPOINT_URL`, `SQAG_OBJECT_STORAGE_BUCKET`, `SQAG_OBJECT_STORAGE_REGION`, `SQAG_OBJECT_STORAGE_ACCESS_KEY_ID`, `SQAG_OBJECT_STORAGE_SECRET_ACCESS_KEY` |
 | Temporary staff password access | `SQAG_AUTH_MODE=internal_password`, `SQAG_PLATFORM_LAUNCH_MODE=disabled`, `SQAG_PUBLIC_BASE_URL`, `SQAG_INTERNAL_WORKSPACE_ID`, operator and admin settings documented in [Internal staff password access](internal-password-auth-mode.md) |
 | Reverse proxy | `SQAG_TRUSTED_PROXY_CIDRS` |
+| 3D helper | `SQAG_BLENDER_HELPER_URL`, secret `SQAG_BLENDER_HELPER_SIGNING_KEY`: both or neither, written only by `scripts/set_blender_helper_key.py` |
 | Runtime housekeeping | `QUOTE_DATA_ROOT`, `QUOTE_OUTPUT_ROOT`, `QUOTE_TMP_ROOT`, `QUOTE_LOG_ROOT`, `PORT` |
 
 Password mode ignores retired Google settings and rejects mixed OIDC or Platform

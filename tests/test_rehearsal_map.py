@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -306,6 +308,14 @@ class RehearsalMapTests(unittest.TestCase):
                 self.assertTrue(any("helper" in error for error in checker.run_checks(self.map_path)))
         (self.base / INSTANCES.relative_to(ROOT)).unlink()
         self.assertTrue(any("instances.txt" in error for error in checker.run_checks(self.map_path)))
+
+    def test_the_runbook_gives_live_the_block_of_its_own_helper(self) -> None:
+        # deploy/internal/compose.yaml is on another branch, so nothing else holds these lines to the list of helpers.
+        runbook = (ROOT / "docs" / "internal-uat-coolify-deploy.md").read_text(encoding="utf-8")
+        blocks = [textwrap.dedent(block) for block in re.findall(r"(?ms)^ *```yaml\n(.*?)^ *```$", runbook)]
+        (compose,) = [checker.parse_mini_yaml(block) for block in blocks if "sqag-blender-helper-live" in block]
+        live = checker.read_helper_instances(INSTANCES)["live"]
+        self.assertEqual(checker.check_helper_network("live", compose, compose["services"][live.service], live), [])
 
     def test_the_map_names_each_test_helper_its_network_and_its_key(self) -> None:
         helpers = {resource["id"]: resource for resource in self.data["resources"] if "approval" in resource}

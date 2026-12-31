@@ -37,6 +37,9 @@ COMPOSE = (
     f'    image: "{CANDIDATE}"\n'
     "    pull_policy: never\n"
 )
+# The same once live has a Blender helper (runbook, step 8.3): the app names the helper's network.
+HELPER_NETWORK = ('    networks:\n      blender-helper:\n        ipv4_address: "10.213.47.19"\n'
+                  'networks:\n  blender-helper:\n    external: true\n    name: "sqag-blender-helper-live"\n')
 APP_UUID = "abc123def456"
 LIVE_URL = "https://quote-internal.example.test"
 SWITCHED_AT = "2026-11-21T03:00:00Z"
@@ -193,6 +196,15 @@ class LiveRollbackTests(unittest.TestCase):
         saved = json.loads(self.record.read_text(encoding="utf-8"))
         self.assertEqual(saved["status"], "rolled_back")
         self.assertNotIn("http", self.record.read_text(encoding="utf-8"))
+
+    def test_a_rollback_leaves_the_network_of_the_blender_helper_as_it_is(self) -> None:
+        # The helper, its network and the two settings stay for the way forward; the version before starts beside them.
+        self.compose.write_text(COMPOSE + HELPER_NETWORK, encoding="utf-8")
+        self.walk(result="fail")
+        code, record = self.go("--execute")
+        self.assertEqual((code, record["status"]), (10, "rolled_back"), record)
+        text = self.compose.read_text(encoding="utf-8")
+        self.assertEqual(text, COMPOSE.replace(CANDIDATE_SRC, PREVIOUS_SRC).replace(CANDIDATE, PREVIOUS) + HELPER_NETWORK)
 
     def test_refusals_happen_before_any_effect(self) -> None:
         self.walk(result="fail")
