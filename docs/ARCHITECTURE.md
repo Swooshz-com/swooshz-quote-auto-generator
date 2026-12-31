@@ -105,6 +105,17 @@ call), checks the answer again and reads its `.glb` like any other; `NoConverter
 refuses in plain words. A conversion can take minutes, so only a background job may
 pass a converter; no app path does yet.
 
+A staff quote can hold one such file beside its pictures and PDFs. `STAFF_DESIGN_FORMATS` in
+`model_intake.py` lists the kinds, with the media type and largest size of each, and
+`reference_file_mime_type` in `webapp/server.py` says what a file is: a 3D file by its first bytes
+and the end of its name together, never by the type a browser gives it. The file is sent to the
+server once. Every answer lists it without its contents and with `held: true`
+(`design_without_contents`), and a save names it by its key: `HeldDesignFiles` looks the key up in
+the quote, or in the quote it is a copy of when this person may open that one, checks the stored
+bytes against their recorded checksum and saves them again. A key that names no such file refuses
+the whole save. An Excel, a PDF and a Re take only its size and checksum. An analysis of a quote
+with a 3D file is refused until the app reads these files, and the page does not take them yet.
+
 ## Quote Basis confirmation
 
 `webapp/basis_confirmation.py` decides whether a save may confirm its Quote Basis. Every
