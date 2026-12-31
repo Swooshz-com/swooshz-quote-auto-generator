@@ -20876,7 +20876,7 @@ let checkpointVerified = true;
 function customerStepCheckpointIsCurrent() { return checkpointVerified; }
 // A usable rate; the refusal of one that is not is covered by scripts/playwright-reset-draft-confirm.mjs.
 function exchangeRateIsMissing() { return false; }
-for (const name of ["ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON"]) {
+for (const name of ["ADD_FILES_FOR_STEP_REASON", "ADD_FILES_FOR_ANALYSIS_REASON", "REFERENCE_FILES_GONE_REASON"]) {
   globalThis[name] = source.match(new RegExp(`const ${name} = "(.*)";`))[1];
 }
 
@@ -20936,7 +20936,7 @@ assert.strictEqual(sidePanelBlockReason("customer"), "");
 assert.strictEqual(sidePanelBlockReason("quote_company"), "");
 assert.strictEqual(
   startAnalysisBlockReason(),
-  "Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis."
+  "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis."
 );
 assert.strictEqual(hasReferenceFilesForNavigation(), true);
 assert.strictEqual(hasReferenceFilesForAnalysis(), false);

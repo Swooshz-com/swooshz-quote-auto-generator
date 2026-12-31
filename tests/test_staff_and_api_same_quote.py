@@ -6,8 +6,8 @@ What is compared is made by the app's own code. Stand-ins: the network call to t
 have a made-up session, and the API's caller is always let in), the check of the address a request is sent to (off), the
 database (a SQLite file, not PostgreSQL), the object storage, the API's stores of pictures and files, and the API's job
 registry, which takes every job; the test starts each job itself. The API quote starts from a stored picture, not
-from an upload, and is handed its customer details. All data is made up. Not compared, because they differ: the page's own
-Project management and Waste disposal rows (an API quote has none), and so the totals.
+from an upload, and is handed its customer details. All data is made up. Not compared: the page's own Project management
+fee and Waste disposal rows, which an API quote does not have, and the totals, which differ only when staff price one of them.
 """
 import base64
 import copy

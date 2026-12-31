@@ -23,6 +23,7 @@ assert.ok(boot.startsWith('async function boot() {'));
 // What the page's reader gives for a body cut short or not JSON.
 const jsonFromResponse = (response) => response.json().catch(() => ({ status: 'failed', response_parse_failed: true }));
 const startupReads = source.match(/\nclass StartupReads \{[^]*?\n\}\n/)[0];
+const filesGoneReason = source.match(/^const REFERENCE_FILES_GONE_REASON = .*;$/m)[0];
 
 // kept: what the page restored that changes which question goes out early, or whether the early list still counts.
 async function check(mode, kept = {}) {
@@ -32,7 +33,7 @@ async function check(mode, kept = {}) {
   let release;
   const pending = new Promise(resolve => { release = resolve; });
   const c = {
-    state: { isBooting: true, activeAppView: kept.view || 'quote', activeJob: null, signInId: 'now' },
+    state: { isBooting: true, activeAppView: kept.view || 'quote', activeJob: null, signInId: 'now', images: kept.images || [], quoteSessionDraftSaveStarted: kept.saved === true },
     jsonFromResponse,
     fetch: async (url) => { calls.push(['ask-early', url]); return { status: 200, json: async () => ({ browser_recovery_scope: 'current', early: url }) }; },
     getJson: async (url) => { calls.push(['ask', url]); return { ok: true, status: 200, data: {} }; },
@@ -46,7 +47,8 @@ async function check(mode, kept = {}) {
     wireEvents() {}, clearLegacyLocalCompanyPresets() {},
     // This tab's own recovery id comes first; a restored quote is then checked against the server's copy (#209).
     browserTabRecovery: {
-      start: async () => { calls.push(['tab-id']); return { duplicate: false }; },
+      start: async () => { calls.push(['tab-id']); return { duplicate: false, takenFrom: kept.takenFrom || '' }; },
+      otherTabCopies: () => [], letGoOfClosed() {},
       announceSignIn() {},
       adoptLegacyRecords: () => false, removeIdleTabRecords: () => [],
       holdsOtherScope: (scope) => { calls.push(['scope-check', scope]); return false; },
@@ -55,7 +57,7 @@ async function check(mode, kept = {}) {
     settleEarlierSessionFiles: async (scope) => { calls.push(['earlier-files', scope]); return { otherScope: false, files: Promise.resolve(['earlier-file']) }; },
     draftFileContents: { load: async (files) => calls.push(['load-earlier-files', ...files]) },
     clearStoredWork: async () => calls.push(['purge']),
-    clearSessionFiles: async () => {},
+    clearSessionFiles: async () => {}, takeSessionFilesOf: async () => {},
     reconcileRestoredQuoteWithServer: async () => calls.push(['reconcile']),
     initializeSession: async () => mode !== 'session-failed',
     // The What's new list loads once sign-in is ready (#198).
@@ -87,13 +89,16 @@ async function check(mode, kept = {}) {
     restoreRestorableOverlay: () => calls.push(['overlay']),
     withErrorCode: (text) => text,
     showOlderRecoveryCopyHoldNotice: () => calls.push(['older-copy-notice']),
-    stepMessagePopup: { isOpen: () => false }, saySavedQuoteDiffers: () => calls.push(['reference-tax-notice']),
+    newQuoteCopyHasWork: () => false,
+    renderMessages: (messages, tone, { source }) => calls.push(['said', source, tone, ...messages]),
+    stepMessagePopup: { isOpen: () => kept.popupOpen === true }, saySavedQuoteDiffers: () => calls.push(['reference-tax-notice']),
     // A restored quote this page cannot save says so once at the end of boot (#209).
     quoteSaveConflict: { held: () => false, report: (options) => { calls.push(['held-notice', options?.once === true]); return false; },
       noteSize() {} },
   };
   vm.createContext(c);
-  vm.runInContext(startupReads + readiness + extract('workspaceViewIsFromEarlierSignIn') + extract('basisChatReplyWaits') + extract('copyKeptForSignIn') + boot, c);
+  vm.runInContext(startupReads + readiness + extract('workspaceViewIsFromEarlierSignIn') + extract('basisChatReplyWaits') + extract('copyKeptForSignIn')
+    + filesGoneReason + extract('referenceFileHasPayload') + extract('filesGoneFromNewQuote') + extract('sayNewQuoteWasLeft') + boot, c);
   const result = c.boot();
   if (mode === 'pending') {
     await new Promise(setImmediate);
@@ -180,6 +185,27 @@ async function checkKeptQuote() {
   assert.strictEqual(settled(), true);
   waits.forEach((change, index) => assert.strictEqual(settled(change), false, 'waiting work ' + index));
   return cases.length + waits.length;
+}
+
+// A quote never saved that comes back without a file it names says so once, after what tells of more work to lose (#390).
+async function checkFilesGone() {
+  const gone = JSON.parse(filesGoneReason.match(/= (".*");$/)[1]);
+  const left = 'This new quote was left in another tab. To start an empty one, press Dashboard, then New Quote.';
+  const without = { name: 'booth.png' }, whole = { name: 'booth.png', data_url: 'data:image/png;base64,AA==' };
+  const cases = [
+    [{ images: [without] }, [[gone]]],
+    [{ images: [whole, without] }, [[gone]]],
+    [{ images: [whole] }, []],
+    [{ images: [without], saved: true }, []],
+    [{ images: [without], popupOpen: true }, []],
+    [{ images: [without], takenFrom: 'closed-tab' }, [[left, gone]]],
+    [{ images: [whole], takenFrom: 'closed-tab' }, [[left]]],
+  ];
+  for (const [kept, expected] of cases) {
+    const calls = await check('ready', { view: 'quote', ...kept });
+    assert.deepStrictEqual(calls.filter(x => x[0] === 'said'), expected.map(lines => ['said', 'left_new_quote', 'warn', ...lines]), JSON.stringify(kept));
+  }
+  return cases.length;
 }
 
 // An early answer counts once, only for the person signed in, only whole and only for a few seconds; else it is asked again.
@@ -385,5 +411,6 @@ async function checkSaveCompletionBoundary() {
   const completionCases = await checkSaveCompletionBoundary();
   const earlyCases = await checkEarlyList() + await checkEarlyAnswers();
   const keptCases = await checkKeptQuote();
-  process.stdout.write(JSON.stringify({status:'PASS', cases:5, referenceCases:cases.length, contentCases:contentCases.length, completionCases, earlyCases, keptCases, baseCompletionRed:true, headCompletionGreen:true})+'\n');
+  const filesGoneCases = await checkFilesGone();
+  process.stdout.write(JSON.stringify({status:'PASS', cases:5, referenceCases:cases.length, contentCases:contentCases.length, completionCases, earlyCases, keptCases, filesGoneCases, baseCompletionRed:true, headCompletionGreen:true})+'\n');
 })().catch(e => { console.error(e); process.exitCode=1; });
