@@ -579,7 +579,7 @@
     {
       "path": "migrations/022_telemetry_gateway_provider_postgres.sql",
       "sequence_no": 21,
-      "sha256": "d54bdadb12cbc6c63f3e018062de4ab95dd7fb5cc5b706a3f0bd54383b9b47a5",
+      "sha256": "80f13c28bf9731e891cdec36831bdee2eedff79e2fb9b85af0986124e1b6921c",
       "tables": []
     }
   ],

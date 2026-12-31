@@ -1188,7 +1188,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
             connection.rollback(); connection.close()
 
     def test_record_guards_020_to_021_drop_the_unused_counter_and_keep_every_tenant(self):
-        through_020, guards = self.manifest[:19], self.manifest[19]
+        through_020, guards, through_021 = self.manifest[:19], self.manifest[19], self.manifest[:20]
         self.assertEqual(guards.migration_id, "021_quote_api_record_guards_postgres.sql")
         self.apply(through_020)
         connection = self.connect()
@@ -1205,7 +1205,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
         self.assertEqual(self.tenant_counter(), (1, 1, 2))  # SELECT and UPDATE
 
         def assert_at_020():
-            report = self.inspect()
+            report = self.inspect(through_021)
             self.assertEqual((report["blockers"], report["pendingMigrationIds"]), ([], [guards.migration_id]))
             self.assertEqual(self.tenant_counter(), (1, 1, 2))
 
@@ -1219,9 +1219,9 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
                 self.apply((*through_020, failing))
         assert_at_020()
 
-        self.assertEqual(self.apply()["appliedNow"], [guards.migration_id])
-        self.assertEqual(self.apply()["appliedNow"], [])
-        report = self.inspect()
+        self.assertEqual(self.apply(through_021)["appliedNow"], [guards.migration_id])
+        self.assertEqual(self.apply(through_021)["appliedNow"], [])
+        report = self.inspect(through_021)
         self.assertEqual((report["blockers"], report["pendingMigrationIds"]), ([], []))
         self.assertEqual(self.tenant_counter(), (0, 0, 0))
         connection = self.connect()

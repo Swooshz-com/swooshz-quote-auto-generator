@@ -1358,7 +1358,7 @@ class GatewayRecordOnPostgresTest(unittest.TestCase):
         self.assertEqual(self.stored(), [])
         logged = server.storage_refusal_log_details("ERR-SYNTHETIC", refused.exception, reason=refused.exception.reason)
         self.assertEqual((logged["reason"], logged["error_type"]), ("telemetry_persistence_failed", "CheckViolation"))
-        self.assertTrue(logged["failure_site"][0].startswith("webapp/forensics.py:_append_telemetry_event_impl:"), logged)
+        self.assertTrue(logged["failure_site"][-1].startswith("webapp/forensics.py:require_telemetry_append:"), logged)
 
         with server.postgres_storage_connection(role_url(self.database.settings, "sqag_migrator", self.database.name),
                                                 expected_role=server.SQAG_MIGRATOR_DATABASE_ROLE) as connection:

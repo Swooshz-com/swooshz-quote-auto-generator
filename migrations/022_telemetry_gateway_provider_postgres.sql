@@ -22,8 +22,8 @@ begin
     raise exception 'SQAG telemetry provider migration requires exactly one historical provider constraint';
   end if;
 
+  -- The definition of an unvalidated check ends in NOT VALID, so it is not the exact one either.
   select constraint_row.conname as name,
-         constraint_row.convalidated as validated,
          pg_catalog.regexp_replace(
            pg_catalog.lower(pg_catalog.pg_get_constraintdef(constraint_row.oid)),
            '[[:space:]()]',
@@ -40,8 +40,7 @@ begin
     and constraint_row.contype = 'c'
     and constraint_row.conkey @> array[provider_attribute.attnum]::smallint[];
 
-  if not provider_check.validated
-     or provider_check.definition <> 'checkproviderisnullorprovider=anyarray[''openai''::text,''deepseek''::text]' then
+  if provider_check.definition <> 'checkproviderisnullorprovider=anyarray[''openai''::text,''deepseek''::text]' then
     raise exception 'SQAG telemetry historical provider constraint is unvalidated or drifted';
   end if;
 
