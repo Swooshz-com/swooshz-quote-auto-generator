@@ -229,6 +229,12 @@ class BlenderHelperContainerTests(unittest.TestCase):
             raise AssertionError(f"client gave no answer: {result.stderr.decode(errors='replace')[-2000:]}") from None
         return reply["status"], reply["answer"]
 
+    def assert_app_notes_shapes(self, name, answer):
+        """The app's words for parts_missing, whatever the file has it for."""
+        notes = app_reads("blend", self.fixture(name), answer).notes
+        self.assertTrue(any("may differ between its pictures, its measured parts and the design's own render" in note
+                            for note in notes), notes)
+
     def fixture(self, name):
         return (self.fixtures / name).read_bytes()
 
@@ -359,7 +365,7 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assertEqual((status, answer["error"]), (415, "wrong_kind"))
 
     def colours(self, answer, name):
-        """Each picture's share of magenta and of green (read_views.py)."""
+        """Each picture's share of magenta, of green and of black (read_views.py)."""
         folder = writable_dir(self.work, name)
         for view in answer["views"]:
             (folder / f"{view['name']}.jpg").write_bytes(base64.b64decode(view["data"]))
@@ -608,7 +614,8 @@ class BlenderHelperContainerTests(unittest.TestCase):
                 self.assert_sizes((evidence.booth.width, evidence.booth.depth, evidence.booth.height), answer["facts"]["size"])
 
     def test_a_part_is_exported_as_it_is_drawn_not_as_its_mesh_is_kept(self):
-        # A shape key makes the sail 0.8 m wide, its mesh is 0.4 m; its colour is set on the object.
+        # A shape key makes the sail 0.8 m wide, its mesh is 0.4 m; its colour is set on the object, and has Holdout nodes
+        # that it does not use: no note and no hole.
         answer, evidence = self.quick("posed.blend")
         self.assertEqual(answer["facts"]["notes"], [])
         sail = next(part for part in evidence.parts if part.type == "sail")
@@ -616,6 +623,8 @@ class BlenderHelperContainerTests(unittest.TestCase):
         self.assert_sizes(next(item["size"] for item in answer["facts"]["objects"] if item["name"] == "comp__107__sail"),
                           (0.8, 0.4, 0.4))
         self.assertIn(b'"sail_colour"', base64.b64decode(answer["glb"]))
+        for view, share in self.colours(answer, "views-posed").items():
+            self.assertLess(share["black"], 0.0001, view)
 
     def test_objects_that_share_a_text_or_a_curve_share_its_mesh(self):
         # Blender works out a mesh for each object. Written once each, many linked logos would make the .glb too large.
@@ -700,8 +709,7 @@ class BlenderHelperContainerTests(unittest.TestCase):
                         app_reads("blend", self.fixture(name), answer)
                     self.assertEqual((caught.exception.code, caught.exception.cause), ("model_incomplete", "answer_size"))
                 else:
-                    self.assertTrue(any("not in its measured parts" in note
-                                        for note in app_reads("blend", self.fixture(name), answer).notes))
+                    self.assert_app_notes_shapes(name, answer)
 
     def test_what_is_another_size_in_the_pictures_is_noted(self):
         # First what makes the note right: measured is one thing, and the front picture shows another.
@@ -709,11 +717,13 @@ class BlenderHelperContainerTests(unittest.TestCase):
             answer = self.with_small_pictures(f"missing_{what}.blend")
             sizes = {item["name"]: item["size"] for item in answer["facts"]["objects"]}
             return answer["facts"]["notes"], sizes, self.colours(answer, f"views-{what}")["front.jpg"]
-        with self.subTest("a material that moves the surface"):
-            notes, sizes, front = converted("moved_surface")
-            self.assert_sizes(sizes["comp__170__pillar"], sizes["comp__171__post"])
-            self.assertGreater(front["green"], 2 * front["magenta"])
-            self.assertEqual(notes, ["parts_missing"])
+        for what in ("moved_surface", "moved_surface_grouped"):  # the second with the material's output in a node group
+            notes, sizes, front = converted(what)
+            with self.subTest("a material that moves the surface, in the picture", file=what):
+                self.assert_sizes(sizes["comp__170__pillar"], sizes["comp__171__post"])
+                self.assertGreater(front["green"], 2 * front["magenta"])
+            with self.subTest("a material that moves the surface, noted", file=what):
+                self.assertEqual(notes, ["parts_missing"])
         with self.subTest("an object on still particles of which some show while working"):
             notes, sizes, front = converted("some_particles")
             self.assertLess(sizes["comp__173__some"][0] + 0.02, sizes["comp__174__all"][0])
@@ -790,6 +800,28 @@ class BlenderHelperContainerTests(unittest.TestCase):
             with self.subTest("pictures", view=view):
                 self.assertLess(share["magenta"], 0.0001)
                 self.assertGreater(share["green"], 0.0005)
+                self.assertGreater(share["black"], 0.0005)
+
+    def test_what_a_material_cuts_out_as_a_hole_is_measured_and_noted(self):
+        # A Holdout in a material: on a panel of the scene's own, the same with all its nodes in one group, the material's
+        # output too, and in a node group of a material that Geometry Nodes gives.
+        for name, cut, size in (("hole_material", "comp__206__panel", (1.0, 0.1, 1.0)),
+                                 ("hole_material_grouped", "comp__206__panel", (1.0, 0.1, 1.0)),
+                                 ("hole_material_of_nodes", "comp__207__crate", (0.6, 0.6, 0.6))):
+            answer, evidence = self.quick(f"{name}.blend")
+            sizes = {item["name"]: item["size"] for item in answer["facts"]["objects"]}
+            with self.subTest("measured", file=name):
+                self.assertEqual(set(sizes), {"comp__60__floor", "comp__66__wall", "comp__204__tag", cut})
+                self.assert_sizes(sizes[cut], size, cut)
+                self.assertEqual({f"comp__{part.index}__{part.type}" for part in evidence.parts}, set(sizes))
+            for view, share in self.colours(answer, f"views-{name}").items():
+                with self.subTest("pictures", file=name, view=view):
+                    self.assertGreater(share["black"], 0.0005)
+                    self.assertGreater(share["green"], 0.0005)
+            with self.subTest("noted", file=name):
+                self.assertEqual(answer["facts"]["notes"], ["parts_missing"])
+            with self.subTest("the app's words", file=name):
+                self.assert_app_notes_shapes(f"{name}.blend", answer)
 
     def test_a_hole_that_only_the_pictures_show_is_measured_and_noted(self):
         # The pictures here are made by Cycles, which cuts these out; the file's own render shows them.
