@@ -319,6 +319,64 @@ try {
   await signIn(page, baseUrl);
   await page.waitForFunction(async () => (await fetch("/api/session").then((r) => r.json())).authenticated === true, null, { timeout: 30000 });
   const api = context.request;
+  // From Customer, where Confirm lands, to Output: the first time with every detail filled in, later straight through.
+  let detailsFilled = false;
+  const goOnToOutput = async (page) => {
+    await page.locator("#customerDetailsPanel").waitFor({ state: "visible", timeout: 90000 });
+    await page.waitForFunction(() => !state.isPreparingOutput && !appIsBusy(), null, { timeout: 90000 }); // no key reaches the step until its own window closes
+    if (detailsFilled) {
+      await page.locator("#sideNextButton").click();
+      await page.waitForFunction(() => state.activeSidePanel === "quote_company" && !appIsBusy(), null, { timeout: 30000 });
+    } else {
+      for (const [selector, value] of [["#clientNameEditor", "Synthetic UAT Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Synthetic Owner UAT"], ["#showName", "Synthetic Show"], ["#projectNumberEditor", "UAT-" + Date.now().toString(36).toUpperCase()]]) await page.locator(selector).fill(value);
+      await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
+      if (reliability) {
+        for (const fail of [true, false]) {
+          let release, arrived;
+          const arrival = new Promise((resolve) => { arrived = resolve; });
+          checkpointGate = { fail, requests: 0, arrived, wait: new Promise((resolve) => { release = resolve; }) };
+          checkpointGate.release = release;
+          await page.locator("#sideNextButton").click();
+          await page.locator("#excelGeneratingModal").waitFor({ state: "visible" });
+          if (fail) await page.screenshot({ path: path.join(runRoot, "customer-next-pending.png") });
+          await page.waitForFunction(() => state.customerStepCheckpointSaveBusy);
+          // Repeated activation cannot enqueue another checkpoint while its acknowledgement is pending.
+          await page.evaluate(() => { void goToNextSidePanel(); });
+          await page.waitForFunction(() => document.querySelector("#sideNextButton").getAttribute("aria-disabled") === "true");
+          let arrivalTimer;
+          try {
+            await Promise.race([arrival, new Promise((_, reject) => { arrivalTimer = setTimeout(() => reject(new Error("Customer checkpoint request did not arrive")), 30000); })]);
+          } finally { clearTimeout(arrivalTimer); }
+          assert(checkpointGate.requests === 1, "Customer Next dispatched duplicate checkpoint requests", checkpointGate.requests);
+          release();
+          await page.waitForFunction(() => !appIsBusy() && !state.customerStepCheckpointSaveBusy);
+          if (fail) {
+            assert(await page.evaluate(() => state.activeSidePanel === "customer" && !customerStepCheckpointIsCurrent()), "failed Customer save advanced or unlocked the flow");
+            assert(await page.locator("#excelGeneratingModal").isVisible() && (await page.locator("#excelGeneratingMessage").innerText()).includes("could not be saved")
+              && !(await page.locator("#excelGeneratingSpinner").isVisible()), "Customer failure not visible or spinner retained");
+            await page.screenshot({ path: path.join(runRoot, "customer-save-failure.png") });
+            await page.locator("#excelGeneratingCloseButton").click();
+          }
+          await page.locator("#excelGeneratingModal").waitFor({ state: "hidden" });
+          checkpointGate = null;
+        }
+        result.customerNextFailureRetry = "PASS";
+      } else {
+        await page.locator("#sideNextButton").click();
+      }
+      await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
+      const preset = await page.locator("#presetSelect option").evaluateAll((options, id) => options.map((o) => o.value).find((value) => value.startsWith("profile:" + id + ":")), profileId);
+      await page.locator("#presetSelect").selectOption(preset);
+      await page.locator("#loadPresetButton").click();
+      await page.locator("#confirmProfileLoadButton").click();
+      await page.locator("#headerLogoInput").setInputFiles({ name: "owner-uat-synthetic-logo.png", mimeType: "image/png", buffer: logo });
+      for (const [selector, value] of [["#headerDetailsEditor", "Synthetic Quote Company | Singapore"], ["#quoteCompanyNameEditor", "Synthetic Quote Company"], ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]]) await page.locator(selector).fill(value);
+      detailsFilled = true;
+    }
+    await page.locator("#sideNextButton").click();
+    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 90000 });
+    await page.waitForFunction(() => !appIsBusy(), null, { timeout: 90000 });
+  };
   await page.locator("#newQuoteButton").click();
   await page.locator("#imageIntake").waitFor({ state: "visible" });
   const render = await noisePng(page, 1600, 1100);
@@ -326,57 +384,11 @@ try {
   result.renderBytes = render.length;
   await page.locator("#imageInput").setInputFiles({ name: "owner-uat-synthetic-render.png", mimeType: "image/png", buffer: render });
   await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
-  await page.locator("#sideNextButton").click();
-  await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-  await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 }); // no key reaches the step until its own window closes
-  for (const [selector, value] of [["#clientNameEditor", "Synthetic UAT Customer"], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address"], ["#projectTitleEditor", "Synthetic Owner UAT"], ["#showName", "Synthetic Show"], ["#projectNumberEditor", "UAT-" + Date.now().toString(36).toUpperCase()]]) await page.locator(selector).fill(value);
-  await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
   if (quoteCurrency !== "SGD") {
     await page.locator("#quoteCurrency").selectOption(quoteCurrency);
     await page.locator("#quoteExchangeRate").fill(String(fxRate));
     await page.locator("#quoteExchangeRate").press("Tab");
   }
-  if (reliability) {
-    for (const fail of [true, false]) {
-      let release, arrived;
-      const arrival = new Promise((resolve) => { arrived = resolve; });
-      checkpointGate = { fail, requests: 0, arrived, wait: new Promise((resolve) => { release = resolve; }) };
-      checkpointGate.release = release;
-      await page.locator("#sideNextButton").click();
-      await page.locator("#excelGeneratingModal").waitFor({ state: "visible" });
-      if (fail) await page.screenshot({ path: path.join(runRoot, "customer-next-pending.png") });
-      await page.waitForFunction(() => state.customerStepCheckpointSaveBusy);
-      // Repeated activation cannot enqueue another checkpoint while its acknowledgement is pending.
-      await page.evaluate(() => { void goToNextSidePanel(); });
-      await page.waitForFunction(() => document.querySelector("#sideNextButton").getAttribute("aria-disabled") === "true");
-      let arrivalTimer;
-      try {
-        await Promise.race([arrival, new Promise((_, reject) => { arrivalTimer = setTimeout(() => reject(new Error("Customer checkpoint request did not arrive")), 30000); })]);
-      } finally { clearTimeout(arrivalTimer); }
-      assert(checkpointGate.requests === 1, "Customer Next dispatched duplicate checkpoint requests", checkpointGate.requests);
-      release();
-      await page.waitForFunction(() => !appIsBusy() && !state.customerStepCheckpointSaveBusy);
-      if (fail) {
-        assert(await page.evaluate(() => state.activeSidePanel === "customer" && !customerStepCheckpointIsCurrent()), "failed Customer save advanced or unlocked the flow");
-        assert(await page.locator("#excelGeneratingModal").isVisible() && (await page.locator("#excelGeneratingMessage").innerText()).includes("could not be saved")
-          && !(await page.locator("#excelGeneratingSpinner").isVisible()), "Customer failure not visible or spinner retained");
-        await page.screenshot({ path: path.join(runRoot, "customer-save-failure.png") });
-        await page.locator("#excelGeneratingCloseButton").click();
-      }
-      await page.locator("#excelGeneratingModal").waitFor({ state: "hidden" });
-      checkpointGate = null;
-    }
-    result.customerNextFailureRetry = "PASS";
-  } else {
-    await page.locator("#sideNextButton").click();
-  }
-  await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
-  const preset = await page.locator("#presetSelect option").evaluateAll((options, id) => options.map((o) => o.value).find((value) => value.startsWith("profile:" + id + ":")), profileId);
-  await page.locator("#presetSelect").selectOption(preset);
-  await page.locator("#loadPresetButton").click();
-  await page.locator("#confirmProfileLoadButton").click();
-  await page.locator("#headerLogoInput").setInputFiles({ name: "owner-uat-synthetic-logo.png", mimeType: "image/png", buffer: logo });
-  for (const [selector, value] of [["#headerDetailsEditor", "Synthetic Quote Company | Singapore"], ["#quoteCompanyNameEditor", "Synthetic Quote Company"], ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]]) await page.locator(selector).fill(value);
   await page.locator("#sideNextButton").click();
   await page.locator("#analysisConfirmStartButton").click();
   await page.locator("#quoteBasisPanel").waitFor({ state: "visible", timeout: 90000 });
@@ -583,10 +595,12 @@ try {
   const preparingVisibleMs = Date.now() - confirmStarted;
   const preparingTitle = await page.locator("#excelGeneratingTitle").innerText();
   const confirmEvents = await page.evaluate(() => ({ events: window.__ownerUatEvents, profile: window.__ownerUatProfile }));
-  await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 90000 });
-  const outputTitle = await stepTitle();
-  assert(outputTitle === "Output", "the step after Confirm is not titled Output", outputTitle);
+  await page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: 90000 });
   await page.waitForFunction(() => !state.isPreparingOutput && !appIsBusy(), null, { timeout: 90000 });
+  const [outputReadyMs, networkAfter] = [Date.now() - confirmStarted, network.length];
+  await goOnToOutput(page);
+  const outputTitle = await stepTitle();
+  assert(outputTitle === "Output", "the last step is not titled Output", outputTitle);
   const selectionHttpResponse = await selectionResponse;
   const selectionBody = await selectionHttpResponse.json();
   const selectionRequest = selectionHttpResponse.request().postDataJSON();
@@ -606,10 +620,10 @@ try {
     "Confirm failed to price the valid proposal at its saved basis quantity", { selectedCount, selectedCountLine });
   result.selectedCountBoundary = { section: selectedCount.section, quantity: selectedCount.quantity, basisQuantity: selectedCountLine.quantity, authority: selectedCount.pricing_authority, pricingBasis };
   result.confirm = {
-    preparingVisibleMs, preparingTitle, outputReadyMs: Date.now() - confirmStarted,
+    preparingVisibleMs, preparingTitle, outputReadyMs,
     clickEventDurationMs: Math.max(0, ...confirmEvents.events.filter((entry) => ["click", "pointerup"].includes(entry.name)).map((entry) => entry.duration)),
     profileBeforeModal: confirmEvents.profile,
-    networkDuringConfirm: network.slice(networkBefore).map((entry) => entry.method + " " + entry.path + " +" + (entry.at - confirmStarted) + "ms"),
+    networkDuringConfirm: network.slice(networkBefore, networkAfter).map((entry) => entry.method + " " + entry.path + " +" + (entry.at - confirmStarted) + "ms"),
   };
   assert(preparingTitle.trim() === "Preparing Output", "confirm did not show the preparing state", preparingTitle);
   // The preparing state must paint before the (delayed) normalisation round trip can finish.
@@ -990,7 +1004,7 @@ try {
       await page.locator('[data-dashboard-panel-action="duplicate-session"]').click();
       await page.waitForFunction((id) => !appIsBusy() && state.activeAppView === "quote" && state.quoteSessionId !== id, sessionId);
       const duplicateId = await page.evaluate(() => state.quoteSessionId);
-      await page.locator('button[data-side-panel="customer"]').click();
+      await page.locator('button[data-side-panel="images"]').click();
       const replacementOption = await page.locator("#profileSelect option").evaluateAll((options, id) => options.map((option) => option.value).find((value) => value.endsWith("::" + id)), fixtureId + "-replacement");
       assert(replacementOption, "replacement reference is absent");
       await page.locator("#profileSelect").selectOption(replacementOption);
@@ -1005,11 +1019,8 @@ try {
       await page.locator("#profileSelect").selectOption(replacementOption);
       await page.locator("#sideNextButton").click();
       await page.locator("#confirmQuoteDependencyChangeButton").click();
-      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company");
-      assert(await page.evaluate((id) => state.pricingReferenceId === id && !state.outputRows.length && !state.lineItems.length && !state.basisConfirmed, fixtureId + "-replacement"), "reference change kept old output or authority");
-      assert(!(await page.locator("#analysisConfirmModal").isVisible()), "reference change auto-started analysis confirmation");
-      await page.locator("#sideNextButton").click();
       await page.locator("#analysisConfirmModal").waitFor({ state: "visible" });
+      assert(await page.evaluate((id) => state.pricingReferenceId === id && !state.outputRows.length && !state.lineItems.length && !state.basisConfirmed, fixtureId + "-replacement"), "reference change kept old output or authority");
       assert(!(await page.locator("#excelGeneratingModal").isVisible()), "analysis choice was treated as pending work");
       await page.locator("#analysisConfirmStartButton").click();
       await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "basis" && state.quoteBasisSections.length);
@@ -1028,7 +1039,8 @@ try {
       await page.locator("#sideNextButton").click();
       await page.locator("#excelGeneratingModal").waitFor({ state: "visible" });
       await page.evaluate(() => { void goToNextSidePanel(); });
-      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "output");
+      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "customer");
+      await goOnToOutput(page);
       assert(network.filter((entry) => entry.method === "POST" && entry.path === "/api/line-items/normalize").length === normalizeBefore + 1,
         "Duplicate/reference Confirm dispatched more than once");
       const confirmed = await page.evaluate(() => {

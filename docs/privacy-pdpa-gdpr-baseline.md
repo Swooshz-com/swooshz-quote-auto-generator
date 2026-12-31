@@ -45,7 +45,7 @@ This baseline covers:
 - The privacy notice (`/privacy`) and terms (`/terms`) pages are served by the app and open without sign-in.
 - In local mode the app writes generated files under local repo output directories and diagnostics under the root `_logs` folder.
 - A quote's one 3D design file is kept with the quote's other files, deleted with the quote, and never sent back to the browser. No analysis reads it yet, so nothing of it goes to the AI provider.
-- Uploaded images, uploaded PDFs, rendered PDF page images, and quote data may be sent to the configured AI provider when analysis is run.
+- Uploaded images, uploaded PDFs, rendered PDF page images, and quote data may be sent to the configured AI provider when analysis is run. The client's name, address and contact person, the quotation title, the company profile and the names of uploaded files are never part of that request; staff's own words in Known details, and whatever a file shows, are.
 - All maintained AI inference uses the OpenRouter Responses gateway, with an explicitly configured model and provider endpoint for each operation and no direct OpenAI or DeepSeek inference transport or provider/model fallback.
 - Pricing references saved in local mode are stored as packs in the git-ignored `_pricing-references` folder unless another folder is set.
 - Error UI should show a short retry/support message with an error reference, while detailed provider errors stay in server-side logs.

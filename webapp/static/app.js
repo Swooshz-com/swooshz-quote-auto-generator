@@ -178,7 +178,6 @@ const DEFAULT_CURRENCY_LABEL = "SGD";
 const DASHBOARD_DEFAULT_PAGE_SIZE = 5;
 const DASHBOARD_PAGE_SIZE_OPTIONS = [5, 10, 20, 0];
 const CHOOSE_PRICING_REFERENCE_OPTION = "Choose a pricing reference";
-const CHOOSE_PRICING_REFERENCE_MESSAGE = "Choose a pricing reference, then press Next.";
 const MISSING_PRICING_REFERENCES_MESSAGE = "No pricing references found. Please contact an admin or import a pricing reference in Settings before generating a quote.";
 const CUSTOM_CURRENCY_VALUE = "__CUSTOM__";
 const CURRENCY_OPTIONS = [
@@ -218,7 +217,8 @@ const QUOTE_COPY = {
   fallbackAction: "review the reference files",
 };
 
-const SIDE_PANEL_SEQUENCE = ["images", "customer", "quote_company", "basis", "output"];
+const SIDE_PANEL_SEQUENCE = ["images", "basis", "customer", "quote_company", "output"];
+const SIDE_PANEL_NAMES = { images: "Upload", basis: "Quote Basis", customer: "Customer", quote_company: "Quote Company", output: "Output" };
 const RICH_TEXT_SOURCE_IDS = [
   "clientName",
   "clientAttention",
@@ -802,6 +802,7 @@ const elements = {
   cancelResetDraftButton: qs("#cancelResetDraftButton"),
   confirmResetDraftButton: qs("#confirmResetDraftButton"),
   analysisConfirmModal: qs("#analysisConfirmModal"),
+  analysisConfirmPrices: qs("#analysisConfirmPrices"),
   analysisConfirmCancelButton: qs("#analysisConfirmCancelButton"),
   analysisConfirmHighQualityButton: qs("#analysisConfirmHighQualityButton"),
   analysisConfirmStartButton: qs("#analysisConfirmStartButton"),
@@ -1696,7 +1697,10 @@ function syncSelectedPricingReference() {
   state.pricingReferenceSource = "";
 }
 
-function initializeFreshPricingReferenceForCustomer() {
+// A new quote starts with a pricing reference on Upload. Nothing that staff chose or typed, and no saved quote, is touched.
+function initializeFreshPricingReference() {
+  // One that an admin changed meanwhile is taken as it is now: such a quote holds no price from the old one.
+  if (!state.quoteSessionDraftSaveStarted && !quoteHasRows()) takeReadPricingReference();
   if (
     state.quoteCommercialLifecycle !== "NEW_UNINITIALISED"
     || quoteCommercialReviewRequired()
@@ -2069,7 +2073,6 @@ const STEP_BLOCKED_TITLE = "This step is blocked.";
 const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
 const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
 const REFERENCE_FILES_GONE_REASON = "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis.";
-const NO_COMPANY_PROFILE_REASON = "Choose a company profile under Current Profile before starting analysis.";
 // The server knows no such analysis, and this page never heard that it had started: the sign-in ended first or the start
 // never got there, or, rarely, the server started again since and forgot it.
 const ANALYSIS_NOT_STARTED_MESSAGE = "The analysis did not start, or its result is no longer there. Press Re-Analyse to start it.";
@@ -2138,7 +2141,7 @@ const FINGER_REACH_PX = 24;
 // gives the reason as it is now and "" once it is gone, so the message follows its cause and closes with it.
 class BlockedStepMessage {
   static SOURCE = "blocked_step";
-  // The box of each detail that missingCustomerFields and missingQuoteCompanyFields name, as they stand on the page.
+  // The box of each detail that missingDetailFields names, as they stand on the page.
   static BOXES = {
     "Quote Pricing Reference": "#profileSelect", "Exchange rate above 0": "#quoteExchangeRate", "Client name": "#clientNameEditor",
     "Client address": "#clientAddressEditor", "Attention person": "#clientAttentionEditor", "Attention title": "#clientTitleEditor",
@@ -2259,7 +2262,7 @@ class PageJump {
 
 function showBlockedAction(reasonNow, options = {}) {
   blockedStepMessage.say(reasonNow, options);
-  if (options.details !== false && missingDetailFields().length) setDetailsDrawer(true);
+  if (options.details !== false && missingDetailFields().length) setSidePanel(firstUnfinishedStep(), { force: true });
   blockedStepMessage.uncover();
 }
 
@@ -2280,12 +2283,6 @@ function forgetQuoteErrors() {
 // An Excel or PDF that was refused or failed: said until the next try.
 function showExportFailure(messages) {
   renderMessages(messages, "error", { source: "export" });
-}
-
-function setDetailsDrawer(open) {
-  if (open) {
-    setSidePanel(firstMissingDetailsPanel(), { force: true });
-  }
 }
 
 function formatBytes(bytes) {
@@ -3210,7 +3207,7 @@ function dropPickedReferenceThatIsGone() {
   resetPendingPricingReferenceSelection();
   const next = currentPricingReference() && !pricingReferenceChoiceIsOwed()
     ? ", so the quote stays with the one it had. Pick another there if it should not." : ". Pick another one.";
-  renderMessages([withErrorCode(`The pricing reference picked on Customer is no longer there${next}`, "PRICING_REFERENCE_UNAVAILABLE")], "error", { source: PICKED_REFERENCE_GONE_SOURCE });
+  renderMessages([withErrorCode(`The pricing reference picked on Upload is no longer there${next}`, "PRICING_REFERENCE_UNAVAILABLE")], "error", { source: PICKED_REFERENCE_GONE_SOURCE });
 }
 
 // The list of pricing references. While a choice is owed it starts with an entry that is none of them, so picking the
@@ -3592,14 +3589,27 @@ function normalizedDraftPricingReferenceBasis(value = null) {
 // set for the old currency, so a reference in another currency stays a review, as does every other reason. A tax staff
 // typed stays, and they are asked to check it.
 async function takeChangedPricingReference() {
-  const review = state.quoteCommercialReview;
-  if (review?.reason_code !== "pricing_reference_digest_mismatch") return false;
+  if (state.quoteCommercialReview?.reason_code !== "pricing_reference_digest_mismatch") return false;
   const sessionId = state.quoteSessionId;
-  const { id, source } = review.blocked_identity;
+  if (!pricingReferenceBeforeChange() || !await loadProfiles() || state.quoteSessionId !== sessionId) return false;
+  return !quoteCommercialReviewRequired() || takeReadPricingReference();
+}
+
+// The pricing reference the quote took, as it was then. Null when the review is of another one.
+function pricingReferenceBeforeChange() {
+  const { id, source } = state.quoteCommercialReview.blocked_identity;
   const before = quoteCommercialSnapshotPricingBasis() || pricingReferenceAuthorityBasis(currentPricingReference());
-  if (!before || before.id !== id || before.source !== source || !await loadProfiles()) return false;
+  return before?.id === id && before.source === source ? before : null;
+}
+
+// The part of the above once the list is read.
+function takeReadPricingReference() {
+  const review = state.quoteCommercialReview;
+  const before = review?.reason_code === "pricing_reference_digest_mismatch" ? pricingReferenceBeforeChange() : null;
+  if (!before) return false;
+  const { id, source } = before;
   const reference = pricingReferenceFromSelectionValue(`${source}::${id}`);
-  if (state.quoteSessionId !== sessionId || pricingReferenceAuthorityBasis(reference)?.currency !== before.currency) return false;
+  if (pricingReferenceAuthorityBasis(reference)?.currency !== before.currency) return false;
   const typedTaxStays = takePricingReferenceTax();
   const details = collectQuoteDetails(); // read while the review holds: without it, reading checks the old reference again
   clearQuoteCommercialReview();
@@ -4093,12 +4103,12 @@ function quoteCommercialReviewText(review = state.quoteCommercialReview) {
   // A new quote in a workspace without a pricing reference took no prices that could have changed.
   if (!state.pricingReferences?.length && !review?.blocked_identity?.id && !state.pricingReferenceId) return MISSING_PRICING_REFERENCES_MESSAGE;
   if (review?.reason_code === "pricing_reference_digest_mismatch") {
-    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Customer step, choose the pricing reference, then press Next. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.`;
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Upload step, choose the pricing reference, then press ${uploadNextName()}. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.`;
   }
   if (review?.reason_code === "pricing_reference_unavailable") {
     const steps = anotherPricingReferenceListed(review.blocked_identity)
-      ? "On the Customer step, choose another pricing reference, then press Next."
-      : "Ask an admin to add a pricing reference, then open this quote in a new tab and choose it on the Customer step.";
+      ? `On the Upload step, choose another pricing reference, then press ${uploadNextName()}.`
+      : "Ask an admin to add a pricing reference, then open this quote in a new tab and choose it on the Upload step.";
     return `${QUOTE_COMMERCIAL_REVIEW_LEAD} this quote's pricing reference is no longer available. ${steps} This clears the Quote Basis and Output, so analyse again after it.`;
   }
   return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
@@ -4499,7 +4509,7 @@ function pricingReferenceTaxChangedMessage() {
   const taxes = taxesThatDiffer();
   if (!taxes || !taxes.quote.label || taxes.quote.rate === null) return "";
   const [quote, reference] = [taxes.quote, taxes.reference].map(({ label, rate }) => `${label} ${taxRatePercentText(rate)}%`);
-  return `This quote uses ${quote}. Its pricing reference now has ${reference}. Change it on Customer if this quote should use the new tax.`;
+  return `This quote uses ${quote}. Its pricing reference now has ${reference}. Change it on Upload if this quote should use the new tax.`;
 }
 
 // A file made before the quote was opened may have the prices of the saved rate: a page from before this rule made it so.
@@ -4518,7 +4528,7 @@ function untypedRateOfOneMessage() {
     || state.rateOfOneMeant.includes(exchangeRateKey())) return "";
   const said = `This quote is in ${currency} at an exchange rate of 1: ${pricesIn} 100 is charged as ${currency} 100.`;
   if (state.quoteViewOnly) return said;
-  return `${said} If that is wrong, type the rate on the Customer step, press Next, then press Confirm Quotation Basis on the Quote Basis step and make the Excel again.`;
+  return `${said} If that is wrong, type the rate on the Upload step, press Next, then press Confirm Quotation Basis on the Quote Basis step and make the Excel again.`;
 }
 
 function askRateOfOneMessage() {
@@ -4578,7 +4588,7 @@ function pricingReferenceTaxKey() {
   return JSON.stringify([state.pricingReferenceId, state.pricingReferenceSource, label, rate]);
 }
 
-// Customer's Next and Start Analysis: a quote without rows goes on with its reference's tax as it is now, also one saved
+// Upload's Next and Start Analysis: a quote without rows goes on with its reference's tax as it is now, also one saved
 // with the tax of then. Returns whether to ask staff about a tax they typed: it stays, and is not the one of the reference,
 // whose tax changed since they typed it or were last asked, or the quote was opened again.
 function takePricingReferenceTaxToGoOn() {
@@ -5115,7 +5125,8 @@ function normalizeBoothDimensions(project = {}) {
 }
 
 function handleKnownDetailsChange() {
-  // Staff edit the box and run analysis again; editing never clears the draft.
+  // Staff edit the box and run analysis again; editing never clears the draft. The server tells a file made before it apart.
+  invalidateGeneratedExportsForPresentationChange();
   if (quoteSessionDraftStateCanSave()) {
     queueQuoteSessionDraftStateSave({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
   }
@@ -5306,7 +5317,7 @@ function applyQuoteDetails(details = {}, options = {}) {
   renderPresetStatus();
 }
 
-// Only what Quote Company shows: the currency, exchange rate and tax are Customer's, and stay as staff chose them.
+// Only what Quote Company shows: the currency, exchange rate and tax are Upload's, and stay as staff chose them.
 function applyDefaultQuoteCompanyFields() {
   state.quoteCommercialPreservedQuoteText = {};
   setInputValue(elements.termsHeading, DEFAULT_TERMS_HEADING);
@@ -5936,7 +5947,7 @@ function applyWorkspaceViewState(saved = {}, options = {}) {
   const quoteRestored = options.quoteRestored === true;
   state.activeAppView = saved.activeAppView === "quote" && quoteRestored ? "quote" : "dashboard";
   if (state.activeAppView === "quote" && SIDE_PANEL_SEQUENCE.includes(saved.activeSidePanel)) {
-    setSidePanel(state.quoteViewOnly ? saved.activeSidePanel : checkpointGatedSidePanel(saved.activeSidePanel), { force: true });
+    setSidePanel(lastOpenStepUpTo(saved.activeSidePanel), { force: true });
   }
   const overlay = normalizeRestorableOverlay(saved.restorableOverlay);
   state.restorableOverlay = quoteRestored || overlay === "pricing_reference_settings" ? overlay : "";
@@ -7630,61 +7641,41 @@ function restoredIdleStage(saved = {}) {
   return restoredWorkflowStage({ ...saved, workflowStage: finished ? "completed" : "" });
 }
 
-function furthestQuoteSessionSidePanel(saved = {}) {
-  const activePanel = SIDE_PANEL_SEQUENCE.includes(saved.activeSidePanel) ? saved.activeSidePanel : "images";
-  let furthestIndex = SIDE_PANEL_SEQUENCE.indexOf(activePanel);
-  const workflowStage = String(saved.workflowStage || "").trim();
-  const quoteBasis = saved.quoteBasis && typeof saved.quoteBasis === "object" ? saved.quoteBasis : {};
-  const hasBasisText = Object.values(quoteBasis).some((value) => splitLines(value).length > 0);
-  const hasOutput = Boolean(
-    (Array.isArray(saved.outputRows) && saved.outputRows.length)
-    || (Array.isArray(saved.originalOutputRows) && saved.originalOutputRows.length)
-    || saved.downloadFile
-    || saved.pdfFile
-    || saved.basisConfirmed
-    || ["completed", "pricing_review", "generating"].includes(workflowStage)
-  );
-  const hasBasisContent = Boolean(
-    (Array.isArray(saved.lineItems) && saved.lineItems.length)
-    || (Array.isArray(saved.quoteBasisSections) && saved.quoteBasisSections.length)
-    || (Array.isArray(saved.analysisFindings) && saved.analysisFindings.length)
-    || hasBasisText
-  );
-  // Quote Basis changed after Output was built and not confirmed again: Output is out of date,
-  // so the quote reopens on Quote Basis, where Confirm brings Output up to date.
-  if (hasOutput && hasBasisContent && saved.basisConfirmed !== true) return "basis";
-  if (hasOutput) furthestIndex = Math.max(furthestIndex, SIDE_PANEL_SEQUENCE.indexOf("output"));
-  else if (hasBasisContent) furthestIndex = Math.max(furthestIndex, SIDE_PANEL_SEQUENCE.indexOf("basis"));
-  return SIDE_PANEL_SEQUENCE[Math.max(0, furthestIndex)] || "images";
+// Quote Basis changed after its last Confirm, or was never confirmed.
+function quoteBasisWaitsForConfirm() {
+  return !state.basisConfirmed && Boolean(state.lineItems.length || state.quoteBasisSections.length || state.analysisFindings.length
+    || Object.values(state.quoteBasis || {}).some((value) => splitLines(value).length));
 }
 
-// Where a saved quote opens: the furthest step its work has reached. An older quote can be confirmed with lines nobody
-// decided, and so can a copy of one: Quote Basis, where they are, comes before its Output (#334, INT-SQAG-202612170006).
-// A quote saved without any line has none to decide. Read only when a quote opens, as reading every line takes time.
-function openingQuoteSessionSidePanel(saved = {}) {
-  const panel = furthestQuoteSessionSidePanel(saved);
-  if (panel !== "output") return panel;
-  const sections = normalizeQuoteBasisSections(saved.quoteBasisSections?.length ? saved.quoteBasisSections : saved.quoteBasis || {});
-  return undecidedLines(sections).length ? "basis" : panel;
+// The first step that is not finished (#732): where a quote opens and, saved with it, what its Dashboard card says, never the
+// step staff last stood on. Always one that opens: Quote Basis has nothing to show before an analysis. For who can edit the
+// quote: a reader has no step to finish. asSaved: of the quote as it opens again (uploadBlockReason).
+function firstUnfinishedStep({ asSaved = false } = {}) {
+  if (quoteBasisWaitsForConfirm() && !sidePanelBlockReason("basis", { asSaved })) return "basis";
+  const locked = SIDE_PANEL_SEQUENCE.findIndex((step) => sidePanelBlockReason(step, { asSaved }));
+  return SIDE_PANEL_SEQUENCE.at((locked < 0 ? SIDE_PANEL_SEQUENCE.length : locked) - 1);
+}
+
+// Where the quote on the page opens. An older quote can be confirmed with lines nobody decided, and so can a copy of one:
+// Quote Basis, where they are, comes before the later steps (#334, INT-SQAG-202612170006). A quote saved without any line has
+// none to decide. Read only when a quote opens, as reading every line takes time. A reader's opens at the step named: the one
+// on its Dashboard card, or after a refresh the one they were on.
+function openingQuoteSidePanel(readerStep) {
+  const step = state.quoteViewOnly ? lastOpenStepUpTo(readerStep) : firstUnfinishedStep();
+  if (step === "images") return step;
+  return undecidedLines(normalizeQuoteBasisSections(state.quoteBasisSections.length ? state.quoteBasisSections : state.quoteBasis)).length ? "basis" : step;
 }
 
 // After a refresh the step staff were on stays the open one, unless the quote, changed elsewhere meanwhile, does not go that
 // far any more: then the last step up to there that is not blocked opens (#250). Upload never is.
-function keptOrFurthestSidePanel(saved, openPanel) {
-  const furthest = SIDE_PANEL_SEQUENCE.indexOf(openingQuoteSessionSidePanel(saved));
-  let index = SIDE_PANEL_SEQUENCE.indexOf(openPanel);
-  if (["basis", "output"].includes(openPanel)) index = Math.min(index, furthest);
-  while (sidePanelBlockReason(SIDE_PANEL_SEQUENCE[index])) index -= 1;
-  return SIDE_PANEL_SEQUENCE[index];
+function lastOpenStepUpTo(panelName) {
+  return SIDE_PANEL_SEQUENCE.slice(0, SIDE_PANEL_SEQUENCE.indexOf(panelName) + 1).findLast((step) => !sidePanelBlockReason(step)) || "images";
 }
 
 function restoredQuoteSessionSidePanel(saved = {}, options = {}) {
-  const panel = SIDE_PANEL_SEQUENCE.includes(options.openPanel) ? keptOrFurthestSidePanel(saved, options.openPanel)
-    : options.restoreFurthestPanel === true ? openingQuoteSessionSidePanel(saved)
-    : SIDE_PANEL_SEQUENCE.includes(saved.activeSidePanel)
-    ? saved.activeSidePanel
-    : openingQuoteSessionSidePanel(saved);
-  return options.viewOnly === true ? panel : checkpointGatedSidePanel(panel);
+  const kept = options.openPanel || (options.restoreFurthestPanel === true ? "" : saved.activeSidePanel);
+  return !SIDE_PANEL_SEQUENCE.includes(kept) || options.openPanel === "output"
+    ? openingQuoteSidePanel(options.openPanel || options.cardStep) : lastOpenStepUpTo(kept);
 }
 
 function quoteCommercialStrictDataEqual(left, right, depth = 0) {
@@ -8207,7 +8198,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   } else {
     clearAiFailureBanner();
   }
-  const restoredPanel = restoredQuoteSessionSidePanel(restoredState, { ...options, viewOnly: state.quoteViewOnly });
+  const restoredPanel = restoredQuoteSessionSidePanel(restoredState, options);
   setSidePanel(restoredPanel, { force: true });
   renderQuoteCommercialReviewState();
   // The server's own copy holds nothing unsaved. This tab's copy holds nothing unsaved when the draft it stored is the
@@ -9400,16 +9391,11 @@ function clearCustomerDetails() {
   setInputValue(elements.clientAddress, "");
   setInputValue(elements.projectTitle, "");
   setInputValue(elements.showName, "");
-  state.boothDimensions = { ...DEFAULT_BOOTH_DIMENSIONS };
-  state.knownDetailsSize = { proposal: null, decision: null };
   setInputValue(elements.quoteDate, todayDateInputValue());
   applyQuoteDateFormatFromHtml("");
   setInputValue(elements.projectNumber, "");
-  state.pricingReferenceSelectionIntent = null;
-  resetQuoteCommercialFieldsToSelectedPricingReference({ markOwned: true });
-  clearGeneratedQuoteState();
-  renderProfileOptions();
-  setWorkflowStage(state.images.length ? "ready_to_analyze" : "needs_images");
+  // The files made before have the old Customer details.
+  invalidateGeneratedExportsForPresentationChange();
   keepQuoteChange();
 }
 
@@ -9446,19 +9432,45 @@ function clearQuoteCompanyDetails() {
   renderPresetStatus("Quote-company defaults reset to the Default profile template.");
 }
 
+// Whether Reset Draft on Upload can put the prices card back: not without its pricing reference, nor with one that changed
+// since, as the quote's rows are still priced with the one before.
+function uploadPricesCanGoBack() {
+  return Boolean(currentPricingReference()) && !quoteCommercialReviewRequired();
+}
+
+// Whether the prices card shows other than its pricing reference's own currency and tax. The rate is 1 with that currency.
+function uploadPricesDiffer() {
+  if (!uploadPricesCanGoBack()) return false;
+  const { label, rate } = collectTaxDetails(), own = selectedPricingReferenceTax();
+  return quoteCurrencyControlValue() !== selectedPricingReferenceCurrency() || label !== own.label || rate !== own.rate;
+}
+
+function uploadHasWorkToClear() {
+  return state.images.length > 0 || Boolean(String(elements.knownDetails?.value || "").trim())
+    || pendingPricingReferenceSelectionChanged() || uploadPricesDiffer();
+}
+
+// Upload's own things only: what the later steps hold stays, and opens again once there are files (INT-SQAG-202612260001).
 function resetImagesDraft() {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (appIsBusy()) return;
+  const hadKnownDetails = Boolean(String(elements.knownDetails?.value || "").trim()), pricesDiffer = uploadPricesDiffer();
   state.images = [];
   if (elements.imageInput) elements.imageInput.value = "";
   setImageUploadStatus("");
-  // The booth size goes with the text it came from, else the next analysis is sent the old one.
+  renderMessages([], "", { source: "file" });
   setInputValue(elements.knownDetails, "");
-  state.knownDetailsSize = { proposal: null, decision: null };
-  state.boothDimensions = { ...DEFAULT_BOOTH_DIMENSIONS };
-  clearGeneratedQuoteState();
+  resetPendingPricingReferenceSelection();
+  if (pricesDiffer) resetQuoteCommercialFieldsToSelectedPricingReference();
+  if (pricesDiffer && (state.outputRows.length || state.downloadFile || state.pdfFile)) markOutputRowsDirty();
+  else if (hadKnownDetails) invalidateGeneratedExportsForPresentationChange();
+  if (!quoteHasDerivedResults()) {
+    // The booth size goes with the text it came from, else the next analysis is sent the old one.
+    state.knownDetailsSize = { proposal: null, decision: null };
+    state.boothDimensions = { ...DEFAULT_BOOTH_DIMENSIONS };
+    setWorkflowStage("needs_images");
+  }
   renderFiles();
-  setWorkflowStage("needs_images");
   keepQuoteChange();
 }
 
@@ -9471,6 +9483,8 @@ async function startNewQuote() {
   resetCurrentQuoteDraftState();
   showQuoteFlow();
   syncControlStates();
+  // Upload shows the prices at once: in a browser left open they may have changed since. Nothing waits for it.
+  void loadProfiles().catch(() => false);
 }
 
 // The new quote on this page came from another tab (openClosedTabCopy), which staff did not ask for by name. An empty one is
@@ -13119,6 +13133,7 @@ async function loadProfiles(read = getJson) {
   if (!committedContext || !authorityProfileRequestIsFresh(committedContext)) return false;
   renderProfileOptions();
   renderPresetOptions();
+  if (!state.isBooting && !state.quoteViewOnly && state.activeSidePanel === "images") initializeFreshPricingReference();
   return true;
 }
 
@@ -13151,8 +13166,9 @@ async function loadCompanyProfiles() {
   return true;
 }
 
+// Whether the quote has what an analysis made of its files, its open questions included. A failed one made nothing.
 function quoteHasDerivedResults() {
-  return quoteDraftHasAiAnalysis() || quoteDraftHasOutputState();
+  return (quoteDraftHasAiAnalysis() && !state.aiFailed) || quoteDraftHasOutputState();
 }
 
 // The files the quote's results were made from. Open questions come from the newest analysis, so theirs count before the
@@ -13162,14 +13178,25 @@ function analyzedReferenceFileSignature() {
   return String(asked || state.originalAnalysisSnapshot?.reference_file_signature || "").trim();
 }
 
-function referenceFilesChangedSinceAnalysis() {
-  if (!quoteHasDerivedResults()) return false;
+// Null when the files of the results, or the ones there now, cannot be told apart.
+function referenceFilesDifferFromResults() {
   const baseline = analyzedReferenceFileSignature();
   const current = referenceFilesDependencySignature();
-  if (!referenceFileSignatureIsStrong(baseline) || !current) return true;
+  if (!referenceFileSignatureIsStrong(baseline) || !current) return null;
   // By content, in order: the server keeps a long file name cut short, so the same file can come back under another name.
   const contents = (signature) => JSON.stringify(JSON.parse(signature).map((key) => key.slice(key.lastIndexOf(":sha256:"))));
   return contents(current) !== contents(baseline);
+}
+
+function referenceFilesChangedSinceAnalysis() {
+  return quoteHasDerivedResults() && referenceFilesDifferFromResults() !== false;
+}
+
+// Whether an analysis is sent the quote's booth size: not one that was read from other files. One staff applied from Known
+// details stays theirs (INT-SQAG-202611190008).
+function boothSizeGoesToAnalysis() {
+  const { dimension_source: source } = state.boothDimensions;
+  return source !== "default" && (source === "staff" || referenceFilesDifferFromResults() !== true);
 }
 
 function pendingPricingReferenceSelectionChanged() {
@@ -13183,8 +13210,8 @@ function quoteDependencyChangesForNext() {
   if (!quoteHasDerivedResults()) return [];
   const changes = [];
   if (referenceFilesChangedSinceAnalysis()) changes.push("reference_files");
-  // Next on Customer takes a picked pricing reference, not the step before it.
-  if (state.activeSidePanel === "customer" && pendingPricingReferenceSelectionChanged()) changes.push("pricing_reference");
+  // Next on Upload takes a picked pricing reference, no later step.
+  if (state.activeSidePanel === "images" && pendingPricingReferenceSelectionChanged()) changes.push("pricing_reference");
   return changes;
 }
 
@@ -13243,37 +13270,27 @@ async function confirmQuoteDependencyChange() {
     return;
   }
   if (appIsBusy()) return;
-  await withQuoteStepLoading(async (saveFailure) => {
-    const originPanel = state.activeSidePanel;
+  const uploadIsSaved = await withQuoteStepLoading(async (saveFailure) => {
     hideQuoteDependencyConfirmModal();
-    let generatedStateCleared = false;
-    if (changes.includes("pricing_reference")) {
-      await readPricingReferencesBeforeChoice();
-      generatedStateCleared = applyPendingPricingReferenceSelection();
+    if (changes.includes("pricing_reference")) await readPricingReferencesBeforeChoice();
+    const cleared = changes.includes("pricing_reference") && applyPendingPricingReferenceSelection();
+    if (changes.includes("reference_files")) {
+      if (!cleared) clearGeneratedQuoteState();
+      const { decision } = state.knownDetailsSize || {};
+      if (state.boothDimensions.dimension_source !== "staff") state.boothDimensions = { ...DEFAULT_BOOTH_DIMENSIONS };
+      state.knownDetailsSize = { proposal: null, decision: decision || null };
     }
-    if (changes.includes("reference_files") && !generatedStateCleared) {
-      clearGeneratedQuoteState();
-      generatedStateCleared = true;
+    // The results are gone, so the step the question was asked on no longer opens.
+    setSidePanel("images", { force: true });
+    if (hasReferenceFilesForNavigation()) {
+      if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
+      return await saveUploadStep(saveFailure);
     }
-    if (generatedStateCleared) {
-      setWorkflowStage(hasReferenceFilesForNavigation() ? "ready_to_analyze" : "needs_images");
-    }
-    if (!hasReferenceFilesForNavigation()) {
-      const saved = !generatedStateCleared || await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure });
-      updateSidePanelNav();
-      return saved ? true : stepNotSaved(saveFailure);
-    }
-    const targetPanel = originPanel === "images" ? "customer" : "quote_company";
-    if (originPanel === "customer") {
-      return await advanceCustomerStep(saveFailure);
-    }
-    const moved = setSidePanel(targetPanel, { notify: true });
-    if (!moved) updateSidePanelNav();
-    if (generatedStateCleared || moved) {
-      return await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure }) ? true : stepNotSaved(saveFailure);
-    }
-    return false;
+    setWorkflowStage("needs_images");
+    if (!await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure })) return stepNotSaved(saveFailure);
+    return "no_files";
   });
+  if (uploadIsSaved === true) await goOnFromUpload();
 }
 
 function quoteCompanyPresentationSignature() {
@@ -13414,7 +13431,7 @@ function applyPendingPricingReferenceSelection() {
   persistLastPricingReferenceSelection();
   renderProfileOptions();
   clearGeneratedQuoteState();
-  setWorkflowStage(state.images.length ? (canStartAnalysis() ? "ready_to_analyze" : "details_review") : "needs_images");
+  setWorkflowStage(state.images.length ? (uploadBlockReason() ? "details_review" : "ready_to_analyze") : "needs_images");
   syncControlStates();
   if (typedTaxStays || typedCurrencyStays) askToCheckTypedCommercials();
   return true;
@@ -15989,7 +16006,7 @@ function commitActiveOutputEditor(options = {}) {
     if (options.commit !== false) sayOpenPriceBox();
     return outcome;
   }
-  // A press that leaves Customer waits for a custom currency's letters. A save in the background does not: the quote is
+  // A press that leaves Upload waits for a custom currency's letters. A save in the background does not: the quote is
   // still in the currency it had.
   const unused = options.currencyChange || options.commit === false ? "" : unusedCurrencyReason();
   if (unused) {
@@ -16000,14 +16017,14 @@ function commitActiveOutputEditor(options = {}) {
   return outcome;
 }
 
-// Why the currency on Customer is not the quote's: a custom one counts once its three letters are there.
+// Why the currency on Upload is not the quote's: a custom one counts once its three letters are there.
 function unusedCurrencyReason() {
   if (!committedOutputCurrency || quoteCurrencyControlValue() === committedOutputCurrency) return "";
   const typed = String(elements.quoteCurrencyCustom?.value || "").trim();
   return `${typed ? `Currency "${typed}" is not used: a` : "A"} custom currency needs its three letters, such as JPY. Type them, or choose a currency from the list. This quote is still in ${committedOutputCurrency}.`;
 }
 
-function renderBasisEmptyState(message = "Load images, complete Customer and Quote Company, then start analysis to review the draft here.") {
+function renderBasisEmptyState(message = "Add reference files on Upload, then press Start Analysis there to review the draft here.") {
   elements.basisReviewSurface.innerHTML = `
     <div class="basis-empty-state">
       <strong>Quotation basis draft</strong>
@@ -19290,12 +19307,18 @@ function keepCurrentBasis() {
   dropBasisChatProposal("Kept the current quote basis unchanged.");
 }
 
+function missingUploadFields() {
+  const missing = [];
+  if (!currentPricingReference() && !pendingPricingReference()) missing.push("Quote Pricing Reference");
+  // A rate that is needed and not above 0 is refused, never read as 1 (#442).
+  if (exchangeRateIsMissing()) missing.push("Exchange rate above 0");
+  return missing;
+}
+
 function missingCustomerFields() {
   syncRichTextSources();
   const missing = [];
   const hasLines = (value) => splitLines(value).length > 0;
-  const selectedPricingReference = currentPricingReference() || pendingPricingReference();
-  if (!selectedPricingReference) missing.push("Quote Pricing Reference");
   if (!elements.clientName.value.trim()) missing.push("Client name");
   if (!elements.clientAttention.value.trim()) missing.push("Attention person");
   if (!elements.clientTitle.value.trim()) missing.push("Attention title");
@@ -19306,8 +19329,6 @@ function missingCustomerFields() {
   // A year typed as 27 stays the year 27, which no Excel date can be (the server's QUOTE_DATE_YEARS).
   else if (!/^20\d{2}-/.test(elements.quoteDate.value.trim())) missing.push("Quote date with a year from 2000 to 2099");
   if (!elements.projectNumber.value.trim()) missing.push("Project number");
-  // A rate that is needed and not above 0 is refused, never read as 1 (#442).
-  if (exchangeRateIsMissing()) missing.push("Exchange rate above 0");
   return missing;
 }
 
@@ -19328,40 +19349,38 @@ function missingQuoteCompanyFields() {
 }
 
 function missingDetailFields() {
-  return [...missingCustomerFields(), ...missingQuoteCompanyFields()];
+  return [...missingUploadFields(), ...missingCustomerFields(), ...missingQuoteCompanyFields()];
 }
 
-function missingDetailsReason(prefix) {
-  const missing = missingDetailFields();
+function missingDetailsReason(prefix, missing = missingDetailFields()) {
   return missing.length ? `${prefix}: ${missing.join(", ")}.` : "";
 }
 
-function customerDetailsBlockReason(prefix = "Complete Customer details") {
-  const missing = missingCustomerFields();
-  return missing.length ? `${prefix}: ${missing.join(", ")}.` : "";
+// What the button that goes on from Upload is called: it starts the analysis until the quote has a result.
+function uploadNextName() {
+  return quoteHasDerivedResults() || state.quoteViewOnly ? "Next" : currentGenerator().analyzeLabel;
 }
 
-function quoteCompanyDetailsBlockReason(prefix = "Complete Quote Company details") {
-  const missing = missingQuoteCompanyFields();
-  return missing.length ? `${prefix}: ${missing.join(", ")}.` : "";
+// Why Upload is not finished. pressed: its own Next asks, which takes a picked pricing reference itself. asSaved: a pick and a
+// currency not taken yet do not count, as neither is saved.
+function uploadBlockReason({ pressed = false, asSaved = false } = {}) {
+  if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
+  const picked = pressed ? pickedPricingReference() : null;
+  if (!picked && quoteCommercialReviewRequired()) return state.pricingReferences.length ? quoteCommercialReviewText() : MISSING_PRICING_REFERENCES_MESSAGE;
+  if (!picked && !currentPricingReference() && !(pressed && pendingPricingReference())) {
+    return state.pricingReferences.length ? `Choose a pricing reference, then press ${uploadNextName()}.` : MISSING_PRICING_REFERENCES_MESSAGE;
+  }
+  if (!pressed && !asSaved && pendingPricingReferenceSelectionChanged()) return `Click ${uploadNextName()} in Upload to use the pricing reference you picked.`;
+  return (!asSaved && unusedCurrencyReason()) || missingDetailsReason("Complete Upload details", missingUploadFields());
 }
 
-function firstMissingDetailsPanel() {
-  return missingCustomerFields().length ? "customer" : "quote_company";
-}
-
-// `starting`: an analysis starts, rather than Next going on to the results a quote already has.
-function startAnalysisBlockReason({ starting = false } = {}) {
-  if (quoteCommercialReviewRequired()) return quoteCommercialReviewText();
+function startAnalysisBlockReason({ pressed = false } = {}) {
   if (state.isAnalysisRunning) return "Analysis is already running.";
   if (state.isGenerating) return "Quotation generation is already running.";
   if (state.isPreparingOutput) return "Output is being prepared.";
   if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_ANALYSIS_REASON;
   if (!hasReferenceFilesForAnalysis()) return REFERENCE_FILES_GONE_REASON;
-  return customerDetailsBlockReason("Complete Customer details before starting analysis")
-    || quoteCompanyDetailsBlockReason("Complete Quote Company details before starting analysis")
-    // The server refuses an analysis without one.
-    || (generationProfileIdForPayload() || (!starting && quoteHasDerivedResults()) ? "" : NO_COMPANY_PROFILE_REASON);
+  return uploadBlockReason({ pressed });
 }
 
 function canStartAnalysis() {
@@ -20980,7 +20999,7 @@ function quoteDraftHasReferenceFiles() {
   ));
 }
 
-// A new quote is first saved on the Customer step; until then its files and known details are only in this browser.
+// A new quote is first saved by Next on Upload (Start Analysis); until then its files and known details are only in this browser.
 function newQuoteHasWork(images, knownDetails) {
   return Boolean((Array.isArray(images) && images.length) || String(knownDetails || "").trim());
 }
@@ -21018,12 +21037,10 @@ function quoteSessionDraftStateCanSave() {
   );
 }
 
-function quoteSessionDraftReachedCustomerStep() {
-  return activeSidePanelIndex() >= SIDE_PANEL_SEQUENCE.indexOf("customer");
-}
-
-function markQuoteSessionDraftSaveStartedAfterCustomerStep() {
-  if (state.quoteSessionDraftSaveStarted || !state.images.length || !quoteSessionDraftReachedCustomerStep()) {
+// A new quote is saved from the first Next on Upload on, which counts as past it (leavingUpload). Dashboard and Logout from
+// Upload make no quote.
+function markQuoteSessionDraftSaveStarted({ leavingUpload = false } = {}) {
+  if (state.quoteSessionDraftSaveStarted || !state.images.length || (state.activeSidePanel === "images" && !leavingUpload)) {
     return false;
   }
   state.quoteSessionDraftSaveStarted = true;
@@ -21036,7 +21053,8 @@ function quoteDraftShouldPersistToDashboard() {
 }
 
 // The quote draft as saved to the server, from the page or from a stored browser copy (snapshot).
-function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = buildSessionSnapshot() } = {}) {
+function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot: stored = null } = {}) {
+  const snapshot = stored || buildSessionSnapshot();
   const savedBasis = admitReinclusions ? snapshot : pendingReinclusionDraftBasis(snapshot);
   const heldOutput = HeldOutput.besideOutput(snapshot.heldOutput, snapshot.originalOutputRows);
   return {
@@ -21077,7 +21095,9 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot = b
     aiFailed: snapshot.aiFailed,
     draftSource: snapshot.draftSource,
     lastAnalysisMode: snapshot.lastAnalysisMode,
-    activeSidePanel: furthestQuoteSessionSidePanel(snapshot),
+    // Of a stored copy only the comparison key is made, which leaves this out. Earlier pages saved the step staff stood on
+    // instead, as activeSidePanel.
+    ...(stored ? {} : { firstUnfinishedStep: firstUnfinishedStep({ asSaved: true }) }),
     downloadFile: snapshot.downloadFile,
     pdfFile: snapshot.pdfFile,
     outputRevision: snapshot.outputRevision,
@@ -21092,7 +21112,7 @@ function quoteSessionDraftComparisonKey(draftState = currentQuoteSessionDraftSta
   const comparable = JSON.parse(JSON.stringify(draftState || {}));
   delete comparable.savedAt;
   delete comparable.activeAppView;
-  delete comparable.activeSidePanel;
+  delete comparable.firstUnfinishedStep;
   return JSON.stringify(comparable);
 }
 
@@ -21366,9 +21386,8 @@ async function ensureQuoteSession(options = {}) {
         referenceTaken,
         sendUnchanged,
       });
-      // The save took the pricing reference's new tax: the draft is made again with it, once. New items or prices also
-      // end the Customer step's own save, so staff press Next there first.
-      if (!session && !referenceTaken && options.saveFailure?.referenceTaken && customerStepCheckpointIsCurrent()) {
+      // The save took the changed pricing reference: the draft is made again with it, once.
+      if (!session && !referenceTaken && options.saveFailure?.referenceTaken && !uploadBlockReason()) {
         referenceTaken = true;
         continue;
       }
@@ -21526,9 +21545,9 @@ function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
     message = quoteCommercialReviewText({ reason_code: failure.review_reason });
   } else if (failure?.exchange_rate_invalid && pendingPricingReferenceSelectionChanged()) {
     // The box is for a pricing reference that is only picked: the quote's own two currencies have no rate yet.
-    message = "Quote could not be saved. The exchange rate on the Customer step is for the pricing reference picked there. Press Next there to use that one, or choose this quote's own pricing reference again and enter its rate.";
+    message = `Quote could not be saved. The exchange rate on the Upload step is for the pricing reference picked there. Press ${uploadNextName()} there to use that one, or choose this quote's own pricing reference again and enter its rate.`;
   } else if (failure?.exchange_rate_invalid) {
-    message = "Quote could not be saved. Enter an exchange rate above 0 on the Customer step.";
+    message = "Quote could not be saved. Enter an exchange rate above 0 on the Upload step.";
   } else if (failure?.fetch_failed) {
     message = "The connection was interrupted, so this page cannot tell whether your last change was saved. Please try again.";
   } else if (failure?.status === 400) {
@@ -22069,7 +22088,15 @@ function handleQuoteDetailFieldChange(event = {}) {
     }
   }
   const commercialChanged = quoteCommercialFieldChanged(event.target);
-  const quoteCompanyChanged = [
+  const madeFilesChanged = [
+    elements.clientName,
+    elements.clientAttention,
+    elements.clientTitle,
+    elements.clientAddress,
+    elements.projectTitle,
+    elements.showName,
+    elements.quoteDate,
+    elements.projectNumber,
     elements.headerDetails,
     elements.termsHeading,
     elements.paymentTerms,
@@ -22110,7 +22137,7 @@ function handleQuoteDetailFieldChange(event = {}) {
   const notTheQuotesRate = rateField && shownExchangeRateKey() !== exchangeRateKey();
   if (commercialChanged && !notTheQuotesRate && (state.outputRows.length || state.downloadFile || state.pdfFile)) {
     markOutputRowsDirty();
-  } else if (quoteCompanyChanged) {
+  } else if (madeFilesChanged) {
     invalidateGeneratedExportsForPresentationChange();
   }
   updateOutputHeader();
@@ -22120,23 +22147,15 @@ function handleQuoteDetailFieldChange(event = {}) {
   }
 }
 
-async function startQuoteSessionDraftSaveAfterCustomerStep(saveFailure = {}) {
-  if (!markQuoteSessionDraftSaveStartedAfterCustomerStep() && !quoteSessionDraftStateCanSave()) return null;
-  return await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure });
-}
-
 async function saveQuoteSessionDraftStateAfterPanelMove(panelName = state.activeSidePanel) {
-  const panelIndex = SIDE_PANEL_SEQUENCE.indexOf(panelName);
-  if (panelIndex < SIDE_PANEL_SEQUENCE.indexOf("customer")) return;
+  // A quote that is not saved yet is first saved by Upload's own button.
+  if (panelName === "images" && !state.quoteSessionDraftSaveStarted) return;
   // Staff changed step, so a quote too long to save says so again.
   quoteSaveConflict.tooLongSaid = "";
-  if (!state.quoteSessionDraftSaveStarted) {
-    await startQuoteSessionDraftSaveAfterCustomerStep();
-  } else {
-    // This save carries the whole quote, a waiting one included.
-    clearQuoteSessionDraftSaveTimer();
-    await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
-  }
+  markQuoteSessionDraftSaveStarted();
+  // This save carries the whole quote, a waiting one included.
+  clearQuoteSessionDraftSaveTimer();
+  await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
   // A step tab on a quote this page cannot save says so (a refused save already has).
   quoteSaveConflict.report({ once: true });
 }
@@ -22236,14 +22255,14 @@ function askToLeaveQuote(lost, actions) {
 }
 
 // What Back to Dashboard and the app's name would drop of the open quote, in words, or null. A new quote still on Upload is
-// saved nowhere; one saved on the Customer step whose files were all taken out is deleted.
+// saved nowhere; one saved whose files were all taken out is deleted.
 function workLostByLeaving() {
   if (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard()) return null;
   if (!state.quoteSessionDraftSaveStarted) {
     return newQuoteHasWork(state.images, elements.knownDetails?.value) ? { loss: Logout.NOT_SAVED, detail: Logout.NEW_QUOTE_NOT_SAVED } : null;
   }
   const { client, project, project_number: projectNumber } = collectQuoteDetails();
-  return [...Object.values(client), ...Object.values(project), projectNumber].some((typed) => String(typed || "").trim())
+  return [...Object.values(client), ...Object.values(project), projectNumber, elements.knownDetails?.value].some((typed) => String(typed || "").trim())
     ? { loss: "This quote has no reference files and will be deleted.", detail: "To keep it, press Cancel, then add a file on Upload." }
     : null;
 }
@@ -22273,7 +22292,7 @@ async function returnToDashboard({ agreed = false } = {}) {
     showDashboard();
     return;
   }
-  markQuoteSessionDraftSaveStartedAfterCustomerStep();
+  markQuoteSessionDraftSaveStarted();
   if (!agreed && askToLeaveQuote(workLostByLeaving(), { confirm: () => returnToDashboard({ agreed: true }) })) return;
   let dashboardLoadStarted = false;
   setDashboardLoadingState(true, loading);
@@ -23089,15 +23108,15 @@ async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuo
     serverFiles: hasServerDraft && filesKnown ? draftFiles : null,
     picturesFollow: picturesFollow && hasServerDraft && filesKnown,
     viewOnly: detailedSession.view_only === true,
+    cardStep: detailedSession.draft_progress?.active_side_panel,
   });
   return restored;
 }
 
 // The copied Customer checkpoint still names its source quote and its owner's service (the recovery scope), which
-// sends every later step of the copy back to Customer. A Duplicate is an exact copy for whoever makes it, an admin
+// would send every later step of the copy back to Customer. A Duplicate is an exact copy for whoever makes it, an admin
 // copying another staff member's quote included (#445, INT-SQAG-202611270013), so it names the copy and its maker
-// when the copy shows exactly the Customer details and pricing reference its source acknowledged. Otherwise (the
-// details or the pricing reference no longer match) the copy stops at Customer until Next.
+// when the copy shows exactly the Customer details its source acknowledged. Otherwise the copy stops at Customer until Next.
 function restampCopiedCustomerStepCheckpoint() {
   const copied = customerStepCheckpointWithAddedFieldDefaults(state.customerStepCheckpoint);
   if (!isPlainObject(copied)) return false;
@@ -23105,7 +23124,7 @@ function restampCopiedCustomerStepCheckpoint() {
   const acknowledged = { ...copied, sessionId: current?.sessionId, recoveryScope: current?.recoveryScope };
   // A checkpoint the copy cannot take is dropped, so the copy never names its source quote; the gate treats a missing
   // checkpoint as one to make at Customer.
-  state.customerStepCheckpoint = current && quoteCommercialStrictDataEqual(acknowledged, current) ? current : null;
+  state.customerStepCheckpoint = current && sameCustomerStep(acknowledged, current) ? current : null;
   return Boolean(state.customerStepCheckpoint);
 }
 
@@ -23141,13 +23160,14 @@ async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent, failure =
 // stays without a price. The catalogue prices a line at its Quote Basis quantity, so a row whose quantity was changed in
 // Output is sent at its line's quantity and keeps its own in the copy, as a quantity typed in Output keeps the price. A
 // row the server does not price stays without one for Output to ask for. If the copy cannot be confirmed or priced (its
-// Customer details or pricing reference no longer match, a refused or failed request), it stays as saved with its
+// pricing reference no longer matches, a refused or failed request), it stays as saved with its
 // source's rows, the catalogue ones asking for a price; nothing is rebuilt from the basis. Returns { session }, or
 // { error, notSaved } when only the last save failed: the page then holds more than the saved copy.
 async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSessionId, sourceRows, copiedRows) {
   const isCurrent = () => operationIsCurrent() && safeQuoteSessionId(state.quoteSessionId) === targetSessionId;
   // Not Confirm's own check: the copy's rows are kept, so a line its source left undecided takes nothing out of them.
-  if (!customerStepCheckpointIsCurrent() || quoteCommercialReviewRequired() || missingDetailFields().length) return { session: savedSession };
+  // Customer and Quote Company come after Confirm, so they can be unfinished here.
+  if (quoteCommercialReviewRequired() || pendingPricingReferenceSelectionChanged() || missingUploadFields().length) return { session: savedSession };
   const wanted = new Set(sourceRows.filter(copiedRowHasCataloguePrice).map(HeldOutput.idOf).filter(Boolean));
   if (wanted.size) {
     const priced = await rowsPricedByServer(copiedRows, sourceRows, wanted, isCurrent);
@@ -23161,7 +23181,7 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
   state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
   state.basisConfirmed = true;
   setWorkflowStage("completed");
-  state.activeSidePanel = "output";
+  state.activeSidePanel = firstUnfinishedStep();
   const saveFailure = {};
   const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure,
     includeDraftFiles: !draftFileContents.listIsConfirmed(targetSessionId, sessionFileRecordsFromDraft()) });
@@ -23295,6 +23315,9 @@ const DUPLICATE_NOT_READY_MESSAGE = "Quote copied, but the copy is not ready for
 // The source's company profile is not in this person's list (another person's own, or deleted): the copy keeps the quote's
 // company details, but Download Excel is refused (PROFILE_UNAVAILABLE) until this person chooses a profile.
 const DUPLICATE_NEEDS_PROFILE_MESSAGE = "Quote copied, but its company profile is not in your list: choose one on the Quote Company step (no need to press Load), then press Download Excel or View PDF on the Output step.";
+// The copy has its Output, but a step before it is not finished: files can only be made after that.
+const copyStepUnfinishedMessage = (step, needsProfile) => `Quote copied. The copy has the same Output, which opens once the ${SIDE_PANEL_NAMES[step]} step is finished.`
+  + (needsProfile ? " Its company profile is not in your list: choose one on the Quote Company step (no need to press Load)." : "");
 const DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE = "Quote copied, but the copy is not ready for Excel or PDF yet, and its company profile is not in your list: choose one on the Quote Company step (no need to press Load), do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
 
 // The server's answer did not hold every row of the copy: nothing is saved, and staff read what is wrong (#445).
@@ -23365,6 +23388,9 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   await takeChangedPricingReference();
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
   const typedTaxStays = !quoteCommercialReviewRequired() && takePricingReferenceTax();
+  // The pricing reference changed since the source took its prices: staff bring in the new ones by Confirm, never unasked.
+  const pricedWith = quoteCommercialSnapshotPricingBasis(source.quoteDetails?.commercial_snapshot || null);
+  if (pricedWith && !samePricingReferenceBasis(pricedWith, quoteCommercialSnapshotPricingBasis())) state.basisConfirmed = false;
   restampCopiedCustomerStepCheckpoint();
   // A source with Output rows: the copy's rows are its Output's, sent in their order, then those of the Quote Basis lines
   // Output does not show (X'd, or ticked in and waiting for Confirm). A source without (a re-analysed quote awaiting its
@@ -23427,7 +23453,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   const saveFailure = {};
   const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure });
   if (!session) return { error: state.quoteSessionLoadError, neverSaved: saveFailure.failure?.quote_too_long === true };
-  const made = sourceHasOutput && source.basisConfirmed === true
+  const made = sourceHasOutput && source.basisConfirmed === true && state.basisConfirmed
     ? await priceDuplicatedOutput(session, isCurrent, targetSessionId, source.outputRows, copiedRows) : { session };
   return made && { ...made, typedTaxStays };
 }
@@ -23503,7 +23529,9 @@ function openCopyOnPage(made, leavesOut) {
   const [readyMessage, notReadyMessage] = generationProfileIdForPayload()
     ? [DUPLICATE_HAS_NO_FILES_MESSAGE, DUPLICATE_NOT_READY_MESSAGE]
     : [DUPLICATE_NEEDS_PROFILE_MESSAGE, DUPLICATE_NOT_READY_NEEDS_PROFILE_MESSAGE];
-  const copyNotes = copyHasOutput ? [copyReadyForFiles ? readyMessage : notReadyMessage] : [];
+  const outputOpensLater = copyHasOutput && sidePanelBlockReason("output");
+  const copyNotes = outputOpensLater ? [copyStepUnfinishedMessage(firstUnfinishedStep(), !generationProfileIdForPayload())]
+    : copyHasOutput ? [copyReadyForFiles ? readyMessage : notReadyMessage] : [];
   if (leavesOut) copyNotes.unshift(DUPLICATE_LEAVES_OUT_MESSAGE);
   if (made.typedTaxStays) copyNotes.push(COMMERCIAL_DETAILS_REASON);
   saySavedQuoteDiffers({ copyNotes });
@@ -25071,22 +25099,15 @@ async function handleDraftBasis(options = {}) {
     syncControlStates();
     return;
   }
-  const missing = missingDetailFields();
-  if (missing.length) {
-    const reason = () => missingDetailsReason("Fill Customer and Quote Company before AI analysis");
+  if (uploadBlockReason()) {
     // Answers that cannot be sent yet stay on screen with their questions.
-    if (state.blockingClarificationQuestions.length) {
-      showBlockedAction(reason, { details: false });
-      syncControlStates();
-      return;
-    }
-    setWorkflowStage("details_review");
-    showBlockedAction(reason);
-    renderBasisEmptyState("Complete the missing Customer and Quote Company details, then start analysis to draft the quote basis.");
-    setDetailsDrawer(true);
+    const asked = state.blockingClarificationQuestions.length > 0;
+    if (!quoteHasDerivedResults()) setWorkflowStage("details_review");
+    showBlockedAction(() => uploadBlockReason(), { details: !asked });
     syncControlStates();
     return;
   }
+  const includeBoothDimensions = boothSizeGoesToAnalysis();
 
   const operation = normalizeActiveJob({
     id: newClientJobId(),
@@ -25094,7 +25115,7 @@ async function handleDraftBasis(options = {}) {
     phase: "starting",
     startedAt: analysisRequestedAt,
     analysisMode,
-    includeBoothDimensions: state.boothDimensions.dimension_source !== "default",
+    includeBoothDimensions,
     includeDraftContext: hasFeedback,
     finalAfterClarifications: options.finalAfterClarifications === true,
     inputSignature: analysisInputSignature(analysisMode),
@@ -25134,7 +25155,7 @@ async function handleDraftBasis(options = {}) {
 
   const started = await startJobOnce("draft", buildPayload({
     analysisMode,
-    includeBoothDimensions: state.boothDimensions.dimension_source !== "default",
+    includeBoothDimensions,
     includeDraftContext: hasFeedback,
   }), operation.id);
   if (started.unanswered) {
@@ -25740,15 +25761,6 @@ async function confirmBasis(options = {}) {
     if (restoredOperation) clearActiveJob();
     return;
   }
-  const missing = missingDetailFields();
-  if (missing.length) {
-    setWorkflowStage("details_review");
-    await saveQuoteSessionDraftState({ quoteGenerated: false });
-    showBlockedBasisAction(() => missingDetailsReason("Complete Customer and Quote Company details before confirming quotation basis"));
-    syncControlStates();
-    if (restoredOperation) clearActiveJob();
-    return;
-  }
   const uncounted = uncountedTypedRows().map(uncountedPriceKey);
   const allSaid = uncounted.every((key) => state.uncountedPricesSaid.includes(key));
   state.uncountedPricesSaid = uncounted;
@@ -25771,7 +25783,7 @@ async function confirmBasis(options = {}) {
   showExcelGeneratingModal({
     eyebrow: "Quotation output",
     title: "Preparing Output",
-    message: "Building the pricing review rows. Excel download will be available after this finishes.",
+    message: "Building the pricing review rows.",
   });
   syncControlStates();
   // A quote changed elsewhere is said in the "Quote not saved" dialog once Preparing Output closes, not as an
@@ -25855,9 +25867,12 @@ async function confirmBasis(options = {}) {
     renderMatchSummary({ pricing_matches: state.outputRows });
     setResultStatus("Ready for pricing review", "is-warn");
     saveConflict = quoteSaveConflict.held();
-    renderOutputValidationMessages([...kept.messages, ...(!saveConflict && (saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen || saveFailure.failure?.status === 413)
-      ? [quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)] : outputRowsValid().errors)]);
-    setSidePanel("output", { force: true });
+    const notSaved = !saveConflict && (saveFailure.failure?.draft_stale || saveFailure.failure?.draft_reopen || saveFailure.failure?.status === 413)
+      ? [quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure)] : [];
+    renderOutputValidationMessages([...kept.messages, ...(notSaved.length ? notSaved : outputRowsValid().errors)]);
+    // Confirm always goes on to Customer (INT-SQAG-202612260001), so what staff would only read on Output is said here too.
+    setSidePanel("customer", { force: true });
+    renderMessages([...kept.messages, ...notSaved], notSaved.length ? "error" : "warn", { source: "confirmed_basis" });
   } finally {
     state.isPreparingOutput = false;
     if (!state.isPageUnloading) hideExcelGeneratingModal();
@@ -26560,18 +26575,25 @@ async function requestStartAnalysis(mode = "standard") {
     void resumeSavedJob();
     return;
   }
-  const blockReason = () => startAnalysisBlockReason({ starting: true });
-  if (blockReason()) {
-    showBlockedAction(blockReason);
+  if (startAnalysisBlockReason()) {
+    showBlockedAction(startAnalysisBlockReason, { details: missingUploadFields().length > 0 });
     syncControlStates();
     return;
   }
   state.pendingAnalysisMode = normalizeAnalysisMode(mode);
   state.restorableOverlay = "analysis_confirm";
+  showAnalysisPrices();
   elements.analysisConfirmModal.hidden = false;
   elements.analysisConfirmModal.classList.add("is-open");
   saveSessionState();
   window.setTimeout(() => elements.analysisConfirmStartButton?.focus(), 0);
+}
+
+// What the analysis is started with, said each time the window opens: the prices of the draft come from it.
+function showAnalysisPrices() {
+  const { label, rate } = collectTaxDetails();
+  elements.analysisConfirmPrices.textContent = `Pricing reference: ${currentGenerator().label}. Currency: ${collectQuoteCurrency()}. `
+    + `Exchange rate: ${collectQuoteExchangeRate()}. Tax: ${label} ${taxRatePercentText(rate)}%.`;
 }
 
 function closeAnalysisConfirmModal() {
@@ -26594,7 +26616,7 @@ function customerStepCheckpointForCurrent() {
   const recoveryScope = currentBrowserRecoveryScope();
   const digest = String(reference?.digest_sha256 || "");
   if (!sessionId || !recoveryScope || !reference || !PRICING_REFERENCE_DIGEST_RE.test(digest)
-    || customerDetailsBlockReason() || quoteCommercialReviewRequired()) return null;
+    || missingCustomerFields().length) return null;
   const details = collectQuoteDetails();
   return {
     version: 1,
@@ -26641,27 +26663,18 @@ function customerStepCheckpointWithAddedFieldDefaults(checkpoint) {
   return isPlainObject(upgraded?.customer) ? { ...upgraded, customer: customerStepTextsAsSaved(upgraded.customer) } : upgraded;
 }
 
+// Whether Customer still says what it was saved with. The pricing reference and the known details are Upload's: they are
+// saved along for a page from before the steps changed places (#732), and a change of them does not send staff back here.
+function sameCustomerStep(saved, current) {
+  const own = ({ sessionId, recoveryScope, customer }) => ({ sessionId, recoveryScope,
+    customer: { ...customer, project: { ...customer?.project, known_details: "" } } });
+  return quoteCommercialStrictDataEqual(own(saved), own(current));
+}
+
 function customerStepCheckpointIsCurrent() {
   const checkpoint = customerStepCheckpointWithAddedFieldDefaults(state.customerStepCheckpoint);
   const current = customerStepCheckpointForCurrent();
-  return Boolean(!state.customerStepCheckpointSaveBusy
-    && !pendingPricingReferenceSelectionChanged()
-    && isPlainObject(checkpoint) && current
-    && quoteCommercialStrictDataEqual(checkpoint, current));
-}
-
-function customerNextBlockReason() {
-  if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
-  if (pricingReferenceChoiceIsOwed() ? !pickedPricingReference() : !pendingPricingReference() && !currentPricingReference()) {
-    if (!state.pricingReferences.length) return MISSING_PRICING_REFERENCES_MESSAGE;
-    return quoteCommercialReviewRequired() ? quoteCommercialReviewText() : CHOOSE_PRICING_REFERENCE_MESSAGE;
-  }
-  return unusedCurrencyReason() || customerDetailsBlockReason();
-}
-
-function checkpointGatedSidePanel(panelName) {
-  return SIDE_PANEL_SEQUENCE.indexOf(panelName) >= SIDE_PANEL_SEQUENCE.indexOf("quote_company")
-    && !customerStepCheckpointIsCurrent() ? "customer" : panelName;
+  return Boolean(!state.customerStepCheckpointSaveBusy && isPlainObject(checkpoint) && current && sameCustomerStep(checkpoint, current));
 }
 
 // A step's save that did not go through, also one that gave no reason: the step always says so. A pricing review that
@@ -26671,22 +26684,48 @@ function stepNotSaved(saveFailure) {
   return false;
 }
 
-async function advanceCustomerStep(saveFailure, { referenceTaken = false } = {}) {
-  if (state.customerStepCheckpointSaveBusy) return false;
+// Upload's own save: takes the pricing reference staff picked and its tax, and makes a new quote's first save.
+async function saveUploadStep(saveFailure) {
   ensureClientQuoteSessionId();
+  await readPricingReferencesBeforeChoice();
+  applyPendingPricingReferenceSelection();
   if (takePricingReferenceTaxToGoOn()) askToCheckTypedCommercials();
-  const checkpoint = customerStepCheckpointForCurrent();
-  // The pricing reference Next has just taken may leave a box to fill in, such as the exchange rate: Next asks for it (#443).
-  if (!checkpoint && customerNextBlockReason()) {
+  // The pricing reference just taken may leave a box to fill in, such as the exchange rate: Next asks for it (#443).
+  if (uploadBlockReason()) {
     const check = stepMessagePopup.source === "typed_commercials" ? `${COMMERCIAL_DETAILS_REASON} ` : "";
-    showBlockedAction(() => customerNextBlockReason() && check + customerNextBlockReason(), { details: false, title: STEP_BLOCKED_TITLE });
+    showBlockedAction(() => uploadBlockReason() && check + uploadBlockReason(), { details: false, title: STEP_BLOCKED_TITLE });
     return false;
   }
-  if (!checkpoint || !hasReferenceFilesForNavigation()) return stepNotSaved(saveFailure);
-  if (!state.quoteSessionDraftSaveStarted) markQuoteSessionDraftSaveStartedAfterCustomerStep();
+  markQuoteSessionDraftSaveStarted({ leavingUpload: true });
+  return await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length), saveFailure })
+    ? true : stepNotSaved(saveFailure);
+}
+
+// Upload's Next once Upload is saved: to the results, or to the window that starts the analysis. Never from inside the
+// save, which keeps the page busy.
+function goOnFromUpload() {
+  if (quoteHasDerivedResults()) return setSidePanel("basis", { notify: true });
+  // Staff go on, so the line about a quote left in another tab goes, as at a change of step.
+  renderMessages([], "", { source: "left_new_quote" });
+  return requestStartAnalysis();
+}
+
+async function advanceUploadStep() {
+  const picked = pendingPricingReferenceSelectionChanged() || pricingReferenceChoiceIsOwed();
+  if (!picked) {
+    if (takePricingReferenceTaxToGoOn()) askToCheckTypedCommercials();
+    if (quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft())) return goOnFromUpload();
+  }
+  return await withQuoteStepLoading(saveUploadStep) === true ? goOnFromUpload() : false;
+}
+
+async function advanceCustomerStep(saveFailure) {
+  if (state.customerStepCheckpointSaveBusy) return false;
+  const checkpoint = customerStepCheckpointForCurrent();
+  if (!checkpoint) return stepNotSaved(saveFailure);
   const draftState = currentQuoteSessionDraftState();
   draftState.customerStepCheckpoint = checkpoint;
-  draftState.activeSidePanel = "quote_company";
+  draftState.firstUnfinishedStep = missingQuoteCompanyFields().length ? "quote_company" : "output";
   state.customerStepCheckpointSaveBusy = true;
   updateSidePanelNav();
   try {
@@ -26694,18 +26733,12 @@ async function advanceCustomerStep(saveFailure, { referenceTaken = false } = {})
       quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length),
       draftState,
       saveFailure,
-      referenceTaken,
     });
-    // The save took the changed pricing reference for this quote: the step is made again with it, once.
-    if (!saved && !referenceTaken && saveFailure.referenceTaken) {
-      state.customerStepCheckpointSaveBusy = false;
-      return await advanceCustomerStep(saveFailure, { referenceTaken: true });
-    }
     // A failed save shows once, in the step's own "Quote not saved" dialog (withQuoteStepLoading).
     if (!saved || safeQuoteSessionId(saved.session_id) !== checkpoint.sessionId) return stepNotSaved(saveFailure);
     // An acknowledgement for old Customer inputs must not unlock their replacement.
-    if (!quoteCommercialStrictDataEqual(checkpoint, customerStepCheckpointForCurrent())
-      || pendingPricingReferenceSelectionChanged()) return stepNotSaved(saveFailure);
+    const current = customerStepCheckpointForCurrent();
+    if (!current || !sameCustomerStep(checkpoint, current)) return stepNotSaved(saveFailure);
     state.customerStepCheckpoint = checkpoint;
   } finally {
     state.customerStepCheckpointSaveBusy = false;
@@ -26716,40 +26749,38 @@ async function advanceCustomerStep(saveFailure, { referenceTaken = false } = {})
   return moved;
 }
 
-function sidePanelBlockReason(panelName) {
+// Whether Quote Basis has something to show: a result, the AI's open questions, or an analysis that runs, waits or failed.
+function quoteBasisStepHasContent() {
+  return hasSubmittedQuoteBasis() || quoteOutputProgressForNavigation() || state.aiFailed || state.activeJob?.type === "draft";
+}
+
+// Why a step is not finished, "" when it is: the one rule behind the menu, Next and where a quote opens (#732). opening names
+// the later step it holds back.
+function stepUnfinishedReason(step, opening, { asSaved = false } = {}) {
+  if (step === "images") return uploadBlockReason({ asSaved });
+  if (step === "basis") return hasCompletedQuoteBasis() ? "" : `Confirm Quotation Basis before opening ${opening}.`;
+  if (step === "customer") {
+    return missingDetailsReason(`Complete Customer details before opening ${opening}`, missingCustomerFields())
+      || (customerStepCheckpointIsCurrent() ? "" : "Click Next in Customer to save this step before continuing.");
+  }
+  return missingDetailsReason(`Complete Quote Company details before opening ${opening}`, missingQuoteCompanyFields());
+}
+
+// A step opens when every step before it is finished. Quote Basis is where an analysis is read, so it opens with one.
+function sidePanelBlockReason(panelName, { asSaved = false } = {}) {
   if (panelName === "images") return "";
   if (state.quoteViewOnly) {
-    // Every step that has content opens for reading; the Customer step is only locked for who can edit it.
-    if (panelName === "basis" && !hasSubmittedQuoteBasis()) return VIEW_ONLY_NO_BASIS_REASON;
+    // Every step that has content opens for reading; the others are only locked for who can edit them.
+    if (panelName === "basis" && !quoteBasisStepHasContent()) return VIEW_ONLY_NO_BASIS_REASON;
     if (panelName === "output" && !quoteOutputProgressForNavigation()) return VIEW_ONLY_NO_OUTPUT_REASON;
     return "";
   }
-  if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
-  if (["quote_company", "basis", "output"].includes(panelName)
-    && !customerStepCheckpointIsCurrent()) {
-    if (panelName === "quote_company") {
-      const reason = customerDetailsBlockReason("Complete Customer details before opening Quote Company");
-      if (reason) return reason;
-    }
-    return "Click Next in Customer to save this step before continuing.";
-  }
-  if (quoteOutputProgressForNavigation()) return "";
-  if (panelName === "quote_company") {
-    return customerDetailsBlockReason("Complete Customer details before opening Quote Company");
-  }
   if (panelName === "basis") {
-    const missing = missingDetailFields();
-    if (missing.length) return `Complete Customer and Quote Company details before opening Quote Basis: ${missing.join(", ")}.`;
-    if (!hasSubmittedQuoteBasis()) return "Click Start Analysis from Quote Company before opening Quote Basis.";
+    return uploadBlockReason({ asSaved }) || (quoteBasisStepHasContent() ? "" : `Click ${uploadNextName()} in Upload before opening Quote Basis.`);
   }
-  if (panelName === "output") {
-    const missing = missingDetailFields();
-    if (missing.length) return `Complete Customer and Quote Company details before opening Output: ${missing.join(", ")}.`;
-    if (!hasSubmittedQuoteBasis()) return "Click Start Analysis from Quote Company before opening Output.";
-    if (hasOpenClarificationQuestion()) return "Answer all clarification questions before opening Output.";
-    const confirmBlockReason = basisConfirmBlockReason();
-    if (confirmBlockReason) return confirmBlockReason;
-    if (!hasCompletedQuoteBasis()) return "Confirm Quotation Basis before opening Output.";
+  for (const step of SIDE_PANEL_SEQUENCE.slice(0, SIDE_PANEL_SEQUENCE.indexOf(panelName))) {
+    const reason = stepUnfinishedReason(step, SIDE_PANEL_NAMES[panelName], { asSaved });
+    if (reason) return reason;
   }
   return "";
 }
@@ -26770,11 +26801,11 @@ function resetQuoteFlowScroll() {
 function setSidePanel(panelName, options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
   const panelTitles = {
-    images: ["Upload", "Reference Inputs", currentGenerator().intakeSubtitle],
-    customer: ["Customer", "Customer Details", "Customer, project, booth size, and customer address for this quotation."],
-    quote_company: ["Quote Company", "Quotation Defaults", "Reusable quotation-company header, payment terms, notes, and signature defaults."],
-    basis: ["Quote Basis", "Confirm Draft", "Review the drafted basis and revise individual lines where needed."],
-    output: ["Output", "Editable Pricing", "Review quotation rows, resolve pricing, and download Excel."],
+    images: ["Reference Inputs", currentGenerator().intakeSubtitle],
+    customer: ["Customer Details", "Customer, project, booth size, and customer address for this quotation."],
+    quote_company: ["Quotation Defaults", "Reusable quotation-company header, payment terms, notes, and signature defaults."],
+    basis: ["Confirm Draft", "Review the drafted basis and revise individual lines where needed."],
+    output: ["Editable Pricing", "Review quotation rows, resolve pricing, and download Excel."],
   };
   const nextPanel = panelTitles[panelName] ? panelName : "images";
   const blockReason = sidePanelBlockReason(nextPanel);
@@ -26784,13 +26815,11 @@ function setSidePanel(panelName, options = {}) {
   }
   const previousPanel = state.activeSidePanel;
   if (nextPanel !== previousPanel) renderMessages([], "", { source: "left_new_quote" });
-  const [title, eyebrow, subtitle] = panelTitles[nextPanel] || panelTitles.images;
+  const [eyebrow, subtitle] = panelTitles[nextPanel];
   state.activeSidePanel = nextPanel;
-  if (nextPanel === "customer" && previousPanel !== "customer" && !state.quoteViewOnly) {
-    initializeFreshPricingReferenceForCustomer();
-  }
+  if (nextPanel === "images" && !state.quoteViewOnly) initializeFreshPricingReference();
   document.body.dataset.sidePanel = state.activeSidePanel;
-  elements.sideDrawerTitle.textContent = title;
+  elements.sideDrawerTitle.textContent = SIDE_PANEL_NAMES[nextPanel];
   elements.sideDrawerEyebrow.textContent = eyebrow;
   elements.sideDrawerSubtitle.textContent = state.quoteViewOnly ? VIEW_ONLY_QUOTE_NOTE : subtitle || "";
   document.querySelectorAll("button[data-side-panel]").forEach((button) => {
@@ -26804,7 +26833,7 @@ function setSidePanel(panelName, options = {}) {
   } else if (nextPanel === "basis" && nextPanel !== previousPanel && state.quoteBasisSections.length) {
     updateQuoteBasisCard(state.basisConfirmed ? state.draftSource : "edited");
   } else if (nextPanel === "output" && nextPanel !== previousPanel && state.outputRows.length) {
-    // The tax, currency or rate may have changed on Customer since the totals were last written (#209).
+    // The tax, currency or rate may have changed on Upload since the totals were last written (#209).
     renderPricingMatches(state.outputRows);
     renderMatchSummary({ pricing_matches: state.outputRows });
   } else if (nextPanel === "output" && nextPanel !== previousPanel && outputWaitsForConfirm()) {
@@ -26827,10 +26856,10 @@ function activeSidePanelIndex() {
 function nextStepBlockReason(step = state.activeSidePanel) {
   if (appIsBusy() || state.customerStepCheckpointSaveBusy) return appBusyTitle();
   if (!state.quoteViewOnly) {
-    if (step === "quote_company") return startAnalysisBlockReason();
+    if (step === "images") return quoteHasDerivedResults() ? uploadBlockReason({ pressed: true }) : startAnalysisBlockReason({ pressed: true });
     // A failed analysis is what Confirm says (#250).
     if (step === "basis") return analysisToRunAgain() || basisConfirmBlockReason();
-    if (step === "customer") return customerNextBlockReason();
+    if (step === "customer") return sidePanelBlockReason("customer") || missingDetailsReason("Complete Customer details", missingCustomerFields());
   }
   return sidePanelBlockReason(SIDE_PANEL_SEQUENCE[Math.min(Math.max(0, SIDE_PANEL_SEQUENCE.indexOf(step)) + 1, SIDE_PANEL_SEQUENCE.length - 1)]);
 }
@@ -26848,7 +26877,7 @@ function updateSidePanelNav() {
   elements.analyseAgainButton.hidden = state.activeSidePanel !== "basis";
   elements.resetQuoteBasisButton.hidden = state.activeSidePanel !== "basis";
   elements.resetOutputButton.hidden = state.activeSidePanel !== "output";
-  elements.resetImagesButton.disabled = busy || !hasReferenceFilesForNavigation();
+  elements.resetImagesButton.disabled = busy || !uploadHasWorkToClear();
   elements.clearCustomerButton.disabled = busy;
   elements.clearQuoteCompanyButton.disabled = busy;
   const canReanalyseBasis = hasReferenceFilesForAnalysis();
@@ -26876,15 +26905,9 @@ function updateSidePanelNav() {
   if (elements.sideViewPdfButton) elements.sideViewPdfButton.hidden = !isOutputStep;
   elements.sideDownloadButton.hidden = !isOutputStep;
   const nextLabels = {
-    images: "Next: Customer",
+    images: uploadNextName() === "Next" ? "Next: Quote Basis" : uploadNextName(),
     customer: "Next: Quote Company",
-    quote_company: (
-      state.originalAnalysisSnapshot
-      || state.quoteBasisSections?.length
-      || state.lineItems?.length
-      || state.outputRows?.length
-      || state.originalOutputRows?.length
-    ) || state.quoteViewOnly ? "Next: Quote Basis" : currentGenerator().analyzeLabel,
+    quote_company: "Next: Output",
     basis: "Confirm Quotation Basis",
   };
   elements.sideNextButton.textContent = (!(state.quoteViewOnly && isBasisStep) && nextLabels[state.activeSidePanel]) || "Next";
@@ -26903,7 +26926,8 @@ function goToPreviousSidePanel() {
   if (commitActiveOutputEditor() === "blocked") return false;
   const index = activeSidePanelIndex();
   if (index <= 0) return;
-  setSidePanel(SIDE_PANEL_SEQUENCE[index - 1]);
+  // The step before may be locked, as by a pricing review: then the nearest earlier one that opens.
+  setSidePanel(lastOpenStepUpTo(SIDE_PANEL_SEQUENCE[index - 1]));
 }
 
 const VIEW_ONLY_QUOTE_NOTE = "View only: this quote was made by another staff member. You can read every step and download its files, but not change it.";
@@ -27020,8 +27044,12 @@ class ResetDraftConfirm {
 
   ask(step, button) {
     const reset = ResetDraftConfirm.RESETS[step];
-    // Customer's reset also clears what was built from it.
-    if (reset) this.open({ ...this.resetWords, detail: step === "customer" ? this.resetWords.detail : "" }, button, { confirm: reset });
+    if (reset) this.open({ ...this.resetWords, detail: step === "images" ? this.uploadDetail() : "" }, button, { confirm: reset });
+  }
+
+  uploadDetail() {
+    return `This clears the files and Known details${uploadPricesCanGoBack() ? ", and sets currency, exchange rate and tax back to the pricing reference's" : ""}. `
+      + "The later steps are kept, but amounts follow the currency, and they open again once you add files.";
   }
 
   // Asks with the given words. button is where the focus goes back to; actions.confirm runs on the red button and
@@ -28015,19 +28043,20 @@ async function withQuoteStepLoading(operation) {
 
 async function goToNextSidePanel(options = {}) {
   if (appIsBusy() || state.customerStepCheckpointSaveBusy) return false;
-  // Next says itself why a custom currency is not used (customerNextBlockReason).
+  // Next says itself why a custom currency is not used (uploadBlockReason).
   if (commitActiveOutputEditor({ currencyChange: true }) === "blocked") return false;
   const index = activeSidePanelIndex();
   const step = state.activeSidePanel;
   // Confirm after a failed analysis says that failure, not that the placeholder line it left needs a decision (#250).
   if (step === "basis" && analysisToRunAgain() && !state.quoteViewOnly) return confirmBasis({ press: options });
   if (state.quoteViewOnly && !nextStepBlockReason(step)) return setSidePanel(SIDE_PANEL_SEQUENCE[Math.min(index + 1, SIDE_PANEL_SEQUENCE.length - 1)], { notify: true });
+  // A file still being read belongs to this step: Next waits for it before it compares, saves or asks anything.
+  if (step === "images" && state.browserRecoveryFileOperations && !await filesAreReadForAnalysis()) return false;
   if (nextStepBlockReason(step)) {
     elements.sideNextButton.blur();
     const reasonNow = () => nextStepBlockReason(step);
     if (step === "basis" && !state.quoteViewOnly) showBlockedBasisAction(reasonNow);
-    else if (step === "quote_company" && !state.quoteViewOnly) showBlockedAction(reasonNow, { title: quoteHasDerivedResults() ? STEP_BLOCKED_TITLE : AI_ANALYSIS_BLOCKED_TITLE });
-    else showBlockedAction(reasonNow, { details: false, title: STEP_BLOCKED_TITLE });
+    else showBlockedAction(reasonNow, { details: false, title: step === "images" && !quoteHasDerivedResults() ? AI_ANALYSIS_BLOCKED_TITLE : STEP_BLOCKED_TITLE });
     return;
   }
   if (!options.dependencyChangeConfirmed) {
@@ -28037,40 +28066,17 @@ async function goToNextSidePanel(options = {}) {
       return;
     }
   }
-  if (state.activeSidePanel === "quote_company") {
-    if (quoteHasDerivedResults()) {
-      return await withQuoteStepLoading(async (saveFailure) => {
-        const moved = setSidePanel("basis", { notify: true });
-        if (!moved) return false;
-        const saved = await saveQuoteSessionDraftState({ quoteGenerated: quoteSessionHasFreshOutputExports(), saveFailure });
-        if (saved) return true;
-        setSidePanel("quote_company", { force: true });
-        return stepNotSaved(saveFailure);
-      });
-    } else {
-      requestStartAnalysis();
-    }
-    return;
-  }
+  if (state.activeSidePanel === "images") return await advanceUploadStep();
   if (state.activeSidePanel === "basis") {
     await confirmBasis({ press: options });
     return;
   }
   if (state.activeSidePanel === "output") return;
   return await withQuoteStepLoading(async (saveFailure) => {
-    if (state.activeSidePanel === "customer") {
-      await readPricingReferencesBeforeChoice();
-      applyPendingPricingReferenceSelection();
-      return await advanceCustomerStep(saveFailure);
-    }
-    const nextPanel = SIDE_PANEL_SEQUENCE[index + 1];
-    const moved = setSidePanel(nextPanel, { notify: true });
-    if (!moved) return false;
-    const saved = nextPanel === "customer"
-      ? await startQuoteSessionDraftSaveAfterCustomerStep(saveFailure)
-      : await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length), saveFailure });
-    if (saved) return true;
-    setSidePanel(SIDE_PANEL_SEQUENCE[index], { force: true });
+    if (state.activeSidePanel === "customer") return await advanceCustomerStep(saveFailure);
+    if (!setSidePanel("output", { notify: true })) return false;
+    if (await saveQuoteSessionDraftState({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length), saveFailure })) return true;
+    setSidePanel("quote_company", { force: true });
     return stepNotSaved(saveFailure);
   });
 }
@@ -28183,7 +28189,7 @@ class Logout {
   // longer than a sign-out takes, which is one ANSWER_LIMIT_MS, two SESSION_LIMIT_MS and CLEAR_STORED_WORK_LIMIT_MS.
   static ELSEWHERE_LIMIT_MS = 30000;
   static NOT_SAVED = "Your last changes to this quote are not saved and will be lost.";
-  static NEW_QUOTE_NOT_SAVED = "A new quote is first saved on the Customer step.";
+  static NEW_QUOTE_NOT_SAVED = "A new quote is first saved when you press Start Analysis on Upload.";
   static RE_NOT_SENT = "Your Re message is not sent and will be lost.";
   static MAY_NOT_BE_SAVED = "Your last changes to this quote may not be saved and may be lost.";
   static SAVING = { title: "Saving your quote", message: "Saving the current quote before logging out." };
@@ -28285,7 +28291,7 @@ class Logout {
       return activeOutputEditor?.editor.validationMessage || elements.quoteCurrency?.validationMessage
         || quoteSessionDraftSynchronizationFailureMessage();
     }
-    markQuoteSessionDraftSaveStartedAfterCustomerStep();
+    markQuoteSessionDraftSaveStarted();
     if (!this.quoteIsUnsent()) return unreadFile;
     if (!state.quoteSessionDraftSaveStarted) return Logout.NEW_QUOTE_NOT_SAVED;
     clearQuoteSessionDraftSaveTimer();

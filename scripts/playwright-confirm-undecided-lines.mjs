@@ -59,7 +59,7 @@ const downloadExcel = async (page, name) => {
 // Presses Confirm as staff do; a greyed button still answers the press with its reason.
 const pressConfirm = async (page) => {
   await page.locator("#sideNextButton").click({ force: true });
-  await page.waitForFunction((refusal) => !appIsBusy() && (state.activeSidePanel === "output" || document.body.innerText.includes(refusal)), REFUSAL, { timeout: 60000 });
+  await page.waitForFunction((refusal) => !appIsBusy() && (state.activeSidePanel !== "basis" || document.body.innerText.includes(refusal)), REFUSAL, { timeout: 60000 });
   await idle(page);
 };
 // The step message as staff see it: its words, and whether it is on screen and not covered.
@@ -229,7 +229,7 @@ async function older() {
     await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.activeAppView === "quote" && !appIsBusy(), null, { timeout: 30000 });
     assert(await page.evaluate(() => state.activeSidePanel) === step, "a refresh moved the older quote from " + step);
   }
-  for (const step of ["images", "customer", "quote_company", "basis", "output"]) {
+  for (const step of ["images", "basis", "customer", "quote_company", "output"]) {
     await run.openPanel(page, step);
     seen.steps.push(step);
   }
@@ -328,7 +328,7 @@ async function unfinished() {
   page = await pageWithoutItsCheck({ beforeTheUpdate: false });
   await run.buildToBasis(page);
   await run.tag(page, "carpet", "Exclude");
-  await run.openPanel(page, "customer");
+  await run.openPanel(page, "images");
   await idle(page);
   await run.openPanel(page, "basis");
   await run.tag(page, "carpet", "Include");

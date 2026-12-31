@@ -312,7 +312,7 @@ replaceOnce('  await writeJson("timings-raw.json", { timings, confirm: result.co
     && outcomes.some((entry) => entry.source_basis_line_id === "u1-video" && entry.status === "refused"
       && entry.reason === "unit_review_required"), "mixed selection did not return both outcomes", outcomes);
   result.mixedSelectionStatus = mixed.status();
-  await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 30000 });
+  await goOnToOutput(page);
   await page.waitForFunction(() => !appIsBusy());
   const reopenedOutput = await page.evaluate(() => {
     const matched = state.outputRows.find((row) => row.source_basis_line_id === "u1-excluded-match");
@@ -422,7 +422,7 @@ replaceOnce('    result.xlsx = { status: "PASS", expectedRows, validator: checkO
     await basisTab.click();
     await floodCross.click();
     await page.locator("#sideNextButton").click();
-    await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible" });
+    await goOnToOutput(page);
     await page.waitForFunction(() => !appIsBusy());
     const otherTab = await context.newPage();
     await otherTab.goto(baseUrl, { waitUntil: "domcontentloaded" });
@@ -464,8 +464,8 @@ replaceOnce('    result.xlsx = { status: "PASS", expectedRows, validator: checkO
       await basisTab.click();
       await (await basisControl(page, "u1-excluded-match", '[data-basis-tag="Include"]')).click();
       await page.locator("#sideNextButton").click();
-      await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible" });
-      await page.waitForFunction(() => !appIsBusy());
+      // Refused, the quote stays on Customer behind the "Quote not saved" dialog.
+      await page.waitForFunction(() => state.activeSidePanel === "customer" && !appIsBusy(), null, { timeout: 30000 });
       assert(newer?.status === 200 && newer.base === selectionVersion && followup?.status === 409
         && followup.version === selectionVersion, "Confirm follow-up did not reject the committed newer draft");
       assert(await page.getByText(/This quote changed in another tab or session/).first().isVisible(),
@@ -550,13 +550,10 @@ replaceOnce('    result.xlsx = { status: "PASS", expectedRows, validator: checkO
       result.preVersionRecovery = "PASS";
 
       // The competing tab saved the Basis checkpoint before Confirm's
-      // follow-up. Reconfirm Customer after the title edit, then finish Basis.
-      await page.locator('button[data-side-panel="customer"]').first().click();
-      await page.locator("#sideNextButton").click();
-      await page.waitForFunction(() => state.activeSidePanel === "quote_company" && !appIsBusy());
+      // follow-up. Confirm again, then save Customer with the edited title.
       await basisTab.click();
       await page.locator("#sideNextButton").click();
-      await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible" });
+      await goOnToOutput(page);
       await page.waitForFunction(() => !appIsBusy());
       const exportReady = await page.evaluate(() => ({
         confirmed: state.basisConfirmed, validation: outputRowsValid(), missing: missingDetailFields(),

@@ -47,7 +47,7 @@ function openPage(answer) {
     showQuoteNotSavedModal = (words) => { dialogs.push(words); };
     renderMessages = (messages, tone, options = {}) => { const words = [messages].flat().join(" "); if (words) said.push(words); };
     showExportFailure = (messages) => { failedFiles.push([messages].flat().join(" ")); };
-    logClientEvent = () => {}; waitForUiPaint = persistSessionFiles = async () => {}; loadProfiles = refreshSessionToken = async () => false; missingDetailFields = () => [];
+    logClientEvent = () => {}; waitForUiPaint = persistSessionFiles = async () => {}; loadProfiles = refreshSessionToken = async () => false; missingDetailFields = () => []; uploadBlockReason = () => "";
     Object.assign(state, { quoteSessionId: "quote-00000001", browserRecoveryScope: "scope-synthetic-0001", activeAppView: "quote", isBooting: false, pricingDraftVersion: "${VERSION}",
       images: [{ name: "a.png", type: "image/png", data_url: "data:image/png;base64,AA==" }] });
     const startedJob = (type, more = {}) => ({ id: "job-refused-12345678", type, phase: "starting", startedAt: new Date().toISOString(), browserRecoveryScope: "scope-synthetic-0001", ...more });

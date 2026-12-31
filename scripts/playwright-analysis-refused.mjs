@@ -13,10 +13,10 @@ const testCase = cases.testCase.bind(cases);
 const quoteReady = cases.quoteReady.bind(cases);
 const START = "**/api/jobs";
 const MOST_SAVES_PER_BROWSER = 24;
-const confirmOpensOutput = async (page) => {
+const confirmOpensCustomer = async (page) => {
   await page.locator("#sideNextButton").click();
   await page.waitForFunction(() => !appIsBusy() && (state.basisConfirmed || document.querySelector("#stepMessagePopup")?.hidden === false), null, { timeout: 30000 });
-  return page.evaluate(() => state.basisConfirmed && state.activeSidePanel === "output" && state.outputRows.length > 0);
+  return page.evaluate(() => state.basisConfirmed && state.activeSidePanel === "customer" && state.outputRows.length > 0);
 };
 
 async function refusedReAnalyse() {
@@ -53,7 +53,7 @@ async function refusedReAnalyse() {
         const seen = await outcome(page);
         const after = await card(page);
         // Confirm works on the lines the quote kept: a Re-Analyse that failed is not the quote's own failure.
-        const confirmed = confirm ? await confirmOpensOutput(page) : null;
+        const confirmed = confirm ? await confirmOpensCustomer(page) : null;
         const answered = analysisFailure(answer)?.stepFacts ?? null;
         const sameName = named === null ? answered === null : answered?.ai_answer === named && (seen.popup || seen.banner).includes(answered.error_reference);
         return { ok: sameCard(before, after) && seen.stage === "basis_review" && !seen.aiFailed && !seen.job && pattern.test(seen.popup || seen.banner)

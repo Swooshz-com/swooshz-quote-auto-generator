@@ -159,13 +159,13 @@ async function analysisRefused({ page, run }, answer = null) {
 async function leftAlone(flow, id, kept) {
   const { page, run } = flow;
   await run.openDashboardQuote(page, id);
-  await run.openPanel(page, "customer");
+  await run.openPanel(page, "images");
   await flow.toDashboard();
   await kept("opening it from the Dashboard");
   await run.openDashboardQuote(page, id);
   await flow.refresh();
   await flow.refresh();
-  await run.openPanel(page, "customer");
+  await run.openPanel(page, "images");
   await flow.toDashboard();
   await kept("a refresh and Back to Dashboard");
   await run.openDashboardQuote(page, id);
@@ -177,16 +177,16 @@ async function leftAlone(flow, id, kept) {
 }
 
 // What staff do change on such a quote is saved.
-async function changeProjectNumber(flow, id) {
+async function changeKnownDetails(flow, id) {
   const { page, run } = flow;
   await run.openDashboardQuote(page, id);
   await flow.refresh();
-  await run.openPanel(page, "customer");
-  await page.locator("#projectNumberEditor").fill("SQ-E2E-CHANGED");
-  await page.locator("#projectNumberEditor").press("Tab");
+  await run.openPanel(page, "images");
+  await page.locator("#knownDetails").fill("Synthetic details changed");
+  await page.locator("#knownDetails").press("Tab");
   await flow.toDashboard();
   const { body } = await run.api(page, "GET", `/api/quote-sessions/${id}`);
-  same(body.quote_session.draft_state.quoteDetails.project_number, "SQ-E2E-CHANGED", "what staff changed is not saved");
+  same(body.quote_session.draft_state.quoteDetails.project.known_details, "Synthetic details changed", "what staff changed is not saved");
 }
 
 // The older USD quote of `converted-amounts`. At 0.7391537: 14.40 is 10.64, 40.25 is 29.75 and 6.00 is 4.43. Its lines are
@@ -206,7 +206,7 @@ const typeRate = async (page, rate) => {
 // Built and confirmed on a page and a server that convert a whole line, as before #334.
 const buildConvertedWhole = async (flow) => {
   await flow.run.beforeConvertedLines(true, flow.page);
-  await flow.run.buildToBasis(flow.page, { details: DETAILS, atCustomer: async () => {
+  await flow.run.buildToBasis(flow.page, { details: DETAILS, atUpload: async () => {
     await flow.page.locator("#quoteCurrency").selectOption("USD");
     await typeRate(flow.page, "0.7391537");
   } });
@@ -373,15 +373,15 @@ const scenarios = {
   // A copy has its own files with its source's prices, and its source still has its own: reopened, it holds the same saved
   // prices and gives both its files again. An admin then changes prices in the pricing reference: the finished quote keeps
   // the prices it was sent with, and a new quote in the browser left open takes the prices as they are by the time it is
-  // priced, also one changed while its Customer step is filled in, to a cost whose price lands on exactly half a cent
+  // priced, also one changed while its Upload step is filled in, to a cost whose price lands on exactly half a cent
   // (1.15 x 1.3) and rounds up. A copy made after the changes holds the finished quote's rows without its catalogue prices,
   // and Confirm gives them the new ones. With the reference in another currency a copy is refused, and leaves nothing behind.
   "duplicate-and-changed-reference": {
     seconds: 85,
     draft: cannedDraft([carpet(36), counter(2), banner(6), spotlight(5)]),
     async steps(flow) {
-      const build = async (details, atCustomer) => {
-        await flow.run.buildToBasis(flow.page, { details, atCustomer });
+      const build = async (details, atUpload) => {
+        await flow.run.buildToBasis(flow.page, { details, atUpload });
         await flow.decideLine("counter", "Include");
         await flow.run.tickOpenLines(flow.page);
         await flow.confirmPricing();
@@ -448,7 +448,7 @@ const scenarios = {
   },
 
   // The tax of a quote that takes a changed pricing reference is the reference's as it is then, also when the tax is all
-  // that changed, in a browser left open, with Customer filled in and for a copy: the customer's Excel adds up with it. A
+  // that changed, in a browser left open, with Upload filled in and for a copy: the customer's Excel adds up with it. A
   // tax staff typed stays, and the page asks to check it. With the references not read, no copy is made.
   "changed-reference-tax": {
     seconds: 72,
@@ -484,16 +484,16 @@ const scenarios = {
       const finishedId = await flow.quoteId();
       await flow.toDashboard();
 
-      // New Quote in the browser left open, then the tax alone changes with Customer filled in, and again before the analysis.
+      // New Quote in the browser left open, then the tax alone changes with Upload filled in, and again before the analysis.
       await flow.openBrowser();
       await flow.changeReference({ taxRate: 0.1, cost: 16 });
-      await build({ atCustomer: async () => {
+      await build({ atUpload: async () => {
         await flow.idle();
         await taxOnPage("10", "a new quote in an open browser keeps the old tax");
         await flow.changeReference({ taxRate: 0.105 });
       }, beforeAnalysis: async () => {
         await flow.idle();
-        await taxOnPage("10.5", "a quote keeps the tax of before its Customer step was saved");
+        await taxOnPage("10.5", "a quote keeps the tax of before its Upload step was saved");
         await flow.changeReference({ taxRate: 0.11 });
       } });
       const later = quote(11, "19.20", "691.20", "76.03", "767.23");
@@ -520,7 +520,7 @@ const scenarios = {
       await flow.openBrowser();
       const checkTax = () => flow.page.locator("#stepMessagePopupMessages").getByText("Check the quote's commercial details first.").waitFor();
       let asked;
-      await build({ atCustomer: async () => {
+      await build({ atUpload: async () => {
         await flow.idle();
         await flow.page.locator("#quoteTaxRate").fill("8");
         await flow.page.locator("#quoteTaxRate").press("Tab");
@@ -539,7 +539,7 @@ const scenarios = {
 
       // Also when the page was refreshed before the analysis.
       await flow.openBrowser();
-      await build({ atCustomer: async () => {
+      await build({ atUpload: async () => {
         await flow.idle();
         await flow.page.locator("#quoteTaxRate").fill("8");
         await flow.page.locator("#quoteTaxRate").press("Tab");
@@ -577,7 +577,6 @@ const scenarios = {
       await flow.changeReference({ currency: "USD", cost: 16 });
       await start();
       await flow.chooseReferenceAgain();
-      await flow.page.locator("#sideNextButton").click();
       await start();
       await toOutput();
       await flow.checkQuote({ ...quote, currency: "USD" }, ["xlsx"]);
@@ -585,15 +584,15 @@ const scenarios = {
       await flow.toDashboard();
       await flow.checkCard(dollarId, { ...quote, currency: "USD" });
 
-      // From USD to EUR while Customer is filled in, with no company profile loaded.
+      // From USD to EUR while Upload is filled in, with no company profile loaded.
       await flow.openBrowser();
       let chosenAgain;
-      await flow.run.buildToBasis(flow.page, { details: DETAILS, loadCompany: false, atCustomer: async () => {
+      await flow.run.buildToBasis(flow.page, { details: DETAILS, loadCompany: false, atUpload: async () => {
         await flow.idle();
         await flow.changeReference({ currency: "EUR" });
         await flow.page.locator("#sideNextButton").click();
         await flow.chooseReferenceAgain();
-        await flow.run.openPanel(flow.page, "customer");
+        await flow.page.locator("#analysisConfirmCancelButton").click();
         chosenAgain = await flow.page.locator("#quoteCurrency").inputValue();
       } });
       assert(chosenAgain === "EUR", "the quote keeps the old currency beside the new prices", chosenAgain);
@@ -635,9 +634,9 @@ const scenarios = {
       await run.tickOpenLines(page);
       await flow.idle();
       await flow.changeReference({ cost: 16 });
-      await run.confirm(page);
+      await run.confirm(page, { goOn: false });
       await flow.chooseReferenceAgain();
-      await flow.nextToOutput();
+      await flow.confirmPricing();
       await flow.checkQuote(quote("19.20", "691.20", "62.21", "753.41"));
 
       await flow.changeReference({ cost: 20 });
@@ -667,7 +666,7 @@ const scenarios = {
       await flow.refresh();
       await flow.idle();
       same(await page.evaluate(() => [state.activeAppView, state.activeSidePanel, elements.profileSelect.value, elements.profileSelect.selectedOptions[0]?.text]),
-        ["quote", "customer", "", "Choose a pricing reference"], "a quote whose reference was deleted does not open with the reference to choose");
+        ["quote", "images", "", "Choose a pricing reference"], "a quote whose reference was deleted does not open with the reference to choose");
       await page.locator("#sideNextButton").click({ force: true });
       const words = await page.locator("#stepMessagePopupMessages").innerText();
       assert(words.includes("this quote's pricing reference is no longer available."), "the page does not say that the reference is gone", words);
@@ -680,10 +679,11 @@ const scenarios = {
       await page.locator("#profileSelect").selectOption("company::other-reference");
       await page.locator("#sideNextButton").click();
       await page.locator("#confirmQuoteDependencyChangeButton").click();
-      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
+      // The old results are cleared, so Upload goes on to ask for a new analysis.
+      await page.locator("#analysisConfirmCancelButton").click({ timeout: 60000 });
       await flow.idle();
-      same(await page.evaluate(() => [state.pricingReferenceId, quoteCommercialReviewRequired(), elements.clientName.value.trim(), state.images.length > 0]),
-        ["other-reference", false, DETAILS.customer, true], "another reference cannot be chosen, or what was typed is lost");
+      same(await page.evaluate(() => [state.activeSidePanel, state.pricingReferenceId, quoteCommercialReviewRequired(), elements.clientName.value.trim(), state.images.length > 0]),
+        ["images", "other-reference", false, DETAILS.customer, true], "another reference cannot be chosen, or what was typed is lost");
     },
   },
 
@@ -712,12 +712,12 @@ const scenarios = {
       await kept("a refresh after a refused Confirm");
       await leftAlone(flow, id, kept);
 
-      await changeProjectNumber(flow, id);
+      await changeKnownDetails(flow, id);
       await run.openDashboardQuote(page, id);
-      await run.openPanel(page, "customer");
+      await run.openPanel(page, "images");
       await page.locator("#profileSelect").selectOption("company::synthetic-reference");
       await page.locator("#sideNextButton").click();
-      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
+      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "basis", null, { timeout: 60000 });
       await flow.idle();
       await flow.refresh();
       await run.openPanel(page, "output");
@@ -754,15 +754,15 @@ const scenarios = {
       await kept("Back to Dashboard after a refused Download Excel");
       await leftAlone(flow, id, kept);
 
-      await changeProjectNumber(flow, id);
+      await changeKnownDetails(flow, id);
       await run.openDashboardQuote(page, id);
       await flow.refresh();
       await add("synthetic-reference", reference.label);
       await flow.refresh();
-      await run.openPanel(page, "customer");
+      await run.openPanel(page, "images");
       await page.locator("#profileSelect").selectOption("company::synthetic-reference");
       await page.locator("#sideNextButton").click();
-      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "quote_company", null, { timeout: 60000 });
+      await page.waitForFunction(() => !appIsBusy() && state.activeSidePanel === "basis", null, { timeout: 60000 });
       await flow.idle();
       await run.openPanel(page, "basis");
       await flow.confirmPricing();
@@ -787,7 +787,7 @@ const scenarios = {
     },
   },
 
-  // A tax, currency or rate changed on Customer shows on Output at once, also when staff go there by the step list: the Total
+  // A tax, currency or rate changed on Upload shows on Output at once, also when staff go there by the step list: the Total
   // card, the price columns and the Excel agree, and no other currency is left beside them. Opening Output saves nothing.
   // The price staff typed stays as it is through all of it (#209).
   "commercials-on-output": {
@@ -796,8 +796,8 @@ const scenarios = {
     async steps(flow) {
       const quote = (rate, tax, total) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "25.00", "900.00"], MANAGEMENT, WASTE],
         subtotal: "900.00", tax, total, taxName: `GST ${rate}%`, details: DETAILS, pages: 2 });
-      const onCustomer = async (change) => {
-        await flow.run.openPanel(flow.page, "customer");
+      const onUpload = async (change) => {
+        await flow.run.openPanel(flow.page, "images");
         await change();
         await flow.idle();
         await flow.run.openPanel(flow.page, "output");
@@ -812,12 +812,12 @@ const scenarios = {
       await flow.run.tickOpenLines(flow.page);
       await flow.confirmPricing();
 
-      // Another currency at a rate typed on Customer, and back: prices, amounts and totals change together. Back in the
+      // Another currency at a rate typed on Upload, and back: prices, amounts and totals change together. Back in the
       // currency of its pricing reference the rate is 1 without staff typing it, in the files too, and the rate typed for
       // the other currency is there again when they choose that one again (#260).
-      const inCurrency = (currency) => onCustomer(() => flow.page.locator("#quoteCurrency").selectOption(currency));
+      const inCurrency = (currency) => onUpload(() => flow.page.locator("#quoteCurrency").selectOption(currency));
       const priced = (price, subtotal, total, currency) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", price, subtotal], MANAGEMENT, WASTE], subtotal, total, currency });
-      await onCustomer(async () => {
+      await onUpload(async () => {
         await flow.page.locator("#quoteCurrency").selectOption("AUD");
         await type("#quoteExchangeRate", "3");
       });
@@ -842,8 +842,8 @@ const scenarios = {
       await flow.run.openPanel(flow.page, "output");
       await flow.checkQuote(quote(20, "180.00", "1,080.00"), ["xlsx"]);
 
-      // Another tax typed on Customer. Leaving Output and coming back saves nothing.
-      await onCustomer(() => type("#quoteTaxRate", "8"));
+      // Another tax typed on Upload. Leaving Output and coming back saves nothing.
+      await onUpload(() => type("#quoteTaxRate", "8"));
       await flow.checkOutput(quote(8, "72.00", "972.00"));
       await flow.idle();
       const saved = await version();
@@ -879,8 +879,8 @@ const scenarios = {
     async steps(flow) {
       const quote = (rate, tax, total) => ({ rows: [[FLOORS, "sqm synthetic carpet tile", "36 sqm", "14.40", "518.40"], MANAGEMENT, WASTE],
         subtotal: "518.40", tax, total, taxName: `GST ${rate}%`, details: DETAILS, pages: 2 });
-      const build = async (on, atCustomer) => {
-        await on.run.buildToBasis(on.page, { details: DETAILS, atCustomer });
+      const build = async (on, atUpload) => {
+        await on.run.buildToBasis(on.page, { details: DETAILS, atUpload });
         await on.run.tickOpenLines(on.page);
         await on.confirmPricing();
         const id = await on.quoteId();
@@ -892,7 +892,7 @@ const scenarios = {
         await on.run.openDashboardQuote(on.page, id);
         return said(on);
       };
-      const NOW_8 = "This quote uses GST 9%. Its pricing reference now has GST 8%. Change it on Customer if this quote should use the new tax.";
+      const NOW_8 = "This quote uses GST 9%. Its pricing reference now has GST 8%. Change it on Upload if this quote should use the new tax.";
       const finished = quote(9, "46.66", "565.06");
 
       await flow.openBrowser();
@@ -1045,7 +1045,7 @@ const scenarios = {
     draft: cannedDraft([carpet(5), partition(8.7), chair(21)]),
     async steps(flow) {
       const changeRate = async (rate) => {
-        await flow.run.openPanel(flow.page, "customer");
+        await flow.run.openPanel(flow.page, "images");
         await typeRate(flow.page, rate);
         await flow.idle();
         await flow.run.openPanel(flow.page, "output");
@@ -1144,7 +1144,7 @@ const scenarios = {
           await tab.page.goto(flow.run.server.baseUrl + "/", { waitUntil: "domcontentloaded" });
           await tab.loaded();
           await flow.run.openDashboardQuote(tab.page, copyId);
-          await flow.run.openPanel(tab.page, "customer");
+          await flow.run.openPanel(tab.page, "images");
           await tab.page.locator("#quoteCurrency").selectOption(currency);
           await typeRate(tab.page, rate);
           await tab.toDashboard();
@@ -1331,10 +1331,10 @@ const scenarios = {
       same((await flow.savedProfiles()).sort(), [...others, later].sort(), "Current Profile does not list the profile once, under its new letters");
       await run.openPanel(page, "output");
       await flow.checkOutput(quote);
-      // Another browser saves other details and another logo over it, from a quote of its own that is never analysed.
+      // Another browser saves other details and another logo over it, from a quote of its own that never reaches Output.
       const logo = run.logo;
       const other = new QuoteFlow(run, await run.signedInPage({ address: "203.0.113.3" }));
-      await run.buildToBasis(other.page, { startAnalysis: false, details: { customer: "Another Synthetic Customer" }, atCompany: async () => {
+      await run.buildToBasis(other.page, { details: { customer: "Another Synthetic Customer" }, atCompany: async () => {
         await other.loadProfile(later);
         await other.page.locator("#headerLogoInput").setInputFiles({ name: "second-logo.png", mimeType: "image/png", buffer: await run.png(other.page, 200, 80) });
         await other.page.waitForFunction(() => state.headerLogo?.name === "second-logo.png", null, { timeout: 30000 });
@@ -1342,6 +1342,9 @@ const scenarios = {
         await other.page.locator("#quoteCompanyNameEditor").fill("Synthetic Second Company");
         await other.saveProfile(later, { overwrites: true });
       } });
+      await run.tickOpenLines(other.page);
+      await run.confirm(other.page, { goOn: false });
+      await run.finishDetails(other.page, { toOutput: false });
       const changed = await run.api(other.page, "GET", "/api/settings/profiles");
       assert(changed.body.company_profiles.find((profile) => profile.label === later)?.defaults?.company?.header_details === "Synthetic second header",
         "the other browser's profile was not saved");

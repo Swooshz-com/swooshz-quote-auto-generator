@@ -427,12 +427,14 @@ export class AppPage extends QuoteFlow {
     await this.idle();
   }
 
-  async confirmBasis() {
+  // Confirm opens Customer. A quote whose details are all saved can go on to Output from the menu.
+  async confirmBasis({ toOutput = true } = {}) {
     const reason = await this.page.evaluate(() => basisConfirmBlockReason());
     must(!reason, "Quote Basis cannot be confirmed", reason);
     await this.page.locator("#sideNextButton").click();
-    await this.page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: SAVE_MS });
+    await this.page.locator("#customerDetailsPanel.is-active").waitFor({ state: "visible", timeout: SAVE_MS });
     await this.idle();
+    if (toOutput) await this.panel("output");
     return this.rows();
   }
 

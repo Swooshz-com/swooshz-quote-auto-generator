@@ -335,7 +335,7 @@ try {
   };
   await second.locator("#backToDashboardButton").click();
   await second.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
-  await run.buildToBasis(second, { startAnalysis: false, atCustomer: async () => {
+  await run.buildToBasis(second, { startAnalysis: false, atUpload: async () => {
     await second.locator("#quoteTaxRate").fill("8");
     await second.locator("#quoteTaxRate").press("Tab");
   } });
@@ -344,12 +344,12 @@ try {
   await second.waitForFunction(() => state.isAnalysisRunning && state.activeJob?.phase === "running", null, { timeout: 30000 });
   const analysedId = await second.evaluate(() => state.quoteSessionId);
   await openOnOtherBrowser(first, analysedId);
-  await run.openPanel(first, "quote_company");
-  await first.locator("#companyTitleEditor").fill("Synthetic First Browser Title");
-  await run.openPanel(first, "customer");
+  await run.openPanel(first, "images");
+  await first.locator("#knownDetails").fill("Synthetic first browser details");
+  await first.locator("#knownDetails").blur();
   await idle(first);
   const analysisSave = JSON.stringify(await run.record(analysedId));
-  assert(JSON.parse(analysisSave).draft_state.quoteDetails?.signature?.company_title === "Synthetic First Browser Title", "the first browser's change was not saved");
+  assert(JSON.parse(analysisSave).draft_state.quoteDetails.project.known_details === "Synthetic first browser details", "the first browser's change was not saved");
   release();
   await second.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 90000 });
   await conflictShown(second, "analysis");

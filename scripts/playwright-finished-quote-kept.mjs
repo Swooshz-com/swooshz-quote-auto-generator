@@ -20,10 +20,12 @@ async function refused(checks) {
   }
   // What staff change themselves is saved, and then the total goes until the prices are confirmed again.
   await checks.open(id);
-  await checks.changeProjectNumber();
+  // Its pricing reference changed, so only Upload is open.
+  await checks.page.locator("#knownDetails").fill("Changed synthetic details");
+  await checks.page.locator("#knownDetails").press("Tab");
   await checks.flow.toDashboard();
   const changed = await checks.quote(id);
-  checks.expect([changed.draft_state.quoteDetails.project_number, changed.commercials.grand_total], ["SQ-CHANGED", null], "what staff changed is not saved");
+  checks.expect([changed.draft_state.quoteDetails.project.known_details, changed.commercials.grand_total], ["Changed synthetic details", null], "what staff changed is not saved");
 }
 
 // Quotes finished on the release before, by its own page and server, under each Sort by. That page saved the rows in the

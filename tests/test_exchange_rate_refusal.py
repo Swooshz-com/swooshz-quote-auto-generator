@@ -12,7 +12,7 @@ from tests import test_webapp as fixtures
 
 webapp = fixtures.webapp
 INVALID_RATES = (0, -1, "abc", "", None)
-REFUSED = {"status": "blocked", "errors": ["Enter an exchange rate above 0 on the Customer step."], "reason_code": "exchange_rate_invalid"}
+REFUSED = {"status": "blocked", "errors": ["Enter an exchange rate above 0 on the Upload step."], "reason_code": "exchange_rate_invalid"}
 # Every answer that leaves the server also names its code.
 REFUSED_ANSWER = {**REFUSED, "error_code": "NEEDS_INPUT"}
 

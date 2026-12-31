@@ -177,18 +177,6 @@ try {
   await page.locator("#imageInput").setInputFiles({ name: "older-quote-synthetic-render.png", mimeType: "image/png", buffer: await noisePng(page, 800, 600) });
   await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
   await page.locator("#sideNextButton").click();
-  await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
-  for (const [selector, value] of [["#clientNameEditor", customer], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address line 1\nSynthetic address line 2"], ["#projectTitleEditor", "Synthetic Older Quote"], ["#showName", show], ["#projectNumberEditor", "OQ-" + Date.now().toString(36).toUpperCase()]]) await page.locator(selector).fill(value);
-  await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
-  await page.locator("#sideNextButton").click();
-  await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
-  const preset = await page.locator("#presetSelect option").evaluateAll((options, id) => options.map((o) => o.value).find((value) => value.startsWith("profile:" + id + ":")), profileId);
-  await page.locator("#presetSelect").selectOption(preset);
-  await page.locator("#loadPresetButton").click();
-  await page.locator("#confirmProfileLoadButton").click();
-  await page.locator("#headerLogoInput").setInputFiles({ name: "older-quote-synthetic-logo.png", mimeType: "image/png", buffer: await noisePng(page, 240, 96) });
-  for (const [selector, value] of [["#headerDetailsEditor", "Synthetic Quote Company | Singapore"], ["#quoteCompanyNameEditor", "Synthetic Quote Company"], ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]]) await page.locator(selector).fill(value);
-  await page.locator("#sideNextButton").click();
   await page.locator("#analysisConfirmStartButton").click();
   await page.locator("#quoteBasisPanel").waitFor({ state: "visible", timeout: 90000 });
   await page.waitForFunction(() => state.quoteBasisSections.flatMap((section) => section.lines || []).length > 0 && !appIsBusy(), null, { timeout: 90000 });
@@ -207,6 +195,18 @@ try {
     await page.waitForFunction(() => !appIsBusy(), null, { timeout: 30000 });
   }
   assert(await page.evaluate(() => basisConfirmBlockReason()) === "", "the basis cannot be confirmed", await page.evaluate(() => basisConfirmBlockReason()));
+  await page.locator("#sideNextButton").click();
+  await page.locator("#customerDetailsPanel").waitFor({ state: "visible" });
+  for (const [selector, value] of [["#clientNameEditor", customer], ["#clientAttentionEditor", "Synthetic Reviewer"], ["#clientTitleEditor", "Synthetic Lead"], ["#clientAddressEditor", "Synthetic address line 1\nSynthetic address line 2"], ["#projectTitleEditor", "Synthetic Older Quote"], ["#showName", show], ["#projectNumberEditor", "OQ-" + Date.now().toString(36).toUpperCase()]]) await page.locator(selector).fill(value);
+  await page.locator("#quoteDate").fill(new Date().toISOString().slice(0, 10));
+  await page.locator("#sideNextButton").click();
+  await page.locator("#quoteCompanyPanel").waitFor({ state: "visible" });
+  const preset = await page.locator("#presetSelect option").evaluateAll((options, id) => options.map((o) => o.value).find((value) => value.startsWith("profile:" + id + ":")), profileId);
+  await page.locator("#presetSelect").selectOption(preset);
+  await page.locator("#loadPresetButton").click();
+  await page.locator("#confirmProfileLoadButton").click();
+  await page.locator("#headerLogoInput").setInputFiles({ name: "older-quote-synthetic-logo.png", mimeType: "image/png", buffer: await noisePng(page, 240, 96) });
+  for (const [selector, value] of [["#headerDetailsEditor", "Synthetic Quote Company | Singapore"], ["#quoteCompanyNameEditor", "Synthetic Quote Company"], ["#companySignatoryEditor", "Synthetic Signatory"], ["#companyTitleEditor", "Synthetic Title"]]) await page.locator(selector).fill(value);
   await page.locator("#sideNextButton").click();
   await page.locator("#pricingMatchesBody tr").first().waitFor({ state: "visible", timeout: 60000 });
   await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
@@ -261,7 +261,8 @@ try {
     "a changed Customer step did not reopen at Customer details", reopened.view);
   assert(reopened.view.sideNext === "Next: Quote Company", "the changed Customer step does not ask for Next", reopened.view.sideNext);
 
-  // 5. Staff put the show name back, then type Known details on the older quote: still back to Customer.
+  // 5. Staff put the show name back, then type Known details on the older quote: they are
+  // for the analysis, so no later step waits for them.
   page = reopened.page;
   await editAndAwaitSave(page, () => page.locator("#showName").fill(show),
     (saved) => saved.quoteDetails?.project?.show_name === show);
@@ -271,7 +272,7 @@ try {
   await page.context().close();
   reopened = await reopen(sessionId);
   result.typedKnownDetails = reopened.view;
-  assert(reopened.view.panel === "customer" && !reopened.view.outputVisible, "Known details typed on an older quote did not reopen at Customer details", reopened.view);
+  assert(reopened.view.panel === "output" && reopened.view.outputVisible, "Known details typed on an older quote did not reopen at Output", reopened.view);
 
   // 6. Staff clear the box again: the older quote is back as saved and reopens at Output.
   page = reopened.page;

@@ -86,8 +86,8 @@ test("stopped half way: cleaning up twice takes away the run's items only", { ti
   const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "live_run_driver.mjs"), file], { stdio: "ignore", windowsHide: true });
   const logs = path.join(settings.work, "live-run");
   const list = () => path.join(logs, fs.readdirSync(logs)[0], "items.jsonl");
-  // The moment the staff profile is listed: its request is only just leaving, and one of each kind is already there.
-  await stopWhen(child, () => linesSoFar(logs).some((line) => /"planned"/.test(line) && /"kind":"profile"/.test(line) && /"seat":"staff"/.test(line)), STOP_WAIT_MS);
+  // The moment the first company profile is listed: its request is only just leaving, and one of each other kind is already there.
+  await stopWhen(child, () => linesSoFar(logs).some((line) => /"planned"/.test(line) && /"kind":"profile"/.test(line)), STOP_WAIT_MS);
   const during = await app.everything();
   assert.equal(during["admin quote ids"].length, before["admin quote ids"].length + 2, "the stopped run left its two quotes");
 
@@ -106,7 +106,7 @@ test("stopped half way: cleaning up twice takes away the run's items only", { ti
   // The AI the stopped run had used is settled in its OK's ledger, for the next run under that OK.
   assert.deepEqual(results[0].ai.entries.map(({ source }) => source === "reserved"), results[0].ai.entries.map(() => false));
   assert.ok(results[0].ai.spent_usd > 0);
-  assert.ok(results[0].removed.length >= 5, "the first clean-up takes away one of each kind and the staff quote");
+  assert.deepEqual(results[0].removed.map(({ kind }) => kind).filter((kind) => kind !== "profile").sort(), ["price_list", "quote", "quote", "template"], "the first clean-up takes away one of each kind and the staff quote");
   assert.deepEqual([results[1].removed, results[1].left, results[1].not_seen_any_more], [[], [], [{ kind: "quote", id: gone }]]);
   assert.ok(!Object.keys(results[1].sent).some((route) => route.startsWith("DELETE")), "the second clean-up has nothing to delete");
   const after = await app.everything();
@@ -125,11 +125,21 @@ test("no staff sign-in, no paid AI, a save over the request limit, one answered 
   fs.writeFileSync(steps, `import { CORE_STEPS } from ${from("../scripts/lib/live-run-steps.mjs")};
   import { saysOf } from ${from("live_run_app.mjs")};
   let tries = 0;
-  export default ({ step }) => [step("admin", "CU-03", "A new quote on a page with a fault", (kit, app) => saysOf(CORE_STEPS.find(({ lines }) => lines.includes("CU-07")), kit, app, {
-    "UP-02": () => { const real = renderFiles; renderFiles = () => { real(); document.querySelectorAll("#fileList strong").forEach((name) => { name.textContent = ""; }); }; },
-    "CU-01": () => { selectedPricingReferenceTaxText = () => "GST 0%"; },
-    "CU-07": () => { const real = collectQuoteDetails; collectQuoteDetails = () => ({ ...real(), quote_date: "" }); },
-  })), step("admin", "DB-06", "Its first try is over the request limit, so the page's own save is refused twice and its box opens", async (kit, app) => {
+  export default ({ step }) => [step("admin", "CU-03", "A new quote on a page with a fault", async (kit, app) => {
+    const stepOf = (line) => CORE_STEPS.find(({ seat, lines }) => seat === "admin" && lines.includes(line));
+    const said = await saysOf(stepOf("UP-02"), kit, app, {
+      "UP-02": () => { const real = renderFiles; renderFiles = () => { real(); document.querySelectorAll("#fileList strong").forEach((name) => { name.textContent = ""; }); }; },
+      "CU-01": () => { selectedPricingReferenceTaxText = () => "GST 0%"; },
+    });
+    // Customer opens after Confirm: the quote gets a line of its own, with no AI, and is confirmed.
+    await stepOf("UP-02").run(kit, app);
+    kit.have.decided = await app.giveBasis([{ id: "test-line", section: "Furniture", text: "TEST literature stand", quantity: 2, unit: "nos" }]);
+    await app.tickAll();
+    await app.confirmBasis({ toOutput: false });
+    await app.page.evaluate(() => { const real = collectQuoteDetails; collectQuoteDetails = () => ({ ...real(), quote_date: "" }); });
+    said["CU-07"] = await stepOf("CU-07").run(kit, app).then(() => "nothing", (error) => error.message.split(":")[0]);
+    return said;
+  }), step("admin", "DB-06", "Its first try is over the request limit, so the page's own save is refused twice and its box opens", async (kit, app) => {
     await app.openQuote(kit.have.draft);
     if ((tries += 1) > 1) return { tries };
     await app.panel("customer");

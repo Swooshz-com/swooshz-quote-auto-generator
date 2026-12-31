@@ -374,8 +374,6 @@ class FeatureCoresTest(unittest.TestCase):
 
             # Draft refusals: the staff message and its category, before any provider call.
             no_images = {**copy.deepcopy(base), "images": []}
-            no_details = copy.deepcopy(base)
-            no_details["client"] = {**no_details["client"], "name": ""}
             moved = copy.deepcopy(base)
             moved["pricing_reference_id"] = "synthetic-missing-pricing"
             moved["pricing_reference"] = {**moved["pricing_reference"], "id": "synthetic-missing-pricing"}
@@ -386,7 +384,6 @@ class FeatureCoresTest(unittest.TestCase):
             stale_basis["quote_session"]["draft_state"]["quoteDetails"]["commercial_snapshot"]["pricing_basis"]["digest"] = (
                 "sha256:" + "0" * 64)
             for name, payload, category in (("images", no_images, "images_missing"),
-                                            ("details", no_details, "quote_details_missing"),
                                             ("reference", unsaved, "pricing_reference_unavailable"),
                                             ("reference moved", moved, "pricing_reference_unavailable"),
                                             ("pricing review", stale_basis, "commercial_review_required"),
