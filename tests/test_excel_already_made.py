@@ -104,7 +104,10 @@ class ExcelAlreadyMadeTest(unittest.TestCase):
                 self.assertEqual(job_answer(job_id), (both, None), "as it was again")
                 # A later run took over: the first one's files are gone, but not because of the pricing reference.
                 self.quote.publish("second")
-                with mock.patch.object(s, authority, new=lambda *_args: {}):
+                with ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(s, authority, new=lambda *_args: {}))
+                    for view in views:
+                        stack.enter_context(mock.patch.object(view, "pricing_reference_digest", new=lambda *_args, **_kwargs: None))
                     self.assertEqual(job_answer(job_id), ([], None))
 
     def test_another_release_template_or_older_proof_makes_it_anew(self):

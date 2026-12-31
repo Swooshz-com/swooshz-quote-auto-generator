@@ -198,29 +198,48 @@ async function deletePriceList(checks) {
   assert(status === 200, "the price list was not deleted", status);
 }
 
-// The price list is edited or deleted while a run makes the file: there is no file, and the page says why. refreshed: the page
-// was loaded again meanwhile. Then staff go on as the words say.
+// The run's answer without its files, and without a reason.
+async function answerNoFile(checks) {
+  await checks.page.route("**/api/jobs/job-*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (body.status !== "completed") return route.fulfill({ response, json: body });
+    for (const file of Object.values(body.result.quote_session.exports)) Object.assign(file, { url: null, view_url: null });
+    return route.fulfill({ response, json: { ...body, result: { ...body.result, files: [] } } });
+  });
+}
+
+// What happens to the price list while a run makes the file, so that there is no file, and what the page then says.
+const WHY = {
+  changed: [(checks) => checks.changeReference(), /the pricing reference changed.*Code: PRICING_REFERENCE_UNAVAILABLE/],
+  deleted: [deletePriceList, /pricing reference is no longer available\..*Code: PRICING_REFERENCE_UNAVAILABLE/],
+  // Nothing: only what is known is said, and no Excel is promised that is not there.
+  unknown: [answerNoFile, { [BUTTONS.excel]: /^Failed\. Please try again\..*Code: EXPORT_FAILED\.$/, [BUTTONS.pdf]: /^The export completed but did not return a PDF file\. Code: EXPORT_FAILED\.$/ }],
+};
+
+// refreshed: the page was loaded again while the run went on. After a changed price list staff go on as the words say.
 async function withoutFile(checks, button) {
   const { flow } = checks;
-  const cases = [[false, false], [true, false], [button === BUTTONS.pdf, true]];
-  for (const [refreshed, deleted] of cases) {
-    if (refreshed || deleted) await flow.openBrowser();
+  const cases = [[false, "changed"], [false, "unknown"], [true, "unknown"], [true, button === BUTTONS.pdf ? "deleted" : "changed"]];
+  for (const [at, [refreshed, why]] of cases.entries()) {
+    if (at) await flow.openBrowser();
     await checks.priced();
     await flow.idle();
     const { page } = checks;
-    const how = `${button}${refreshed ? ", refreshed," : ""} with a ${deleted ? "deleted" : "changed"} price list`;
+    const how = `${button}${refreshed ? ", refreshed," : ""} with a price list ${why}`;
     const release = await holdRuns(checks, () => page.locator(button).click());
     if (refreshed) await flow.refresh();
-    await (deleted ? deletePriceList(checks) : checks.changeReference());
+    const [happens, words] = WHY[why];
+    await happens(checks);
     await release();
     await boxCloses(page);
     await page.locator("#stepMessagePopup").waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
     const said = await checks.said();
-    if (!(deleted ? /pricing reference is no longer available\..*Code: PRICING_REFERENCE_UNAVAILABLE/ : /the pricing reference changed.*Code: PRICING_REFERENCE_UNAVAILABLE/).test(said)) {
-      checks.faults.push(`${how} says: ${said}`);
-    }
-    checks.expect(await page.evaluate(() => [state.downloadFile, state.pdfFile, elements.resultStatus.innerText === "Completed"]), [null, null, false], `${how} ends as if it had a file`);
-    if (refreshed || deleted) continue;
+    if (!(words[button] || words).test(said)) checks.faults.push(`${how} says: ${said}`);
+    checks.expect(await page.evaluate(() => elements.resultStatus.innerText === "Completed"), false, `${how} ends as if it had a file`);
+    if (why === "unknown") continue;
+    checks.expect(await page.evaluate(() => [state.downloadFile, state.pdfFile]), [null, null], `${how} offers a file`);
+    if (at) continue;
     await flow.chooseReferenceAgain();
     await flow.nextToOutput();
     checks.expect((await flow.excel()).length > 1000, true, `${how}: no Excel after the steps the words name`);

@@ -35,6 +35,7 @@ const state = {
   browserRecoveryScope: "scope-r3",
   quoteSessionId: "quote-r3-synthetic",
   outputRevision: 2,
+  images: [{ name: "booth.png", type: "image/png" }],
   quoteBasisSections: [{
     id: "walls", title: "Walls",
     lines: [
@@ -114,7 +115,7 @@ async function getJson(url) {
 }
 
 eval([
-  "ACTIVE_JOB_CLOCK_SKEW_MS", "BASIS_CHAT_PROPOSAL_ORIGIN_VERSION", "BASIS_CHAT_LINEAGE_VERSION", "BASIS_CHAT_OPERATION_VERSION",
+  "MAX_REFERENCE_IMAGES", "ACTIVE_JOB_CLOCK_SKEW_MS", "BASIS_CHAT_PROPOSAL_ORIGIN_VERSION", "BASIS_CHAT_LINEAGE_VERSION", "BASIS_CHAT_OPERATION_VERSION",
   "BASIS_CHAT_AUTHORITY_MAX_DEPTH", "BASIS_CHAT_AUTHORITY_MAX_NODES", "BASIS_CHAT_FROZEN_RECORDS", "BASIS_CHAT_ORIGINS", "FINAL_JOB_STATUSES", "GENERIC_FAILURE_MESSAGE", "FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE", "ERROR_CODES",
   "BASIS_CHAT_REPLY_UNUSABLE_CODE", "BASIS_CHAT_REPLY_UNUSABLE_MESSAGE", "BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE", "QUOTE_TOO_LONG_MESSAGE", "BASIS_CHAT_QUOTE_TOO_LONG_MESSAGE",
 ].map(extractConst).join("\n").replace(/^const /gm, "var "));
@@ -134,7 +135,7 @@ eval([
   "basisChatIsKept", "invalidateBasisChatAuthority", "installBasisChatOwner", "completeBasisChatOwner", "finishBasisChatNotice",
   "basisChatProposalAlias", "setBasisChatBusy", "canonicalTargetOnlyBasisChatProposal", "setBasisChatProposal",
   "normalizeServerBasisChatProposal", "pollBasisChatOperation", "buildAiBasisChatResponse", "handleBasisChatSubmit",
-  "basisChatPayload", "basisChatFriendlyError", "genericFailureMessage", "errorReferenceFrom", "errorCodeFrom", "withErrorCode", "failureMessage",
+  "referenceFileType", "basisChatPayload", "basisChatFriendlyError", "genericFailureMessage", "errorReferenceFrom", "errorCodeFrom", "withErrorCode", "failureMessage",
   "genericFailureMessages", "isPlainObject", "ownAnswer", "jobAnswerIsComplete", "readJob", "isInterruptedJobPoll", "startJobOnce",
   "canonicalBasisChatContinuation", "canonicalBasisChatCompletionNotice", "currentBasisChatContinuation",
   "basisChatBrowserSnapshot", "restoreBasisChatTransientAuthority", "normalizeActiveJob", "activeJobBrowserSnapshot",
