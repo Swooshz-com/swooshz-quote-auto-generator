@@ -576,28 +576,35 @@ def stands_on_some_particles(obj):
                for system in systems if system)
 
 
+def node_trees(material):
+    """The material's own nodes, then those of each node group in it that is not muted, in Blender's order. A group that is
+    linked to nothing counts: it can hold the material's output. A damaged file can hold a loop of groups."""
+    waiting, asked = [material.node_tree], {None}
+    while waiting:
+        tree = waiting.pop()
+        if tree not in asked:
+            asked.add(tree)
+            yield tree
+            waiting.extend(getattr(node, "node_tree", None) for node in reversed(list(tree.nodes)) if not node.mute)
+
+
 def moves_the_surface(material):
-    """Whether the material really moves the surface it is on, which only a render does."""
-    output = material.node_tree and material.node_tree.get_output_node("CYCLES")
-    return bool(output) and material.displacement_method != "BUMP" and output.inputs["Displacement"].is_linked
+    """Whether the material really moves the surface it is on, which only a render does. Of several outputs Cycles takes one
+    that is for it alone, else the first (shader_nodes_inline.cc and ntreeShaderOutputNode)."""
+    if material.displacement_method == "BUMP":
+        return False
+    outputs = [tree.get_output_node("CYCLES") for tree in node_trees(material)
+               if tree.bl_idname == "ShaderNodeTree"]  # not one of a linked file that is not here
+    output = min((node for node in outputs if node and node.bl_idname == "ShaderNodeOutputMaterial"),
+                 key=lambda node: node.target != "CYCLES", default=None)
+    return output is not None and output.inputs["Displacement"].is_linked
 
 
 def cuts_a_hole(material):
     """Whether the material has a Holdout in use, also in a node group: Cycles and EEVEE show a hole there. One that is mixed
-    in at nothing, that leads nowhere further on or that no face has costs a note for nothing. A group is looked into even
-    when nothing takes what it gives: it can hold the material's own output. A damaged file can hold a loop of groups."""
-    waiting, asked = [material.node_tree], {None}
-    while waiting:
-        tree = waiting.pop()
-        if tree in asked:
-            continue
-        asked.add(tree)
-        for node in tree.nodes:
-            if node.bl_idname == "ShaderNodeHoldout" and is_in_use(node):
-                return True
-            if not node.mute:
-                waiting.append(getattr(node, "node_tree", None))  # only a group has one
-    return False
+    in at nothing, that leads nowhere further on or that no face has costs a note for nothing."""
+    return any(node.bl_idname == "ShaderNodeHoldout" and is_in_use(node)
+               for tree in node_trees(material) for node in tree.nodes)
 
 
 def draws_nothing(obj):

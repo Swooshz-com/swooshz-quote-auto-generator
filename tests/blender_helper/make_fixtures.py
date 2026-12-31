@@ -232,6 +232,7 @@ def linked():
     fresh()
     outside = box("HostOnly", (50.0, 50.0, 0.01), (0.0, 0.0, 0.0), 1.0)
     bpy.context.scene.collection.objects.link(outside)
+    bpy.data.node_groups.new("HostGroup", "ShaderNodeTree").use_fake_user = True
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(HOSTDATA, "lib.blend"), copy=True)
     picture = bpy.data.images.new("host_picture", 8, 8)
     picture.filepath_raw = os.path.join(HOSTDATA, "picture.png")
@@ -242,7 +243,7 @@ def linked():
 
     scene = booth()
     with bpy.data.libraries.load(os.path.join(HOSTDATA, "lib.blend"), link=True, relative=False) as (source, target):
-        target.objects = ["HostOnly"]
+        target.objects, target.node_groups = ["HostOnly"], ["HostGroup"]
     for obj in target.objects:
         scene.collection.objects.link(obj)
     image = bpy.data.images.load(os.path.join(HOSTDATA, "picture.png"))
@@ -250,6 +251,8 @@ def linked():
     texture = mat.node_tree.nodes.new("ShaderNodeTexImage")
     texture.image = image
     mat.node_tree.links.new(texture.outputs["Color"], mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"])
+    mat.node_tree.nodes.new("ShaderNodeGroup").node_tree = bpy.data.node_groups["HostGroup"]
+    mat.displacement_method = "DISPLACEMENT"  # so the helper asks the group, which is not there, for its output
     bpy.data.objects["comp__1__floor"].data.materials.append(mat)
     bpy.data.texts.load(os.path.join(HOSTDATA, "notes.txt"), internal=False)
     save("linked.blend")
@@ -294,28 +297,36 @@ def moving(mat, method):
     return mat
 
 
-def cut_out(name, grouped=None):
-    """A material that a render shows as a hole. Its Holdout node can be in a node group, alone or with the material's own
-    output (HOLDOUT, WHOLE), as when all its nodes are made into one group."""
-    def ends_in(tree, hole, end):
-        tree.links.new(hole.outputs[0], tree.nodes.new(end).inputs[0])
+def cut_out(name, grouped=False):
+    """A material that a render shows as a hole; its Holdout node can be in a node group."""
     mat = bpy.data.materials.new(name)
-    tree = mat.node_tree
+    nodes, tree = mat.node_tree.nodes, mat.node_tree
+    nodes.clear()
+    if grouped:
+        inside = bpy.data.node_groups.new(name, "ShaderNodeTree")
+        inside.interface.new_socket("Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
+        inside.links.new(inside.nodes.new("ShaderNodeHoldout").outputs[0], inside.nodes.new("NodeGroupOutput").inputs[0])
+        hole = nodes.new("ShaderNodeGroup")
+        hole.node_tree = inside
+    else:
+        hole = nodes.new("ShaderNodeHoldout")
+    tree.links.new(hole.outputs[0], nodes.new("ShaderNodeOutputMaterial").inputs["Surface"])
+    return mat
+
+
+def in_one_group(mat):
+    """The material with all its nodes in one node group, its output too, as when someone selects all and makes a group."""
+    tree, inside, made = mat.node_tree, bpy.data.node_groups.new(mat.name, "ShaderNodeTree"), {}
+    for node in tree.nodes:
+        made[node.name] = inside.nodes.new(node.bl_idname)
+        for own, copied in zip(node.inputs, made[node.name].inputs):
+            if hasattr(own, "default_value"):
+                copied.default_value = own.default_value
+    for link in tree.links:
+        inside.links.new(made[link.from_node.name].outputs[link.from_socket.name],
+                         made[link.to_node.name].inputs[link.to_socket.name])
     tree.nodes.clear()
-    if not grouped:
-        ends_in(tree, tree.nodes.new("ShaderNodeHoldout"), "ShaderNodeOutputMaterial")
-        return mat
-    inside = bpy.data.node_groups.new(name, "ShaderNodeTree")
-    hole = inside.nodes.new("ShaderNodeHoldout")
-    if grouped == "WHOLE":
-        ends_in(inside, hole, "ShaderNodeOutputMaterial")
-        tree.nodes.new("ShaderNodeGroup").node_tree = inside
-        return mat
-    inside.interface.new_socket("Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
-    ends_in(inside, hole, "NodeGroupOutput")
-    group = tree.nodes.new("ShaderNodeGroup")
-    group.node_tree = inside
-    ends_in(tree, group, "ShaderNodeOutputMaterial")
+    tree.nodes.new("ShaderNodeGroup").node_tree = inside
     return mat
 
 
@@ -826,12 +837,17 @@ def keyed_switch(scene):
 GREEN, MAGENTA = (0.0, 1.0, 0.0), (1.0, 0.0, 1.0)
 
 
-def moved_surface(scene):
+def moved_surface(scene, change=lambda mat: mat):
     """Two cubes of 0.4 m, as far to the left as to the right. The material of the green one moves its surface."""
     for name, x, colour, method in (("comp__170__pillar", -1.0, GREEN, "DISPLACEMENT"), ("comp__171__post", 1.0, MAGENTA, "BUMP")):
         cube = box(name, (0.4, 0.4, 0.4), (x, -0.7, 1.0), 1.0)
-        cube.data.materials.append(moving(glow(colour), method))
+        cube.data.materials.append(change(moving(glow(colour), method)))
         scene.collection.objects.link(cube)
+
+
+def moved_surface_grouped(scene):
+    """The same, with all nodes of each material in one group."""
+    moved_surface(scene, in_one_group)
 
 
 def with_material(add, link, shape, mat):
@@ -1046,8 +1062,8 @@ PLACED = (nodes_in_a_copy, only_nodes_in_a_copy, line_nodes_in_a_copy, corners_i
           nodes_on_corners, copies_on_faces, grandchild_of_corners, leaves_on_a_hidden_pot, tags_on_copies_that_place_nothing,
           things_that_do_not_render, copy_on_its_own_part, leaning_parts, many_chairs)
 MISSING = (hair, points, smoke, strands, crowd, crowd_on_hidden_copies, turned_crowd, knobs_beside_a_chair,
-           corners_in_a_collection_placed_whole, keyed_switch, moved_surface, moved_surface_of_nodes, some_particles,
-           nodes_ask_for_camera)
+           corners_in_a_collection_placed_whole, keyed_switch, moved_surface, moved_surface_grouped, moved_surface_of_nodes,
+           some_particles, nodes_ask_for_camera)
 
 
 def one_each(what, builds):
@@ -1364,18 +1380,18 @@ def hole_materials():
     """A panel with a Holdout material, in a file that renders with Cycles, and the same with all nodes of the material in one
     group, its output too; and, in one that renders with EEVEE, a crate that Geometry Nodes makes and gives such a material,
     with the Holdout in a node group: the object itself has none. A tag in plain view is green."""
-    def panel(grouped=None):
+    def panel(mat):
         made = box("comp__206__panel", (1.0, 0.1, 1.0), (0.0, -0.8, 1.0), 1.0)
-        made.data.materials.append(cut_out("cut_out", grouped))
+        made.data.materials.append(mat)
         return made
 
     def crate():
         made = with_nodes(bpy.data.objects.new("comp__207__crate", bpy.data.meshes.new("crate")), node_tree(
-            lambda add, link: with_material(add, link, cube(add, 0.6), cut_out("cut_out_by_a_group", "HOLDOUT"))))
+            lambda add, link: with_material(add, link, cube(add, 0.6), cut_out("cut_out_by_a_group", grouped=True))))
         made.location = (0.0, -0.8, 1.0)
         return made
-    for name, build, engine in (("hole_material", panel, "CYCLES"),
-                                ("hole_material_grouped", lambda: panel("WHOLE"), "CYCLES"),
+    for name, build, engine in (("hole_material", lambda: panel(cut_out("cut_out")), "CYCLES"),
+                                ("hole_material_grouped", lambda: panel(in_one_group(cut_out("cut_out"))), "CYCLES"),
                                 ("hole_material_of_nodes", crate, "BLENDER_EEVEE")):
         scene = floor_and_wall()
         scene.collection.objects.link(build())

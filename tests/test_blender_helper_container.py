@@ -717,11 +717,13 @@ class BlenderHelperContainerTests(unittest.TestCase):
             answer = self.with_small_pictures(f"missing_{what}.blend")
             sizes = {item["name"]: item["size"] for item in answer["facts"]["objects"]}
             return answer["facts"]["notes"], sizes, self.colours(answer, f"views-{what}")["front.jpg"]
-        with self.subTest("a material that moves the surface"):
-            notes, sizes, front = converted("moved_surface")
-            self.assert_sizes(sizes["comp__170__pillar"], sizes["comp__171__post"])
-            self.assertGreater(front["green"], 2 * front["magenta"])
-            self.assertEqual(notes, ["parts_missing"])
+        for what in ("moved_surface", "moved_surface_grouped"):  # the second with the material's output in a node group
+            notes, sizes, front = converted(what)
+            with self.subTest("a material that moves the surface, in the picture", file=what):
+                self.assert_sizes(sizes["comp__170__pillar"], sizes["comp__171__post"])
+                self.assertGreater(front["green"], 2 * front["magenta"])
+            with self.subTest("a material that moves the surface, noted", file=what):
+                self.assertEqual(notes, ["parts_missing"])
         with self.subTest("an object on still particles of which some show while working"):
             notes, sizes, front = converted("some_particles")
             self.assertLess(sizes["comp__173__some"][0] + 0.02, sizes["comp__174__all"][0])

@@ -88,9 +88,10 @@ of it still shows in the pictures and counts in the measurements, and the answer
 the `.glb` anyway does not count towards the limit.
 
 Three things can be another size in the pictures than while measuring, so a file with one has the same note: a material
-that really moves the surface (Displacement, not Bump Only) on something drawn; an object that stands on another's
-particles (Particle Instance) of which only some show while working, when they stand still or are baked; and Geometry Nodes
-that ask for the active camera, which is another one for each picture, or for a camera's view (Camera Info).
+that really moves the surface (Displacement, not Bump Only; also when its output stands in a node group) on something
+drawn; an object that stands on another's particles (Particle Instance) of which only some show while working, when
+they stand still or are baked; and Geometry Nodes that ask for the active camera, which is another one for each
+picture, or for a camera's view (Camera Info).
 
 Three rare constructions have the same note, because Blender does not say which shapes belong together and a part may be
 measured without some of its own: an object that does not show itself (Show Instancer off) and stands on another object's

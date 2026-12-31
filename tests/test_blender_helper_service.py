@@ -792,18 +792,24 @@ class FileObject:
 
 def painted(method="DISPLACEMENT", linked=True, output=True):
     """A material that moves the surface it is on, or one that lacks something for that."""
-    end = types.SimpleNamespace(inputs={"Displacement": types.SimpleNamespace(is_linked=linked)})
-    material = with_shader()
-    material.displacement_method = method
-    material.node_tree.get_output_node = lambda target: end if output and target == "CYCLES" else None
-    return material
+    return with_shader(output=output_node(linked) if output else None, method=method)
 
 
-def with_shader(*nodes):
-    """A material with these nodes, which does not move the surface."""
-    material = InASet(displacement_method="BUMP", node_tree=InASet(nodes=nodes, get_output_node=lambda target: None))
+def with_shader(*nodes, output=None, method="BUMP"):
+    """A material with these nodes, of which Blender takes that output."""
+    material = InASet(displacement_method=method, node_tree=tree_of(*nodes, output=output))
     material.original = material
     return material
+
+
+def tree_of(*nodes, output=None):
+    return InASet(nodes=nodes, bl_idname="ShaderNodeTree", get_output_node=lambda target: output if target == "CYCLES" else None)
+
+
+def output_node(linked=True, target="ALL"):
+    """A material's output; linked says whether something moves the surface."""
+    return types.SimpleNamespace(bl_idname="ShaderNodeOutputMaterial", target=target,
+                                 inputs={"Displacement": types.SimpleNamespace(is_linked=linked)})
 
 
 def shader_node(kind, linked=True, mute=False, **more):
@@ -816,8 +822,8 @@ def holdout(**changes):
     return shader_node("ShaderNodeHoldout", **changes)
 
 
-def group_of(*nodes, **changes):
-    return shader_node("ShaderNodeGroup", node_tree=InASet(nodes=nodes), **changes)
+def group_of(*nodes, output=None, **changes):
+    return shader_node("ShaderNodeGroup", node_tree=tree_of(*nodes, output=output), **changes)
 
 
 class InASet(types.SimpleNamespace):
@@ -1031,8 +1037,36 @@ class DrawnTests(unittest.TestCase):
                 wall.material_slots = [types.SimpleNamespace(material=None), types.SimpleNamespace(material=material)]
                 self.assertEqual(self.drawn((wall, 0), materials=[material]).missing, noted)
         wall.material_slots, unused = [types.SimpleNamespace(material=painted("BUMP"))], painted()
-        plain = InASet(node_tree=None)
+        plain = InASet(displacement_method="DISPLACEMENT", node_tree=None)
         self.assertFalse(self.drawn((wall, 0), materials=[unused, plain]).missing)  # nothing drawn has it
+
+    def test_a_material_whose_output_is_in_a_node_group_is_noted_when_that_moves_the_surface(self):
+        # Blender takes one output of all that stand in the material and in its groups: one for Cycles alone before one for
+        # every engine, then the closest.
+        own, moves, still = output_node(linked=False), output_node(), output_node(linked=False)
+        world = types.SimpleNamespace(bl_idname="ShaderNodeOutputWorld", target="ALL", inputs={})
+        moved = shader_node("ShaderNodeDisplacement")
+        not_here = shader_node("ShaderNodeGroup", node_tree=InASet(nodes=(), bl_idname="NodeTreeUndefined"))
+        for noted, name, nodes, output in (
+                (True, "in a group", (group_of(moved, output=moves, linked=False),), None),
+                (True, "in a group in a group", (group_of(group_of(output=moves, linked=False), linked=False),), None),
+                (True, "in the first of two groups", (group_of(output=moves), group_of(output=still)), None),
+                (True, "in a group, for Cycles alone", (group_of(output=output_node(target="CYCLES")),), own),
+                (True, "beside one of a world", (group_of(output=world), group_of(output=moves)), None),
+                (False, "in the second of two groups", (group_of(output=still), group_of(output=moves)), None),
+                (False, "in a group below the first one", (group_of(group_of(output=still)), group_of(output=moves)), None),
+                (False, "in a group, with one of the material's own", (group_of(output=moves),), own),
+                (False, "in a muted group", (group_of(output=moves, mute=True),), None),
+                (False, "in a group, still", (group_of(output=still),), None),
+                (False, "a group without one", (group_of(moved),), None),
+                (True, "in a group, beside one from a file that is not here", (not_here, group_of(output=moves)), None),
+                (False, "a group from a file that is not here", (not_here,), None),
+                (False, "a group without one, with one of the material's own", (group_of(moved),), own)):
+            for method in ("DISPLACEMENT", "BUMP"):
+                with self.subTest(name, method=method):
+                    wall, material = FileObject("wall"), with_shader(*nodes, output=output, method=method)
+                    wall.material_slots = [types.SimpleNamespace(material=material)]
+                    self.assertEqual(self.drawn((wall, 0), materials=[material]).missing, noted and method == "DISPLACEMENT")
 
     def test_what_no_camera_sees_is_out_with_what_it_places(self):
         # Of a copy, Blender's renderer asks the thing and the scene's own object that places it.
