@@ -337,7 +337,7 @@ class PublicationProjectionTest(unittest.TestCase):
     def metadata(self):
         return self.storage._read_quote_session_metadata(self.session_id)[0] if self.auth else s.read_quote_session_metadata(self.session_id)
 
-    def publish(self, suffix="first", *, pdf=True, offered=True):
+    def publish(self, suffix="first", *, pdf=True):
         job_id = "job-projection-" + self.mode + "-" + suffix
         content = {"xlsx": ("PK-synthetic-xlsx-" + suffix).encode(), "pdf": ("%PDF-synthetic-" + suffix).encode()}
         self.outputs[job_id] = (content["xlsx"], content["pdf"] if pdf else None)
@@ -367,7 +367,7 @@ class PublicationProjectionTest(unittest.TestCase):
             self.assertTrue(after_commit)
             self.assertEqual(post_commit_pdf_reads, [])
         immediate = copy.deepcopy(s.JOBS[job_id]["result"])
-        if pdf and offered:
+        if pdf:
             exported = immediate["quote_session"]["exports"]["pdf"]
             self.assertEqual(exported["filename"], "quotation.pdf")
             self.assertTrue(exported["verified"])
@@ -684,50 +684,6 @@ class PublicationProjectionTest(unittest.TestCase):
             self.assertEqual((answer["status"]["quote_generated"], answer["status"]["draft_modified"]), (True, False), why)
         for url, kind in zip(links, ("xlsx", "pdf", "pdf")):
             self.assertEqual(self.request(url), (200, content[kind]), (why, url))
-
-    def test_a_pricing_reference_changed_or_deleted_while_a_run_is_at_work_gives_no_file(self):
-        """Such a run ends without a file, and that stays so when the pricing reference is put back (#429 row 14)."""
-        render = s.render_quote_files
-        for mode in ("local", "database", "object"):
-            for why in ("change_an_item", "delete_reference"):
-                with self.subTest(mode=mode, change=why), self.own_pricing_reference(mode):
-                    before = self.saved_reference()[0]
-
-                    def changed_meanwhile(*args, **kwargs):
-                        files = render(*args, **kwargs)
-                        getattr(self, why)()
-                        return files
-
-                    with mock.patch.object(s, "render_quote_files", new=changed_meanwhile):
-                        _job_id, result, _content = self.publish(offered=False)
-                    self.assertEqual((result["status"], self.links(result), result["result"].get("files")), ("completed", [None] * 3, []))
-                    metadata = self.metadata()
-                    self.assertEqual(metadata["publication"]["state"], "published")
-                    self.assertEqual(metadata["publication"]["proof"]["pricing_reference"]["digest"], before["digest_sha256"].removeprefix("sha256:"))
-                    links = [s.quote_publication_url(self.session_id, kind, s.quote_publication_projection_identity(metadata, self.storage, kind), inline=inline)
-                             for kind, inline in (("xlsx", False), ("pdf", False), ("pdf", True))]
-                    self.assertNotIn(None, links)
-                    for moment in ("as the run ended", "the pricing reference put back"):
-                        for answer in (self.storage.get_quote_session(self.session_id), self.storage.list_quote_sessions()[0]):
-                            self.assertEqual([answer["exports"][kind]["url"] for kind in ("xlsx", "pdf")], [None] * 2, moment)
-                        self.assertEqual([self.request(link)[0] for link in links], [404] * 3, moment)
-                        self.storage.save_pricing_reference({key: value for key, value in before.items() if key not in ("digest_sha256", "source")})
-                    self.assertEqual(self.saved_reference()[0]["digest_sha256"], before["digest_sha256"])
-                    # The next run gives its files, which then stay as issued.
-                    self.payload["expected_draft_version"] = self.storage.get_quote_session(self.session_id, include_draft_state=True)["draft_version"]
-                    _job_id, again, content = self.publish("again")
-                    getattr(self, why)()
-                    self.assert_issued_files(self.links(again), content, "changed one moment after publishing")
-
-    def test_a_pricing_reference_that_cannot_be_read_as_a_run_publishes_counts_as_changed(self):
-        made_with = {"id": "synthetic-prices", "source": "company", "digest": "a" * 64}
-        for answer, changed in (("a" * 64, False), ("b" * 64, True), (None, True), (s.SqagStorageAccessError("Synthetic damaged list."), True)):
-            with self.subTest(answer=answer):
-                metadata = {"publication": {"proof": {"pricing_reference": dict(made_with)}}}
-                read = mock.Mock(side_effect=[answer])
-                s.mark_pricing_reference_changed_in_run(metadata, read)
-                read.assert_called_once_with("synthetic-prices", source="company")
-                self.assertEqual(metadata["publication"].get(s.PRICING_REFERENCE_CHANGED_IN_RUN, False), changed)
 
     def test_a_finished_quotes_files_stay_as_issued_when_its_pricing_reference_changes_or_goes(self):
         for mode in ("local", "database", "object"):

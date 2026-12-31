@@ -14036,7 +14036,7 @@ async function downloadSavedFile(url, fallbackName) {
   if (!ok) {
     // The same words as a View PDF tab reads (server.py SAVED_FILE_GONE_MESSAGE and SAVED_FILE_FAILED_MESSAGE).
     const message = errorCodeFrom(data) === "NOT_FOUND"
-      ? failureMessage("This file is no longer available: a newer file replaced it, the quote or its company profile was changed, or the quote was deleted. Open the quote again to get a current file.", data)
+      ? failureMessage("This file is no longer available: a newer file replaced it, the quote was changed, or the quote was deleted. Open the quote again to get a current file.", data)
       : failureMessage("The file could not be downloaded. Please try again. Contact support if this keeps happening.", data);
     renderMessages([message], "error", { source: "download", anyView: true });
     return true;

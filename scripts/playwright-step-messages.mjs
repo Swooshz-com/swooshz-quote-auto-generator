@@ -254,7 +254,7 @@ try {
   const oldLink = (route) => route.continue({ url: route.request().url().replace(/publication=[0-9a-f]+/, "publication=" + "0".repeat(64)) });
   const noAnswer = (route) => route.abort("internetdisconnected");
   for (const [how, answer, expected] of [
-    ["replaced", oldLink, /^This file is no longer available: a newer file replaced it, the quote or its company profile was changed, or the quote was deleted\. Open the quote again to get a current file\. Code: NOT_FOUND\.$/],
+    ["replaced", oldLink, /^This file is no longer available: a newer file replaced it, the quote was changed, or the quote was deleted\. Open the quote again to get a current file\. Code: NOT_FOUND\.$/],
     ["lost", noAnswer, /^The file could not be downloaded\. Please try again\. Contact support if this keeps happening\. Reference: ERR-[0-9A-F]{8}\. Code: CONNECTION_LOST\.$/],
   ]) {
     await filePage.route("**/api/quote-sessions/*/download/xlsx*", answer);
@@ -485,7 +485,7 @@ try {
   const tab = await page.context().newPage();
   const tabAnswer = await tab.goto(`${run.server.baseUrl}/api/quote-sessions/${savedQuoteId}/view/pdf?publication=${"0".repeat(64)}`);
   const tabText = (await tab.locator("body").innerText()).trim();
-  check(tabAnswer.status() === 404 && tabText === "This file is no longer available: a newer file replaced it, the quote or its company profile was changed, or the quote was deleted. Open the quote again to get a current file. Code: NOT_FOUND.",
+  check(tabAnswer.status() === 404 && tabText === "This file is no longer available: a newer file replaced it, the quote was changed, or the quote was deleted. Open the quote again to get a current file. Code: NOT_FOUND.",
     "a refused View PDF tab does not read in plain words", { status: tabAnswer.status(), tabText });
   result.refusedPdfTab = tabText;
   await tab.close();

@@ -38,7 +38,8 @@ later, which read the live one once more on purpose (`project_deferred_pricing`)
 server's own object, never one from a request, and is dropped before a run's record, a
 save and publishing, which read the live one (`payload_without_price_list`). A
 reference changed while a step is at work is found by the step after it: the next price
-check, or the run after its start; a run that finishes on the older one offers no file.
+check, or the run after its start. A run already past that check gives its file, made with
+the reference its proof names, and no later press is given that file as new.
 Its tax alone does not count as such a change. The start of a Re, which pays for an AI
 answer right after its checks, has no copy: each check reads the live reference.
 
@@ -412,7 +413,7 @@ What each read protects, and what does it now:
 | A quote's own proof matches its text | Judged once when its text is read, for the workspace and quote it is stored under; one changed letter judges it again. |
 | The version is published, active and of this quote; the run is completed, active and of this job | These columns are read in this request for every quote. |
 | An evidence text is the recorded one | The database's fingerprint of the text now is compared with the recorded one in this request. A mismatch proves nothing, and the profile that the quote and its proof name decides. |
-| A finished quote's files are the ones it was issued with | `quote_session_issued_publication_proof` (`webapp/server.py`) for the list, an opened quote, a job's answer, a download, View PDF and a save: the quote's own proof, for the pricing reference (id and source) and the company profile that the quote still names. The profile is the one the run saved, or, for a run that saved none, the one the quote and its proof both name. What the pricing reference or the profile holds now is never read, so changing or deleting either in Settings takes no file away. One moment is different: as a run publishes, its pricing reference must still be the one its files were made with (`mark_pricing_reference_changed_in_run`); changed or gone by then, that run gives no file. Whether a run now would make the same file is another question, asked only by Download Excel on Output (`quote_files_are_as_made_now`). |
+| A finished quote's files are the ones it was issued with | `quote_session_issued_publication_proof` (`webapp/server.py`) for the list, an opened quote, a job's answer, a download, View PDF and a save: the quote's own proof, for the pricing reference (id and source) and the company profile that the quote still names. The profile is the one the run saved, or, for a run that saved none, the one the quote and its proof both name. What the pricing reference or the profile holds now is never read, so changing or deleting either in Settings takes no file away. Whether a run now would make the same file is another question, asked only by Download Excel on Output (`quote_files_are_as_made_now`). |
 | Every PDF shown in the list is whole | Read and checked (size and SHA-256) in every list before its link shows, at most eight at once and together at most 16 MB by their recorded sizes; a larger file is held alone. That it was checked is never kept. |
 | A version text is damaged | A `publication` that is not an object is refused as the storage refuses it: the list and that quote do not open. A text that is no object at all proves nothing, and that quote alone has no link. |
 | A file is still the quote's after its bytes came | A version's file never changes. For a file in the older place, one more question after the files; a changed record answers that quote again with its own check. |

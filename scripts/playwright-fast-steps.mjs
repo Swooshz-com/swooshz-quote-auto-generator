@@ -2,6 +2,7 @@
 // server is counted and its order read, never its seconds. Each part is a run of its own on database storage, as live keeps
 // quotes. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { FinishedQuoteChecks } from "./lib/finished-quote.mjs";
@@ -285,6 +286,28 @@ async function made(checks) {
   }, { times: 1 });
   await anew("a changed template of the price list");
   checks.expect(firstAnswered, true, "the first of two presses had no answer, so this checks nothing");
+
+  // The price list changes while the Excel is being made: the press ends with that Excel, and the page says that the price
+  // list changed. After the steps it names, the next press makes a new one (#429 row 14).
+  await flow.typePrice(CARPET, "16.5");
+  await flow.idle();
+  const hold = path.join(run.runRoot, "hold-excel");
+  await fs.writeFile(hold, "");
+  const given = pressExcel(page);
+  for (const until = Date.now() + 60000; !(await fs.readFile(hold, "utf8")).includes("waiting");) {
+    assert(Date.now() < until, "the run did not make its file");
+    await page.waitForTimeout(50);
+  }
+  await checks.changeReference();
+  await fs.rm(hold);
+  last = await given;
+  await flow.idle();
+  const { exports: { xlsx } } = await checks.quote(id);
+  checks.expect([xlsx.verified, xlsx.sha256], [true, createHash("sha256").update(last).digest("hex")],
+    "an Excel whose price list changed while it was made is not given as made");
+  await flow.chooseReferenceAgain();
+  await flow.nextToOutput();
+  await anew("a price list changed while the last Excel was made");
 }
 
 // What must stay: a change of step alone is saved, and a page refreshed while its Excel is made finds its unsaved work.
