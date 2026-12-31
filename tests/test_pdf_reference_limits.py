@@ -124,7 +124,7 @@ def pdf_reference(raw):
     return {"name": "synthetic-reference.pdf", "data_url": "data:application/pdf;base64," + base64.b64encode(raw).decode("ascii")}
 
 
-def slow_to_count_pdf(pages=96, length=40_000):
+def slow_to_count_pdf(pages=96, length=200_000):
     """A PDF whose page sizes take many seconds to look up: each page hangs from a chain of parents this long. Little memory."""
     kids = b" ".join(b"%d 0 R" % (number + 3) for number in range(pages))
     objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Count %d/Kids[%s]>>" % (pages, kids),

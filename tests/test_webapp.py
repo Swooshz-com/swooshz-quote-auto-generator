@@ -30310,12 +30310,12 @@ async function act() {
                         self.assertEqual(refused["status"], 413)
                         self.assertTrue(analysis.running(), "the other quote's PDF was done before the save was")
                         self.assertEqual(len(started), 2)  # the size check and the save count the four PDFs in one program
-                        # A save that brings such a PDF itself gives up on it after 5 seconds, and the analysis checks it.
-                        own = {"draft_files": [{**slow, "session_file_key": "fixture-slow", "file_role": "reference"}]}
-                        self.assertEqual(self.http_json(runner, "POST", "/api/quote-sessions", body=own, headers=headers, timeout=15)["status"], 200)
                         started[0].kill()
                         with self.assertRaises(webapp.OpenAIAnalysisError):
                             analysis.result(60)
+                        # A save that brings such a PDF itself gives up on it after 5 seconds, and the analysis checks it.
+                        own = {"draft_files": [{**slow, "session_file_key": "fixture-slow", "file_role": "reference"}]}
+                        self.assertEqual(self.http_json(runner, "POST", "/api/quote-sessions", body=own, headers=headers, timeout=15)["status"], 200)
 
     def test_quote_already_over_the_page_limit_still_saves(self):
         from tests.test_pdf_reference_limits import more_request_time
