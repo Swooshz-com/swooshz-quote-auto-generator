@@ -30288,6 +30288,7 @@ async function act() {
 
     def test_quote_save_counts_its_pdfs_while_another_quote_is_stuck_and_waits_only_briefly_for_its_own(self):
         from tests.test_pdf_reference_limits import InBackground, more_request_time, pdf_reference, programs_started, slow_to_count_pdf
+        from webapp import pdf_pages
 
         slow = pdf_reference(slow_to_count_pdf())
         body = {"draft_files": [{"name": f"synthetic-{n}.pdf", "session_file_key": f"fixture-{n}", "file_role": "reference",
@@ -30301,7 +30302,7 @@ async function act() {
                 # 2048 bytes also sends the PDFs down the large-request path, which counts them first.
                 for request_bytes in (webapp.MAX_REQUEST_BYTES, 2048):
                     with (self.subTest(request_bytes=request_bytes), mock.patch.object(webapp, "MAX_REQUEST_BYTES", request_bytes),
-                          mock.patch.object(webapp.pdf_pages, "COUNT_SECONDS", 150), programs_started() as started):
+                          mock.patch.object(pdf_pages, "COUNT_SECONDS", 150), programs_started() as started):
                         analysis = InBackground(lambda: webapp.validate_draft_references({"images": [slow]}))
                         time.sleep(1)
                         with more_request_time():
