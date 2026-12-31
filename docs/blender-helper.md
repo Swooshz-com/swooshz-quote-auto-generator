@@ -234,6 +234,12 @@ fails on another flag, image, setting or network and on anyone on the network bu
 differs, never a value. It runs nothing inside the helper. `start` looks at the network and who is on it before it
 replaces a helper, so one that works is left alone when something is wrong there.
 
+A `start` that was cut off while it replaced the helper can leave two of them. `check` then says "there is not exactly
+one helper", and `start --keep-key` refuses, because nobody knows which key each has. Run `set_blender_helper_key.py`
+again: it clears both away and makes one with a new key; then deploy the app. If it names a container that does not
+belong on the network, take that away first: the same command again would only name it again. `stop` and
+`stop --remove` work with two as well.
+
 The key is made by `scripts/set_blender_helper_key.py` on the laptop. It starts the helper with it over ssh and writes
 the address and the key to that one app in Coolify. The key is kept nowhere else and cannot be looked up: for a helper
 that has to be made anew, run the script again and deploy the app. A stopped helper keeps its key

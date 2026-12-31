@@ -18,7 +18,8 @@ it is deployed next: until then the two sides differ, and one setting without th
 deploy only after this script has passed.
 
 The key is stored nowhere but in the helper and the app, and nobody can look it up: it is in no argument, output,
-record or error text. If a run stops at any step, run the same command again: both sides get a new key. A record whose
+record or error text. If a run stops at any step, run the same command again: both sides get a new key. Where it named
+a fault on the server (a container that does not belong there, a wrong network), put that right first. A record whose
 status is still "running" is of a run that was cut off (Ctrl-C), so the same holds for it.
 
 --app rehearsal and rehearsal-copy are the Coolify services quote-rehearsal and quote-rehearsal-copy; live is the
@@ -214,7 +215,8 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None,
     except Exception as exc:  # any other failure: this script's own words or the type's name, never a foreign message
         own = isinstance(exc, (Stopped, live_rollback.CoolifyHttpError))
         record.update(status="stopped", reason=str(exc) if own else f"error: {type(exc).__name__}")
-        print(f"stopped: {record['reason']}. Run the same command again: both sides get a new key.", file=sys.stderr)
+        print(f"stopped: {record['reason']}. If a line above names a fault, put that right first. Run the same command again: "
+              "both sides get a new key.", file=sys.stderr)
         code = 1
     try:
         save(args.result, record)

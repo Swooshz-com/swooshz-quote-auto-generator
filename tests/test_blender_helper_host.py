@@ -31,7 +31,7 @@ KEY = "planted-key-" + "k" * 48
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 echo "$*" >> "$FAKE_STATE/calls"
 cd "$FAKE_STATE/containers" || exit 9
-add() { mkdir "$1"; echo "$2" > "$1/project"; echo blender-helper > "$1/service"; echo "$1" > "$1/name"; echo "$3" > "$1/status"
+add() { mkdir -p "$1"; echo "$2" > "$1/project"; echo blender-helper > "$1/service"; echo "$1" > "$1/name"; echo "$3" > "$1/status"
   echo "$SQAG_HELPER_NETWORK" > "$1/networks"; cp ../new "$1/described"; }
 case "$1 $2" in
   "version --format") echo "$FAKE_VERSION" ;;
@@ -70,7 +70,7 @@ case "$1 $2" in
   "logs --since") echo "helper ready blender=5.2.6" ;;
   "rm -f") shift 2; rm -r "$@" ;;
   start\ *) echo running > "$2/status" ;;
-  stop\ *) echo exited > "$2/status" ;;
+  stop\ *) shift; for id in "$@"; do echo exited > "$id/status"; done ;;
   *) exit 9 ;;
 esac
 """
@@ -277,6 +277,54 @@ class StandingHelperTests(HostScript):
                 for args, stdin in ((("start",), KEY + "\n"), (("start", "--keep-key"), "")):
                     self.assertEqual(self.faults(*args, stdin=stdin), [fault])
                     self.assertNotRegex(self.calls, TOUCHES_THE_HELPER)
+
+    def cut_off(self) -> None:
+        """What a start leaves that ended while Docker Compose replaced the helper: the old container and the new one."""
+        self.helper()
+        self.container("new-helper", service="blender-helper", project=self.NETWORK, status="created")
+
+    def left(self) -> list[str]:
+        return sorted(path.name for path in (self.state / "containers").iterdir())
+
+    def test_a_start_that_was_cut_off_can_be_run_again(self) -> None:
+        self.cut_off()
+        self.assertEqual(self.faults(), ["there is not exactly one helper for live"])
+        self.assertEqual(self.faults("start", stdin=KEY + "\n"), [])
+        self.assertEqual(self.left(), ["app", "helper"])
+
+    def test_after_a_cut_off_start_a_guest_is_still_named_and_no_helper_touched(self) -> None:
+        for service, fault in (("", "another container is on the network: guest"),
+                               ("quote-internal", "more than one container is on the network as the app: app guest")):
+            with self.subTest(fault):
+                self.cut_off()
+                self.container("guest", service=service)
+                self.assertEqual(self.faults("start", stdin=KEY + "\n"), [fault])
+                self.assertNotRegex(self.calls, CHANGES)
+                self.assertEqual(self.left(), ["app", "guest", "helper", "new-helper"])
+
+    def test_two_helpers_are_not_started_with_a_key_nobody_knows(self) -> None:
+        self.cut_off()
+        self.assertEqual(self.faults("start", "--keep-key"), ["there is not exactly one helper for live"])
+        self.assertNotRegex(self.calls, CHANGES)
+
+    def test_what_a_cut_off_start_left_can_be_stopped_and_removed(self) -> None:
+        self.cut_off()
+        code, said, calls = self.run_script("stop", "--instance", "live", "--remove")
+        self.assertEqual((code, "still used by app: delete that first" in said), (1, True), said)
+        self.assertNotRegex(calls, CHANGES)
+        self.assertEqual(self.run_script("stop", "--instance", "live")[0], 0)
+        self.assertEqual((self.state / "containers" / "helper" / "status").read_text(encoding="utf-8"), "exited\n")
+        shutil.rmtree(self.state / "containers" / "app")
+        code, said, _ = self.run_script("stop", "--instance", "live", "--remove")
+        self.assertEqual((code, self.left(), (self.state / "network").exists()), (0, [], False), said)
+
+    def test_the_container_of_a_cut_off_comparison_is_no_guest(self) -> None:
+        # check makes it on the helper's network and takes it away again; a restart of the server in that moment leaves it.
+        for command, stdin in (("check", ""), ("start", KEY + "\n")):
+            with self.subTest(command):
+                self.container("left-over", service="blender-helper", project=self.NETWORK + "-compare", status="created")
+                self.assertEqual(self.faults(command, stdin=stdin), [])
+                self.assertEqual(self.left(), ["app", "helper"])
 
     def test_a_new_key_replaces_the_helper_beside_its_app(self) -> None:
         self.assertEqual(self.faults("start", stdin=KEY + "\n"), [])

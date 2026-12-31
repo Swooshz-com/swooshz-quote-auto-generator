@@ -87,6 +87,7 @@ compose() {
 }
 
 container_of() { docker ps -aq --no-trunc --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=$SERVICE"; }
+# One id a line. There are two while Docker Compose replaces the helper, and they stay when that is cut off.
 helper_id() { container_of "$NETWORK"; }
 label_of() { docker inspect --format "{{index .Config.Labels \"$2\"}}" "$1"; }
 name_of() { docker inspect --format '{{.Name}}' "$1" | tr -d '/'; }
@@ -107,11 +108,21 @@ check_network() {
   esac
 }
 
+# The second container that check_container makes. It stays when the server stops in that moment.
+drop_comparison() {
+  local left
+  left=$(container_of "$NETWORK-compare")
+  if [ -n "$left" ]; then docker rm -f $left >/dev/null; fi
+}
+
+require_one_helper() { [ "$(printf '%s' "$1" | grep -c .)" -eq 1 ] || { fault "there is not exactly one helper for $INSTANCE"; return 1; }; }
+
 # Everything that has the network, running or not.
 check_members() {
   local helper=$1 id apps=()
+  drop_comparison
   for id in $(docker ps -aq --no-trunc --filter "network=$NETWORK"); do
-    if [ "$id" = "$helper" ]; then continue; fi
+    if grep -qxF "$id" <<< "$helper"; then continue; fi
     if [ "$(label_of "$id" com.docker.compose.service)" = "$APP_SERVICE" ]; then
       APP_CONNECTED=true
       apps+=("$(name_of "$id")")
@@ -149,14 +160,13 @@ check_container() {
   local helper=$1 networks reference wanted got names name
   networks=$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$helper" | sed '/^$/d')
   [ "$networks" = "$NETWORK" ] || fault "the helper is not on its own network alone"
-  local project="$NETWORK-compare"
-  trap 'docker rm -f $(container_of "'"$project"'") >/dev/null 2>&1 || true' EXIT
-  KEY="only-for-the-comparison" compose "$project" create --pull never --no-build "$SERVICE" >/dev/null 2>&1 ||
+  trap 'drop_comparison 2>/dev/null || true' EXIT
+  KEY="only-for-the-comparison" compose "$NETWORK-compare" create --pull never --no-build "$SERVICE" >/dev/null 2>&1 ||
     die "the compose file gives no container to compare with"
-  reference=$(container_of "$project")
+  reference=$(container_of "$NETWORK-compare")
   wanted=$(describe "$reference")
   got=$(describe "$helper")
-  docker rm -f "$reference" >/dev/null
+  drop_comparison
   trap - EXIT
   names=$(diff <(printf '%s\n' "$wanted") <(printf '%s\n' "$got") | sed -n 's/^[<>] \(Setting \)\{0,1\}"\{0,1\}\([A-Za-z_]*\).*/\1\2/p' | sort -u) || true
   while IFS= read -r name; do
@@ -171,10 +181,7 @@ run_checks() {
   helper=$(helper_id)
   check_network
   check_members "$helper"
-  if [ "$(printf '%s' "$helper" | grep -c .)" -ne 1 ]; then
-    fault "there is not exactly one helper for $INSTANCE"
-    return 0
-  fi
+  require_one_helper "$helper" || return 0
   check_container "$helper"
   [ "$(docker inspect --format '{{.State.Status}}' "$helper")" = running ] || fault "the helper is not running"
 }
@@ -218,18 +225,23 @@ finish() {
 }
 
 cmd_start() {
+  local helper
   read_options start "$@"
   if [ "$KEEP_KEY" -eq 0 ]; then read_key; fi
   require_docker
   if [ "$KEEP_KEY" -eq 1 ]; then
-    [ -n "$(helper_id)" ] || die "there is no stopped helper for $INSTANCE; a new one needs a key (scripts/set_blender_helper_key.py)"
+    helper=$(helper_id)
+    [ -n "$helper" ] || die "there is no stopped helper for $INSTANCE; a new one needs a key (scripts/set_blender_helper_key.py)"
     check_network
-    check_members "$(helper_id)"
-    check_container "$(helper_id)"
+    check_members "$helper"
+    if require_one_helper "$helper"; then check_container "$helper"; fi
     [ "${#FAULTS[@]}" -eq 0 ] || die "the stopped helper or its network is not as it should be; it was not started"
-    docker start "$(helper_id)" >/dev/null
+    docker start "$helper" >/dev/null
   else
     make_network
+    helper=$(helper_id)
+    # What a start that was cut off left behind. Neither of the two can stay: only the new key fits what the app gets.
+    if [ "$(grep -c . <<< "$helper")" -gt 1 ]; then docker rm -f $helper >/dev/null; fi
     compose "$NETWORK" up -d --pull never --no-build --force-recreate "$SERVICE" >&2 || die "the helper did not start"
   fi
   wait_until_ready "$(helper_id)"
@@ -246,19 +258,20 @@ cmd_check() {
 
 cmd_stop() {
   read_options stop "$@"
-  local helper id others=""
+  local helper own id others=""
   helper=$(helper_id)
   if [ "$REMOVE" -eq 0 ]; then
     [ -n "$helper" ] || die "there is no helper for $INSTANCE"
-    docker stop "$helper" >/dev/null
+    docker stop $helper >/dev/null
     finish stop
     return 0
   fi
+  own=$(helper_id; container_of "$NETWORK-compare")
   for id in $(docker ps -aq --no-trunc --filter "network=$NETWORK"); do
-    if [ "$id" != "$helper" ]; then others+=" $(name_of "$id")"; fi
+    if ! grep -qxF "$id" <<< "$own"; then others+=" $(name_of "$id")"; fi
   done
   [ -z "$others" ] || die "the network is still used by$others: delete that first. Nothing was removed"
-  if [ -n "$helper" ]; then docker rm -f "$helper" >/dev/null; fi
+  if [ -n "$own" ]; then docker rm -f $own >/dev/null; fi
   if docker network inspect "$NETWORK" >/dev/null 2>&1; then docker network rm "$NETWORK" >/dev/null; fi
   finish stop
 }

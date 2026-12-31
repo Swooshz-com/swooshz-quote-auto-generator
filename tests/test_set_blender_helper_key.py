@@ -203,6 +203,8 @@ class SetKeyTests(unittest.TestCase):
         with mock.patch.object(helper_key.secrets, "token_urlsafe", return_value="planted-key-" + "k" * 52):
             self.run_it()
         self.assertIn("blender_helper_host: fault: no room [key]", self.said)
+        # The same command would only end there again, until that fault is put right.
+        self.assertIn("If a line above names a fault, put that right first. Run the same command again", self.said)
         self.assertNotIn("planted-key", self.said)
 
     def test_the_plan_and_a_wrong_input_call_nothing(self):
