@@ -2,16 +2,17 @@
 // Remote checks for the internal redeploy rehearsal and the live read-only check.
 // Run order and setup: docs/internal-uat-coolify-deploy.md, "Internal redeployment flow".
 //
-//   node scripts/rehearsal-check.mjs --profile seed|verify|reopen|live-readonly
+//   node scripts/rehearsal-check.mjs --profile seed|verify|reopen|design-file|live-readonly
 //        --base-url https://<host> --result <file.json>
 //        [--seed-file <seed result.json>] [--asset-out <app.js file>] [--no-ai]
+//        [--design-file <made-up booth.blend> [--helper-off]]
 //        [--ai-ok --ai-ledger <run ledger.json> [--ai-cap-usd 1]]
 //        [--manifest deploy/rehearsal/live-cases.json [--targets-out <file.json> [--targets-only]]
 //         [--download-files --live-quotes <targets file> [--click-budget] | --expect-files <Pass A result.json>]]
 //        [--db-guard <rehearsal_database_url.py set-service record.json>]
 //        [--allow-loopback-http [--file-storage]]
 //
-// Database guard: a writing profile (seed, verify, reopen) on any non-loopback
+// Database guard: a writing profile (seed, verify, reopen, design-file) on any non-loopback
 // host, and every run on the copy of live (a host that says rehearsal-copy),
 // needs --db-guard: the record of scripts/rehearsal_database_url.py set-service
 // for the service under test (the first label of --base-url), passed and at most
@@ -27,6 +28,16 @@
 // --ai-ok and a ledger file shared by every check in the run; the run stops
 // before a call that could pass the cap (at most US$1, scripts/lib/ai-budget.mjs).
 // verify --no-ai needs neither.
+//
+// design-file sends a made-up .blend as staff do: added on Upload of a new quote, saved and analysed (one paid analysis). It
+// fails unless the app said that it was reading the 3D file and gives the booth the size it has. --design-file is the
+// models/booth.blend of the helper's build. The analysis has as long as the app gives its 3D helper, on top of the time of
+// an analysis of a picture; an analysis without a 3D file keeps its own limit. When the page takes no 3D files, the result is
+// "not_tested", never a pass, and the exit code is 3.
+// --helper-off first does the same without the helper: a .blend must be refused in the app's own words, unpaid, and a picture
+// analysed (a second paid analysis). Stopping and starting the helper stays the operator's: the script says when, and goes on
+// at Enter or at the file it names. A run that ends in between says helper_left_off. Live has no such case: like every writing
+// profile, this one refuses a live host.
 // live-readonly with --manifest is the live-data walk (Pass A on the copy of
 // live, Pass B on live): it reopens the manifest quotes and the newest quotes
 // the login owns, checks their files, blocks, booth box and quantity boxes,
@@ -83,8 +94,10 @@ import { signIn } from "./internal-password-browser-test.mjs";
 import { pdfFontNames, unexpectedPdfFonts, validatePdf, validateXlsx } from "./lib/artifact-checks.mjs";
 import { AI_CAP_MAX_USD, AI_PRICING_ENRICHMENT_USD, AiCapError, loadBudget, reportedUsd, saveBudget } from "./lib/ai-budget.mjs";
 import { copyTargets, derivedReasons, listedOnCopy, ManifestError, MAX_CANDIDATES, targetsDocument, validateManifest, walkTargets } from "./lib/live-cases.mjs";
+import { DesignFile, DesignFileError, HELPER_DOWN, measuredBooth, NOT_SWITCHED_ON, pageTakesDesigns, READING_STAGE } from "./lib/design-file.mjs";
 import { showDrawnBooth } from "./lib/drawn-booth.mjs";
 import { saysGone } from "./lib/live-run-answer.mjs";
+import { OperatorError, OperatorSteps } from "./lib/operator-step.mjs";
 import { LINE_SAVE_ROUTE, WHOLE_QUOTE_SAVE_ROUTE, openedDraftLimit, probeOpenQuote, quoteSavePost } from "./lib/basis-click-probe.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -99,11 +112,11 @@ const RESULT_SCHEMA = "sqag-rehearsal-check/v1";
 // What a walk keeps of each file for the comparison of Pass B with Pass A. Raise it when exportFacts or the comparison
 // changes. A result without it was made by older scripts, some of which kept no hash of a file that is not offered.
 export const COMPARISON_FORMAT = 1;
-const PROFILES = ["seed", "verify", "reopen", "live-readonly"];
-const VALUE_FLAGS = new Set(["--profile", "--base-url", "--result", "--seed-file", "--asset-out", "--manifest", "--targets-out", "--ai-ledger", "--ai-cap-usd", "--expect-files", "--live-quotes", "--db-guard"]);
+const PROFILES = ["seed", "verify", "reopen", "design-file", "live-readonly"];
+const VALUE_FLAGS = new Set(["--profile", "--base-url", "--result", "--seed-file", "--asset-out", "--manifest", "--targets-out", "--ai-ledger", "--ai-cap-usd", "--expect-files", "--live-quotes", "--db-guard", "--design-file"]);
 const BOOLEAN_FLAGS = new Map([
   ["--no-ai", "noAi"], ["--allow-loopback-http", "allowLoopbackHttp"], ["--file-storage", "fileStorage"],
-  ["--ai-ok", "aiOk"], ["--targets-only", "targetsOnly"], ["--download-files", "downloadFiles"], ["--click-budget", "clickBudget"],
+  ["--ai-ok", "aiOk"], ["--targets-only", "targetsOnly"], ["--download-files", "downloadFiles"], ["--click-budget", "clickBudget"], ["--helper-off", "helperOff"],
 ]);
 const REHEARSAL_LOGIN_ENV = { email: "SQAG_REHEARSAL_LOGIN_EMAIL", password: "SQAG_REHEARSAL_LOGIN_PASSWORD" };
 const LIVE_LOGIN_ENV = { email: "SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL", password: "SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD" };
@@ -132,6 +145,9 @@ const STAMP_LABEL = "Company stamp";
 const QUOTE_SAVE_WINDOW_MS = 60000;
 const TERMINAL = ["completed", "degraded", "needs_review", "blocked", "failed"];
 const AI_DRAFT_TIMEOUT_MS = 240000;
+const IMAGE_ANALYSIS = "AI image analysis";
+const DESIGN_ANALYSIS = "AI analysis of a 3D file";
+const HELPER_STEPS = { stopped: "helper-stopped", started: "helper-started" };
 const GENERATION_TIMEOUT_MS = 120000;
 const SAVE_TIMEOUT_MS = 30000;
 // How long a step of the page may wait for the app's answer to its save before it counts as stuck. A slow server still
@@ -192,6 +208,7 @@ export function parseArgs(argv, env = process.env) {
   if (["verify", "reopen"].includes(options.profile) && !options.seedFile) throw new UsageError(`--seed-file is required for ${options.profile}`);
   if (options.fileStorage && !options.allowLoopbackHttp) throw new UsageError("--file-storage is only for a loopback test server");
   checkWalkFlags(options);
+  checkDesignFlags(options);
   checkAiFlags(options);
   options.baseUrl = checkBaseUrl(options.baseUrl, options.profile, options.allowLoopbackHttp, env);
   checkWalkHost(options);
@@ -228,6 +245,14 @@ function checkWalkFlags(options) {
   if (options.liveQuotes && !options.downloadFiles) throw new UsageError("--live-quotes is for Pass A only (live-readonly with --download-files)");
   if (options.clickBudget && !(walk && options.downloadFiles)) {
     throw new UsageError("--click-budget is for Pass A only (live-readonly with --download-files on the copy of live)");
+  }
+}
+
+function checkDesignFlags(options) {
+  if (options.profile === "design-file") {
+    if (!options.designFile) throw new UsageError("profile design-file needs --design-file <the made-up booth.blend>");
+  } else if (options.designFile || options.helperOff) {
+    throw new UsageError("--design-file and --helper-off are for profile design-file only");
   }
 }
 
@@ -283,18 +308,18 @@ export async function readDbGuard(file, baseUrl, now = Date.now()) {
 
 // Paid AI runs only with the owner's OK and a run ledger, refused before any request.
 export function aiNeeded(options) {
-  return options.profile === "seed" || (options.profile === "verify" && !options.noAi);
+  return ["seed", "design-file"].includes(options.profile) || (options.profile === "verify" && !options.noAi);
 }
 
 function checkAiFlags(options) {
   const needed = aiNeeded(options);
   if (!needed) {
     if (options.aiOk || options.aiLedger || options.aiCapUsd) {
-      throw new UsageError(`--ai-ok, --ai-ledger and --ai-cap-usd are only for paid AI runs (seed, verify without --no-ai)`);
+      throw new UsageError(`--ai-ok, --ai-ledger and --ai-cap-usd are only for paid AI runs (seed, design-file, verify without --no-ai)`);
     }
     return;
   }
-  if (!options.aiOk) throw new UsageError(`profile ${options.profile} can make paid AI calls: add --ai-ok (the owner's OK) and --ai-ledger, or use --no-ai`);
+  if (!options.aiOk) throw new UsageError(`profile ${options.profile} can make paid AI calls: add --ai-ok (the owner's OK) and --ai-ledger${options.profile === "verify" ? ", or use --no-ai" : ""}`);
   if (!options.aiLedger) throw new UsageError("--ai-ok needs --ai-ledger <file> shared by every check in the run");
   const cap = options.aiCapUsd === undefined ? AI_CAP_MAX_USD : Number(options.aiCapUsd);
   if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(String(options.aiCapUsd ?? cap)) || !(cap > 0) || cap > AI_CAP_MAX_USD) {
@@ -673,8 +698,9 @@ async function pressAndSave(run, button, there) {
   if (end !== "there") throw new Error(`${button} did not lead to ${there} (${end}). ${await stepBlockReason(run, before)}`);
 }
 
-// A new quote left on Upload: its booth render and its pricing reference.
-async function createQuoteDraft(run, images) {
+// A new quote with this file on Upload and its pricing reference, saved, with the app asking whether to start its analysis.
+// Returns where the run's saves stood before it.
+async function newQuoteAtStart(run, file) {
   const wait = quoteSaveWaitMs(run.trace.saveTimes, Date.now());
   if (wait > 0) {
     run.result.quote_save_waits_ms.push(wait);
@@ -686,17 +712,30 @@ async function createQuoteDraft(run, images) {
   await openDashboard(run);
   await page.locator("#newQuoteButton").click();
   await page.locator("#imageIntake").waitFor({ state: "visible", timeout: 15000 });
-  await page.locator("#imageInput").setInputFiles({ name: "rehearsal-booth-render.png", mimeType: "image/png", buffer: images.render });
-  await page.locator("#fileList .file-item").filter({ hasText: "rehearsal-booth-render.png" }).waitFor({ state: "visible", timeout: 15000 });
+  await page.locator("#imageInput").setInputFiles(file);
+  await page.locator("#fileList .file-item").filter({ hasText: file.name }).waitFor({ state: "visible", timeout: 15000 });
   await page.locator("#profileSelect").selectOption({ label: PACK_LABEL });
-  // Start Analysis saves the new quote and then asks; Cancel starts nothing, so no AI is called.
+  // Start Analysis saves the new quote and then asks.
   await pressAndSave(run, "#sideNextButton", "#analysisConfirmModal:not([hidden])");
-  await page.locator("#analysisConfirmCancelButton").click();
-  await pressAndSave(run, "#topbarBrandButton", "#quoteDashboardPanel.is-active");
-  // The page opens the dashboard only once the whole quote is saved: any save of this quote counts, and the server says what it holds.
+  return start;
+}
+
+// The quote a save of this run since `start` made: any of them counts.
+async function savedSince(run, start) {
   const saved = await waitUntil(() => [...run.trace.saves].reverse().find((item) => item.sequence > start && item.status === 200
     && item.body?.quote_session?.session_id), "the new quote's save", 30000);
-  const sessionId = saved.body.quote_session.session_id;
+  return saved.body.quote_session.session_id;
+}
+
+// A new quote left on Upload: its booth render and its pricing reference.
+async function createQuoteDraft(run, images) {
+  const start = await newQuoteAtStart(run, { name: "rehearsal-booth-render.png", mimeType: "image/png", buffer: images.render });
+  const page = run.page;
+  // Cancel starts nothing, so no AI is called.
+  await page.locator("#analysisConfirmCancelButton").click();
+  await pressAndSave(run, "#topbarBrandButton", "#quoteDashboardPanel.is-active");
+  // The page opens the dashboard only once the whole quote is saved, and the server says what it holds.
+  const sessionId = await savedSince(run, start);
   assert((await quoteSession(run, sessionId)).draft_files?.length === 1, "The new quote lost its booth render.");
   return sessionId;
 }
@@ -828,7 +867,7 @@ async function reopenQuote(run, sessionId) {
   await page.locator("#panel-analysis.is-active").waitFor({ state: "visible", timeout: 30000 });
 }
 
-async function waitForJob(run, type, fromIndex, timeoutMs) {
+export async function waitForJob(run, type, fromIndex, timeoutMs) {
   const job = await waitUntil(() => run.trace.jobs.slice(fromIndex).find((item) => item.type === type), `the ${type} job`, 30000);
   assert(job.status === 202, `The ${type} job was refused (HTTP ${job.status}).`);
   return waitUntil(() => job.polls.find((poll) => TERMINAL.includes(poll?.status)), `the ${type} job result`, timeoutMs).catch((error) => {
@@ -989,16 +1028,16 @@ export function analysisFailure(job) {
   if (job?.status === "completed" && !notUsable) return null;
   const aiAnswer = answer.reason_code === "no_quote_basis" ? "nothing_to_quote" : notUsable ? "not_usable" : "not_an_ai_answer";
   const reference = /^ERR-[0-9A-F]{8}$/.test(answer.error_reference) ? answer.error_reference : null;
-  const error = new Error(`AI image analysis ended ${job?.status || "without a result"}: ${aiAnswer}${reference ? ` (${reference})` : ""}.`);
+  const error = new Error(`The AI analysis ended ${job?.status || "without a result"}: ${aiAnswer}${reference ? ` (${reference})` : ""}.`);
   return Object.assign(error, { stepFacts: { ai_answer: aiAnswer, error_reference: reference } });
 }
 
 // Books what the analysis cost, then fails the step if it gave no usable basis. A refused analysis can also come back
 // without a cost: that error stops later paid calls, and it still says how the analysis itself ended.
-export function settleAnalysis(budget, usd, { job = null, error = null }) {
+export function settleAnalysis(budget, usd, { job = null, error = null }, label = IMAGE_ANALYSIS) {
   const failure = error ? Object.assign(error, { stepFacts: analysisFailure(null).stepFacts }) : analysisFailure(job);
   try {
-    budget.record("AI image analysis", usd, "quote ai_spend");
+    budget.record(label, usd, "quote ai_spend");
   } catch (capError) {
     if (!failure) throw capError;
     throw Object.assign(new AiCapError(`${capError.message}. ${failure.message}`), { stepFacts: failure.stepFacts });
@@ -1006,22 +1045,95 @@ export function settleAnalysis(budget, usd, { job = null, error = null }) {
   if (failure) throw failure;
 }
 
-async function aiAnalysis(run, images) {
-  const sessionId = await createQuoteDraft(run, images);
-  await reopenQuote(run, sessionId).catch(() => {});
-  const jobsBefore = run.trace.jobs.length;
-  run.budget.admit("AI image analysis");
-  // The same app function the analysis Start button calls.
-  await run.page.evaluate(() => confirmStartAnalysis("standard"));
-  const ended = await waitForJob(run, "draft", jobsBefore, AI_DRAFT_TIMEOUT_MS).then((job) => ({ job }), (error) => ({ error }));
-  // The quote's own spend record, whether or not the job finished.
-  const spent = await quoteSession(run, sessionId).then((value) => reportedUsd(value.ai_spend?.total), () => null);
-  settleAnalysis(run.budget, spent, ended);
+// How long an analysis may take. The app reads a 3D file before it asks the AI, so that time comes on top.
+export const analysisLimitMs = (design = null) => AI_DRAFT_TIMEOUT_MS + (design?.readingMs ?? 0);
+
+// How the analysis just started ended, as settleAnalysis takes it, and what the quote's own spend record says of it, whether
+// or not it finished.
+async function analysisEnd(run, sessionId, jobsBefore, limitMs) {
+  const ended = await waitForJob(run, "draft", jobsBefore, limitMs).then((job) => ({ job }), (error) => ({ error }));
+  const usd = await quoteSession(run, sessionId).then((value) => reportedUsd(value.ai_spend?.total), () => null);
+  return { ended, usd };
+}
+
+async function savedBasis(run, sessionId) {
   const readback = await waitUntil(async () => {
     const value = await quoteSession(run, sessionId);
     return (value.draft_state?.quoteBasisSections || []).length > 0 ? value : null;
   }, "the AI basis to be saved", 30000);
   return { basis_sections: readback.draft_state.quoteBasisSections.length, ai_usd: run.budget.entries.at(-1).usd };
+}
+
+async function aiAnalysis(run, images) {
+  const sessionId = await createQuoteDraft(run, images);
+  await reopenQuote(run, sessionId).catch(() => {});
+  const jobsBefore = run.trace.jobs.length;
+  run.budget.admit(IMAGE_ANALYSIS);
+  // The same app function the analysis Start button calls.
+  await run.page.evaluate(() => confirmStartAnalysis("standard"));
+  const { ended, usd } = await analysisEnd(run, sessionId, jobsBefore, analysisLimitMs());
+  settleAnalysis(run.budget, usd, ended);
+  return savedBasis(run, sessionId);
+}
+
+// The made-up 3D file on a new quote, sent and analysed from the one page, as staff do.
+async function sendDesign(run) {
+  const { design } = run.options;
+  const start = await newQuoteAtStart(run, design.fresh());
+  const sessionId = await savedSince(run, start);
+  const jobsBefore = run.trace.jobs.length;
+  run.budget.admit(DESIGN_ANALYSIS);
+  await run.page.locator("#analysisConfirmStartButton").click();
+  const { ended, usd } = await analysisEnd(run, sessionId, jobsBefore, analysisLimitMs(design));
+  const polls = run.trace.jobs.slice(jobsBefore).find((job) => job.type === "draft")?.polls ?? [];
+  return { sessionId, ended, usd, saidReading: polls.some((poll) => poll?.stage === READING_STAGE) };
+}
+
+async function designAnalysis(run) {
+  const { sessionId, ended, usd, saidReading } = await sendDesign(run);
+  // The app's own words for staff on a 3D file it could not use: one of its fixed sentences.
+  const words = ended.job?.result?.limit_message;
+  if (words) run.result.app_said = scrub(words);
+  settleAnalysis(run.budget, usd, ended, DESIGN_ANALYSIS);
+  assert(saidReading, "The analysis ended, but never said that it was reading the 3D file.");
+  const booth = measuredBooth(ended.job.result?.design_model);
+  return { ...await savedBasis(run, sessionId), booth };
+}
+
+// Without the helper: the app's own words, on the page too, and nothing paid.
+async function refusedDesign(run) {
+  const { ended, usd } = await sendDesign(run);
+  run.budget.record(DESIGN_ANALYSIS, usd, "quote ai_spend");
+  if (ended.error) throw ended.error;
+  const { job } = ended;
+  assert(job.status === "failed", `The analysis of the 3D file ended ${job.status}, so the helper still answered. Was the helper of this very app stopped?`);
+  assert(job.result?.limit_message === HELPER_DOWN, `The app refused the 3D file in other words: ${job.result?.limit_message || "none"}`);
+  assert(usd === 0, `The refused analysis cost US$${usd}.`);
+  await run.page.locator("#stepMessagePopup:not([hidden])").filter({ hasText: HELPER_DOWN }).waitFor({ state: "visible", timeout: 30000 });
+  return { ai_usd: usd };
+}
+
+async function designFileProfile(run, fixture) {
+  const { helperOff, operator } = run.options;
+  await openDashboard(run);
+  if (!await pageTakesDesigns(run.page)) {
+    run.skip("3D file", NOT_SWITCHED_ON);
+    run.result.not_tested = [NOT_SWITCHED_ON];
+    return;
+  }
+  await run.step("pricing reference", () => seedPricingPack(run, fixture));
+  if (helperOff) {
+    const images = await syntheticImages(run.context);
+    await run.step("operator stops the 3D helper", () => {
+      run.result.helper_left_off = true;
+      return operator.wait(HELPER_STEPS.stopped, "Stop the 3D helper of this test app now.");
+    });
+    await run.step("3D file refused without the helper", () => refusedDesign(run));
+    await run.step("AI image analysis without the helper", () => aiAnalysis(run, images));
+    await run.step("operator starts the 3D helper", () => operator.wait(HELPER_STEPS.started, "Start the 3D helper of this test app again, with the key it has, and wait until its check passes."));
+    delete run.result.helper_left_off;
+  }
+  await run.step("AI analysis of a 3D file", () => designAnalysis(run));
 }
 
 // The browser half of the read-only guard: only reads and the sign-in form go
@@ -1525,19 +1637,21 @@ export async function runChecks(options, playwright) {
           excel_only_session_id: excelOnly.sessionId,
           excel_only_xlsx_sha256: excelOnly.artifacts.xlsx_sha256,
         };
+      } else if (options.profile === "design-file") {
+        await designFileProfile(run, fixture);
       } else {
         const seed = await readSeed(options.seedFile);
         await reopenSeed(run, seed);
         if (options.profile === "verify") {
           const images = await syntheticImages(run.context);
           await newGeneratedQuote(run, images, fixture, "new quote");
-          if (options.noAi) run.skip("AI image analysis", "--no-ai");
-          else await run.step("AI image analysis", () => aiAnalysis(run, images));
+          if (options.noAi) run.skip(IMAGE_ANALYSIS, "--no-ai");
+          else await run.step(IMAGE_ANALYSIS, () => aiAnalysis(run, images));
         }
         await run.step("served app.js", () => capturedAppJs(run));
       }
     }
-    run.result.result = "pass";
+    run.result.result = run.result.not_tested ? "not_tested" : "pass";
   } catch (error) {
     run.result.result = "fail";
     if (!run.result.steps.some((entry) => entry.status === "fail")) run.result.error = scrub(error);
@@ -1610,6 +1724,11 @@ export async function loadRunInputs(options) {
     const missing = options.manifestIds.ids.filter((id) => !options.expectedFiles.has(id));
     if (missing.length) throw new UsageError(`--expect-files lacks ${missing.length} picked quote(s): ${missing.join(", ")}`);
   }
+  if (options.designFile) options.design = await DesignFile.read(options.designFile);
+  if (options.helperOff) {
+    options.operator = new OperatorSteps(options.result);
+    await options.operator.requireUnanswered(Object.values(HELPER_STEPS));
+  }
   if (aiNeeded(options)) options.budget = await loadBudget(options.aiLedger, { ok: options.aiOk, capUsd: options.aiCapUsd });
   return options;
 }
@@ -1620,7 +1739,7 @@ async function main(argv) {
     options = parseArgs(argv);
     await loadRunInputs(options);
   } catch (error) {
-    if (error instanceof UsageError || error instanceof ManifestError || error instanceof AiCapError) {
+    if ([UsageError, ManifestError, AiCapError, DesignFileError, OperatorError].some((kind) => error instanceof kind)) {
       console.error(`rehearsal-check: ${error.message}`);
       return 2;
     }
@@ -1633,8 +1752,10 @@ async function main(argv) {
   const savedThere = result.saved_on_copy?.length ? { saved_on_copy: result.saved_on_copy } : {};
   if (options.budget) await saveBudget(options.aiLedger, options.budget);
   await fs.writeFile(options.result, JSON.stringify(result, null, 2) + "\n", "utf8");
-  console.log(JSON.stringify({ profile: result.profile, result: result.result, steps: result.steps.length, ...compared, ...savedThere }));
-  return result.result === "pass" ? 0 : 1;
+  console.log(JSON.stringify({ profile: result.profile, result: result.result, steps: result.steps.length, ...compared, ...savedThere,
+    ...Object.fromEntries(["not_tested", "helper_left_off"].filter((key) => key in result).map((key) => [key, result[key]])) }));
+  if (result.helper_left_off) console.error("rehearsal-check: the 3D helper of this test app may still be stopped. Start it again.");
+  return { pass: 0, not_tested: 3 }[result.result] ?? 1;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
