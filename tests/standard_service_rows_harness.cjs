@@ -256,6 +256,11 @@ for (const step of input.steps) {
     changeOutputRow(index, atListPrice(row));
     if (line) state.lineItems = state.lineItems.map((entry) => (entry === line ? outputRowsToLineItems([atListPrice(outputRowFromLineItem(line))])[0] : entry));
   }
+  if (step.refused) { // Confirm refused these lines: { text, clash: the item and words that do not fit, if any, out: X'd since }
+    const refusedLines = step.refused.map((line, index) => ({ id: "refused-" + index, ...line }));
+    state.quoteBasisSections = [{ id: "refused", title: "Refused", lines: refusedLines.map(({ id, text, out }) => ({ id, text, tag: out ? "Exclude" : "Include" })) }];
+    said = [refusedReinclusionsMessage(new Map(refusedLines.map(({ id, text, clash }) => [id, { text, clash }])))];
+  }
   if (step.included !== undefined) applyOutputIncludedAction({ dataset: { outputRow: String(step.included) } });
   const errorsAfterStep = [...state.outputErrors];
   steps.push({ ...view(), offers, said: [...said], output: step.output ? { errors_after_step: errorsAfterStep, ...outputView() } : undefined });
