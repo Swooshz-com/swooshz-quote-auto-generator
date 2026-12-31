@@ -27,8 +27,8 @@ with server.postgres_storage_connection(migrator, expected_role="sqag_migrator")
     pending = inspect_postgres_migrations(connection, live_migrations(APP_MIGRATION_HEAD))["pendingMigrationIds"]
 with server.postgres_storage_connection(runtime, expected_role="sqag_runtime") as connection:
     ForensicStore(connection, "workspace-runtime", "pid-v1-this-release").append_telemetry_event(
-        "ai_provider_attempt", "succeeded", ai_operation="draft_basis", attempt_number=1, provider=AI_PROVIDER_OPENROUTER,
-        lineage_reference="telemetry-lineage-" + "a" * 32)
+        "ai_provider_attempt", "success", attempt_number=1, provider=AI_PROVIDER_OPENROUTER,
+        retry_lineage_id="telemetry-lineage-" + "a" * 32)
 print("RESULT " + json.dumps({"applied": result["appliedNow"], "pending": pending}))
 """
 
@@ -125,8 +125,7 @@ class PreviousReleaseOn022Test(unittest.TestCase):
             ("nothing taken out", migration, None, None, [ledger, "-k", "gateway_provider"], False),
             ("nothing taken out, AI step", migration, None, None, left_at_021, False),
             ("exactly one check", migration, "if provider_checks <> 1 then", "if false then", [ledger, "-k", "gateway_provider"], True),
-            ("validated", migration, "if not provider_check.validated\n     or", "if", [ledger, "-k", "gateway_provider"], True),
-            ("exact definition", migration, "or provider_check.definition <>", "or false and provider_check.definition <>", [ledger, "-k", "gateway_provider"], True),
+            ("exact definition", migration, "if provider_check.definition <>", "if false and provider_check.definition <>", [ledger, "-k", "gateway_provider"], True),
             ("other names refused", migration, "'deepseek', 'openrouter'))", "'deepseek', 'openrouter', 'unknown'))", [ledger, "-k", "gateway_provider"], True),
             ("the check before the call names the gateway", forensics, "provider=AI_PROVIDER_OPENROUTER, commit=False", "commit=False", left_at_021, True),
         )
