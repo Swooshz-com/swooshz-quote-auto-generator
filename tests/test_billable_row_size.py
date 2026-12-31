@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -864,6 +865,20 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                         kept.append(line)
         shown = run_harness(self, {"output_rows": [], "lines": [], "summaries": [], "read_lines": kept})["read_lines"]
         self.assertEqual([line["text"] for line in shown], [line["text"] for line in kept])
+
+    def test_many_blank_lines_in_a_reply_never_stall_the_server(self):
+        # The time once grew with the cube of the blank lines: 400 took seconds, and nobody else was served meanwhile.
+        for blank_lines in (400, 2000):
+            text = "White door" + "\n" * blank_lines + "2 spare keys"
+            started = time.perf_counter()
+            self.assertEqual(webapp.basis_text_of_one_line(text), text)
+            self.assertLess(time.perf_counter() - started, 0.5, blank_lines)
+            self.assertEqual(webapp.basis_text_of_one_line(f"White door{chr(10) * blank_lines}note: keys"), "White door, note: keys")
+        door = {"id": "n1", "tag": "Include", "text": "Synthetic door", "quantity": 1, "unit": "nos", "confidence": 60}
+        started = time.perf_counter()
+        line = self.revise(door, "make it white, with spare keys", "White synthetic door" + "\n" * 1900 + "with spare keys")
+        self.assertLess(time.perf_counter() - started, 5)
+        self.assertEqual((line["text"].split(), line["quantity"]), ("White synthetic door with spare keys".split(), 1))
 
     def test_an_hour_is_never_the_size_of_a_line(self):
         """On any line, however the time is written (#334 row 61). A size asked for beside it still counts."""

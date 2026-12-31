@@ -6495,7 +6495,9 @@ BASIS_DECISION_TAG = r"(Include|Confirm|Custom|Manual|Extra|Needs Pricing|Exclud
 def basis_text_of_one_line(text: str) -> str:
     """The text with no tag word that starts a line of its own (`split_basis_decision_text`): "White door; note: 2 spare
     keys" reads "White door, note: 2 spare keys"."""
-    return re.sub(rf"\s*[;\n]\s*(?={BASIS_DECISION_TAG})", ", ", text, flags=re.IGNORECASE)
+    # A match starts only where a run of blank space does, so hundreds of blank lines are read once.
+    return re.sub(rf"(?<!\s)\s*(?:;\s*)?(?={BASIS_DECISION_TAG})",
+                  lambda gap: ", " if ";" in gap[0] or "\n" in gap[0] else gap[0], text, flags=re.IGNORECASE)
 
 
 def split_basis_decision_text(text: Any, default_tag: Any = "Confirm") -> list[dict[str, str]]:
