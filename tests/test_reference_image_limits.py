@@ -1101,7 +1101,6 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                 with self.assertRaises(server.OpenAIAnalysisError) as caught:
                     server.validate_draft_media(data_url(raw, "image/png"), upload=True)
                 self.assertEqual(caught.exception.diagnostics["request_validation_reason"], "media_decode_failed")
-                self.assertEqual(server.compressed_prompt_image_data_url(raw), "")
                 fixture = self.draft_fixture()
                 fixture.assert_rejected(fixture.payload(data_url(raw, "image/png")))
 
@@ -1119,7 +1118,6 @@ class ReferenceImageLimitsTest(unittest.TestCase):
             self.assertEqual(caught.exception.diagnostics["request_validation_reason"], "media_dimension_limit")
             with self.assertRaises(server.OpenAIAnalysisError):
                 server.validate_draft_media(data_url(over), header_only=True)
-            self.assertEqual(server.compressed_prompt_image_data_url(over), "")
         message = server.failed_result_payload("ERR-PROGRESSIVE", exception=caught.exception)["errors"][0]
         self.assertIn("40 megapixels for PNG, WebP and JPG that is progressive", message)
         # At the cap, and a baseline JPEG one pixel over it, still reach the AI shrunk.
@@ -1144,7 +1142,6 @@ class ReferenceImageLimitsTest(unittest.TestCase):
                     with self.assertRaises(server.OpenAIAnalysisError) as caught:
                         server.validate_draft_media(data_url(raw), **options)
                     self.assertEqual(caught.exception.diagnostics["request_validation_reason"], "media_dimension_limit")
-                self.assertEqual(server.compressed_prompt_image_data_url(raw), "")
         message = server.draft_failure_message(caught.exception.diagnostics)
         self.assertIn("40 megapixels for PNG, WebP and JPG that is progressive or saved in separate colour scans", message)
         at_cap = multi_scan_jpeg(8000, 5000)

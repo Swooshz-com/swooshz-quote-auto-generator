@@ -16,7 +16,7 @@ from unittest import mock
 from PIL import Image
 import pypdfium2 as pdfium
 
-from webapp import server
+from webapp import pdf_pages, server
 from tests.gateway_test_support import synthetic_configuration, json_response, FixtureHttpResponse
 from tests.gateway_test_support import install_mock_responses_transport
 from webapp.ai_gateway import OPENROUTER_RESPONSES_URL
@@ -157,7 +157,6 @@ class DraftRequestContractTest(unittest.TestCase):
         })))
         self.enterContext(mock.patch.object(server, "build_quote_draft_prompt", return_value="Synthetic prompt"))
         self.catalog = self.enterContext(mock.patch.object(server, "catalog_visual_image_entries_for_payload", return_value=[]))
-        self.real_pdf_pages = server.pdf_reference_page_images
         self.enterContext(mock.patch.object(server, "normalize_ai_draft", return_value={"ok": True}))
         response = json_response("openai/gpt-6.1-sol", {})
         self.send = self.enterContext(mock.patch.object(server.urllib.request, "urlopen", return_value=response))
@@ -239,6 +238,7 @@ class DraftRequestContractTest(unittest.TestCase):
         }
 
     def test_valid_exact_envelopes_and_media_order(self):
+        page_copy, = server.pdf_page_copies(base64.b64decode(self.pdf.partition(",")[2]), 1, pdf_pages.PdfWork(pdf_pages.FOR_AN_ANALYSIS))
         for urls in [(self.image,), (self.pdf,), (self.image, self.pdf), (self.pdf, self.image)]:
             with self.subTest(kinds=[url.split(";")[0] for url in urls]):
                 self.send.reset_mock()
@@ -254,9 +254,7 @@ class DraftRequestContractTest(unittest.TestCase):
                                 "Use these images for visual layout, labels, dimensions, and render details; "
                                 "the original PDF file remains attached for full document context."
                             )},
-                            {"type": "input_image", "image_url": self.real_pdf_pages(
-                                {"name": "synthetic.pdf", "data_url": url}, retain_debug=False,
-                            )[0]["data_url"], "detail": "high"},
+                            {"type": "input_image", "image_url": page_copy, "detail": "high"},
                         ])
                     else:
                         expected.append({"type": "input_image", "image_url": url, "detail": "high"})
@@ -599,17 +597,13 @@ class DraftRequestContractTest(unittest.TestCase):
         self.send.reset_mock()
         self.send.return_value = json_response("openai/gpt-6-astra", {})
         with mock.patch.object(server, "read_dotenv_value", side_effect=self.dotenv_reader(values)):
-            with mock.patch.object(server, "pdf_reference_page_images", wraps=self.real_pdf_pages):
-                with mock.patch.object(server, "persist_pdf_page_debug_images") as retain:
-                    body = self.capture(payload)
+            body = self.capture(payload)
         self.send.assert_called_once()
         self.assertEqual(body["model"], "openai/gpt-6-astra")
         self.assertEqual(body["reasoning"], {"effort": "high"})
         content = body["input"][0]["content"]
         self.assertEqual(content[1]["file_data"], pdf)
         self.assertEqual(sum(part["type"] == "input_image" for part in content), min(6, server.MAX_RENDERED_PDF_PAGES))
-        retain.assert_not_called()
-
 
     def test_deploy_missing_or_blank_settings_never_use_poisoned_dotenv(self):
         for mode, model_name, effort_name in (
@@ -1111,8 +1105,7 @@ class DraftRequestContractTest(unittest.TestCase):
             self.assertEqual(sum(part["type"] == "input_image" for part in parts), count)
             self.send.assert_called_once()
         length = len(base64.b64decode(self.image.split(",")[1]))
-        self.enterContext(mock.patch.object(server, "render_pdf_pages_with_pdfium",
-                                           return_value=[{"page": 1, "data_url": self.image}]))
+        self.enterContext(mock.patch.object(server, "pdf_page_copies", return_value=[self.image]))
         for limit in (length - 1, length, length + 1):
             for constant in ("MAX_RENDERED_PDF_PAGE_BYTES", "MAX_PRICING_REFERENCE_VISUAL_BYTES"):
                 self.catalog.return_value = [{"data_url": self.image}]
@@ -1188,8 +1181,7 @@ class DraftRequestContractTest(unittest.TestCase):
         page = self.image
         large_image = "data:image/png;base64," + "A" * (6 * len(page))
         references = self.payload(synthetic_pdf(48), *([large_image] * 7))["images"]
-        rendered = [{"page": number, "data_url": page} for number in range(1, 49)]
-        with (mock.patch.object(server, "render_pdf_pages_with_pdfium", return_value=rendered),
+        with (mock.patch.object(server, "pdf_page_copies", return_value=[page] * 48),
               mock.patch.object(server, "ai_image_copy_for_upload", return_value=large_image),
               mock.patch.object(server, "MAX_DRAFT_BATCH_MEDIA_CHARS", len(large_image))):
             prepared = server.prepare_draft_media(references)
@@ -1208,14 +1200,14 @@ class DraftRequestContractTest(unittest.TestCase):
         self.send.assert_not_called()
 
     def test_failed_second_pdf_preflight_reports_only_source_and_page(self):
-        original = server.render_pdf_pages_with_pdfium
+        original = server.pdf_page_copies
 
-        def render(raw, name, max_pages, **options):
-            if name == "reference-2.pdf":
+        def draw(raw, max_pages, pdfs):
+            if max_pages < server.MAX_DRAFT_PDF_PAGES:  # the first file's pages are taken off
                 raise server.DraftBatchError("pdf_page_render", page=2)
-            return original(raw, name, max_pages, **options)
+            return original(raw, max_pages, pdfs)
 
-        with mock.patch.object(server, "render_pdf_pages_with_pdfium", side_effect=render):
+        with mock.patch.object(server, "pdf_page_copies", side_effect=draw):
             with self.assertRaises(server.DraftBatchError) as error:
                 self.capture(self.payload(synthetic_pdf(13), synthetic_pdf(2)))
         details = server.ai_error_log_details("err-0123456789ab", error.exception)
@@ -1268,14 +1260,6 @@ class DraftRequestContractTest(unittest.TestCase):
                 server.draft_quote_basis(self.payload("data:image/png;base64,ZmFrZQ=="))
             fallback.assert_not_called()
             self.send.assert_not_called()
-
-    def test_real_pdf_decode_without_debug_retention(self):
-        # Bypass only the rendering stub, never the network denial backstop.
-        with mock.patch.object(server, "persist_pdf_page_debug_images") as retain:
-            pages = self.real_pdf_pages({"name": "synthetic.pdf", "data_url": self.pdf}, max_pages=1, retain_debug=False)
-            self.assertEqual(len(pages), 1)
-            self.assertEqual(server.validate_draft_media(pages[0]["data_url"]), "image/jpeg")
-            retain.assert_not_called()
 
     def test_corrupt_complete_and_zero_page_pdfs_reject(self):
         corrupt = "data:application/pdf;base64," + base64.b64encode(b"%PDF-1.7\ncorrupt document\n%%EOF").decode("ascii")

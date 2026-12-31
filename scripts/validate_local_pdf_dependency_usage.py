@@ -17,17 +17,23 @@ SKIP_PATHS = {
     Path(__file__).resolve(),
 }
 
-PDF_LOCAL_FUNCTIONS = {
-    "ai_image_data_url_from_bytes",
-    "compressed_prompt_image_data_url",
-    "extract_pdf_embedded_page_images",
-    "pdf_reference_page_images",
-    "persist_pdf_page_debug_images",
-    "picture_in_srgb",
-    "pillow_image",
-    "prompt_image_data_url_from_pil",
-    "render_pdf_pages_with_pdfium",
+# Each file's functions that work on uploaded pictures and PDFs.
+PDF_LOCAL_FUNCTIONS_BY_FILE = {
+    ROOT / "webapp" / "server.py": {
+        "ai_image_data_url_from_bytes",
+        "picture_in_srgb",
+        "pillow_image",
+        "prompt_image_data_url_from_pil",
+    },
+    ROOT / "webapp" / "pdf_pages.py": {"answer_pdfs", "next_page"},
 }
+PDF_LOCAL_FUNCTIONS = set().union(*PDF_LOCAL_FUNCTIONS_BY_FILE.values())
+
+# In the app only this file may use pypdfium2, as a program of its own: a page being drawn inside the server cannot be
+# stopped, and holds up every other PDF.
+APP_ROOT = ROOT / "webapp"
+PDF_PROGRAM_SOURCE = APP_ROOT / "pdf_pages.py"
+PDF_PROGRAM_FUNCTION = "answer_pdfs"
 
 # Only this function may import or use Pillow's ImageCms, and only these parts of it: the rest reads the
 # computer's own screen settings or profile files.
@@ -131,6 +137,20 @@ def validate_colour_profile_use(path: Path, tree: ast.AST) -> list[str]:
     return errors
 
 
+def validate_pdf_program(path: Path, tree: ast.AST) -> list[str]:
+    """In the app, pypdfium2 is named only inside the one function that runs as a program of its own."""
+    if APP_ROOT not in path.parents:
+        return []
+    inside = {node for function in ast.walk(tree) if path == PDF_PROGRAM_SOURCE and isinstance(function, ast.FunctionDef)
+              and function.name == PDF_PROGRAM_FUNCTION for node in ast.walk(function)}
+    named = [node for node in ast.walk(tree) if node not in inside and (
+        isinstance(node, ast.Import) and any(alias.name.split(".")[0] == "pypdfium2" for alias in node.names)
+        or isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "pypdfium2"
+        or isinstance(node, ast.Constant) and node.value == "pypdfium2")]
+    return [f"{node_location(path, node)}: use pypdfium2 only in `{PDF_PROGRAM_FUNCTION}` of webapp/pdf_pages.py, which runs as "
+            "a program of its own; the server cannot stop a page it draws itself." for node in named]
+
+
 def validate_imports(path: Path, tree: ast.AST) -> list[str]:
     errors: list[str] = []
     colour_profile_code = colour_profile_nodes(path, tree)
@@ -198,10 +218,8 @@ def validate_local_functions(path: Path, tree: ast.AST) -> list[str]:
         for node in ast.walk(tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
-    if path == ROOT / "webapp" / "server.py":
-        missing = sorted(PDF_LOCAL_FUNCTIONS - set(functions))
-        for name in missing:
-            errors.append(f"{path.relative_to(ROOT)}: expected local PDF/Pillow function `{name}` was not found.")
+    for name in sorted(PDF_LOCAL_FUNCTIONS_BY_FILE.get(path, set()) - set(functions)):
+        errors.append(f"{path.relative_to(ROOT)}: expected local PDF/Pillow function `{name}` was not found.")
     for name in sorted(PDF_LOCAL_FUNCTIONS & set(functions)):
         errors.extend(validate_local_function(path, functions[name]))
     return errors
@@ -216,6 +234,7 @@ def main() -> int:
             errors.append(f"{path.relative_to(ROOT)}:{exc.lineno}: Python syntax error: {exc.msg}")
             continue
         errors.extend(validate_imports(path, tree))
+        errors.extend(validate_pdf_program(path, tree))
         errors.extend(validate_colour_profile_use(path, tree))
         errors.extend(validate_local_functions(path, tree))
 
