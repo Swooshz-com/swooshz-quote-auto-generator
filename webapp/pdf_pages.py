@@ -28,10 +28,7 @@ from typing import Any, Callable, Iterator
 MIB = 1024 * 1024
 COUNT_SECONDS = 10.0  # to open and count one PDF; an ordinary one takes well under a second
 PAGE_SECONDS = 60.0  # to draw one page; a dense plan of 650,000 strokes takes about 6 s on a desktop computer
-# A picture that finds no memory is left out of the page and PDFium says nothing. So a page passes only if this much of the
-# program's memory was free all the time it was drawn: more than PDFium takes in one piece for any colour picture it unpacks
-# whole (under 60,000,000 bytes, its kHugeImageSize; a larger one it reads line by line).
-FREE_BYTES = 64 * MIB
+WATCH_SECONDS = 0.005  # between two looks of a program at the memory it holds
 START_SECONDS = 60.0  # for the program to be ready, half a second on a quiet server; past that the server is at fault, not the file
 
 # What the two sides say to each other. The server asks: length of the PDF, most pages, long edge of the drawn pages
@@ -287,17 +284,18 @@ class PdfDrawing:
 # The program itself, from here on.
 
 
-def memory_was_short() -> bool:
-    """Whether less than FREE_BYTES was free at any moment so far. Linux keeps the most a program ever held, so memory that
-    was given back since does not hide it."""
+def end_when_over(memory_bytes: int) -> None:
+    """End the program as soon as it holds more memory than allowed, or when that cannot be told. Memory counts from the moment
+    it is asked for, before it is used. A limit of the system (RLIMIT_DATA) would refuse the memory instead, and PDFium then
+    leaves the picture out of the page without a word."""
     try:
-        import resource
-    except ImportError:
-        return False  # Windows: no limit, so nothing is refused
-    with open("/proc/self/status", encoding="ascii", errors="replace") as status:
-        held = {name: int(size.split()[0]) * 1024 for name, size in (line.split(":", 1) for line in status) if name.startswith("Vm")}
-    most_data = held["VmPeak"] - (held["VmSize"] - held["VmData"])  # the limit counts data only, not the program's code
-    return most_data + FREE_BYTES > resource.getrlimit(resource.RLIMIT_DATA)[0]
+        page_bytes = os.sysconf("SC_PAGE_SIZE")
+        with open("/proc/self/statm", "rb", buffering=0) as held:
+            while int(held.read().split()[5]) * page_bytes <= memory_bytes:
+                time.sleep(WATCH_SECONDS)
+                held.seek(0)
+    finally:
+        os._exit(1)
 
 
 def answer_pdfs(next_pdf: Callable[[], tuple[bytes, int, int]], answer: Callable[..., None]) -> None:
@@ -324,7 +322,6 @@ def answer_pdfs(next_pdf: Callable[[], tuple[bytes, int, int]], answer: Callable
             return
         answer(ANSWER.pack(True, pages, sizes_are_usable))
         for index in range(pages if admitted and long_edge else 0):
-            bitmap = None
             try:
                 page = document[index]
                 size = page.get_size()
@@ -335,10 +332,6 @@ def answer_pdfs(next_pdf: Callable[[], tuple[bytes, int, int]], answer: Callable
             except MemoryError:
                 raise
             except Exception:
-                pass
-            if memory_was_short():
-                raise MemoryError()
-            if bitmap is None:
                 answer(PAGE.pack(0, 0, 0))
                 break
             answer(PAGE.pack(bitmap.width, bitmap.height, bitmap.stride), bitmap.buffer)
@@ -369,16 +362,21 @@ def take_pdfs(source: Any, pdfs: queue.Queue) -> None:
         os._exit(1)
 
 
+PR_SET_DUMPABLE = 4  # from Linux's prctl.h
+
+
 def limit_program(memory_bytes: int, niceness: int) -> None:
-    """A small crafted file can unpack to gigabytes: here the program fails, not the server beside it."""
-    try:
-        import resource
-    except ImportError:
-        return  # Windows has neither; the app runs there only for development
+    """A small crafted file can unpack to gigabytes: here the program ends, not the server beside it."""
+    if sys.platform == "win32":
+        return  # has none of this; the app runs there only for development
+    import ctypes
+
+    # No crash dump: it would hold the staff's PDF. A core limit of 0 does not stop one that goes to a collecting program.
+    if ctypes.CDLL(None).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0):
+        raise OSError("crash dumps cannot be switched off")
+    # Started first, so it keeps the server's priority and gets its turn although the drawing keeps the processor busy.
+    threading.Thread(target=end_when_over, args=(memory_bytes,), daemon=True).start()
     os.nice(niceness)
-    most = resource.getrlimit(resource.RLIMIT_DATA)[1]
-    limit = memory_bytes if most == resource.RLIM_INFINITY else min(memory_bytes, most)
-    resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
 
 
 def main(memory_bytes: int, niceness: int) -> None:

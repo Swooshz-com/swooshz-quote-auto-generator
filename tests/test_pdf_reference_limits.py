@@ -143,6 +143,18 @@ def photo_board_pdf(in_form, on_page):
                      zlib.compress(bytes(colour) * 12_000_000, 1)) for colour in PHOTO_COLOURS[:count]]])
 
 
+def wall_graphic_pdf():
+    """One page with one photo: a wall graphic of 3 x 2.4 m at 100 dpi, 112 megapixels, as a progressive JPEG."""
+    packed = io.BytesIO()
+    Image.new("RGB", (11816, 9448), PHOTO_COLOURS[0]).save(packed, "JPEG", progressive=True)
+    return pdf_of([
+        b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 1200 1120]/Contents 4 0 R/Resources<</XObject<</I0 5 0 R>>>>>>",
+        pdf_stream(b"", b"q 1200 0 0 1120 0 0 cm /I0 Do Q\n"),
+        pdf_stream(b"/Type/XObject/Subtype/Image/Width 11816/Height 9448/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode",
+                   packed.getvalue())])
+
+
 def missing_photos(page_url, count):
     """The numbers of the photos that are not at their place in the picture of a photo board that the AI gets."""
     page = Image.open(io.BytesIO(base64.b64decode(page_url.partition(",")[2]))).convert("RGB")
@@ -492,20 +504,23 @@ class PdfReferenceLimitsTest(unittest.TestCase):
         self.assertEqual(caught.exception.diagnostics["batch_failure_reason"], "pdf_memory_limit")
 
     def test_a_page_of_many_photos_never_passes_with_a_photo_missing(self):
-        # PDFium keeps a photo of 12 megapixels unpacked in 36 MB. Ten fill the 384 MiB, and it leaves out the next without
-        # a word: so 12 on one page. Photos inside a form all stay until the page is closed: 6 fit there, 12 do not. The
-        # one after the form makes PDFium give that memory back, so at the end of the page there is room again.
-        # Windows has no limit: there every page is drawn whole.
-        for in_form, on_page, must_be_drawn in ((0, 12, True), (6, 0, True), (12, 0, False), (12, 1, False)):
-            with self.subTest(in_form=in_form, on_page=on_page):
+        # PDFium keeps a photo of 12 megapixels unpacked in 36 MB. Ten fill the 384 MiB, and where memory is refused it leaves
+        # out the next without a word: so 12 on one page. Photos inside a form all stay until the page is closed: 6 fit there,
+        # 12 do not. The one after the form makes PDFium give that memory back. The JPEG reader holds the wall graphic whole
+        # and asks for over 200 MiB of it in one piece. Windows has no limit: there every page is drawn whole.
+        for label, raw, photos, must_be_drawn in (
+                ("12 on the page", photo_board_pdf(0, 12), 12, True), ("6 in a form", photo_board_pdf(6, 0), 6, True),
+                ("12 in a form", photo_board_pdf(12, 0), 12, False), ("12 in a form, 1 after it", photo_board_pdf(12, 1), 13, False),
+                ("a wall graphic", wall_graphic_pdf(), 1, False)):
+            with self.subTest(label):
                 try:
-                    pages = server.pdf_page_copies(photo_board_pdf(in_form, on_page), 96, pdf_pages.PdfWork(pdf_pages.FOR_AN_ANALYSIS))
+                    pages = server.pdf_page_copies(raw, 96, pdf_pages.PdfWork(pdf_pages.FOR_AN_ANALYSIS))
                 except server.DraftBatchError as refused:
                     self.assertFalse(must_be_drawn)
                     self.assertEqual(refused.diagnostics["batch_failure_reason"], "pdf_memory_limit")
                     self.assertIn("too large or too detailed", server.draft_failure_message(refused.diagnostics))
                 else:
-                    self.assertEqual([missing_photos(page, in_form + on_page) for page in pages], [[]])
+                    self.assertEqual([missing_photos(page, photos) for page in pages], [[]])
 
     def test_a_page_that_takes_too_long_is_stopped_and_staff_read_why(self):
         with programs_started(), mock.patch.object(pdf_pages, "PAGE_SECONDS", 3), self.assertRaises(server.DraftBatchError) as caught:
@@ -787,8 +802,8 @@ class PdfReferenceLimitsTest(unittest.TestCase):
     def test_a_pdf_that_unpacks_to_gigabytes_ends_its_program_only(self):
         # One page, in an object stream packed twice over: 6 KB that unpack to 3 GiB.
         large = pdf_reference(packed_page_list_pdf(3 * 1024))
-        code = ("from webapp import pdf_pages; pdf_pages.limit_program(192 * pdf_pages.MIB, 0); bytearray(100 * pdf_pages.MIB); print('small')\n"
-                "bytearray(300 * pdf_pages.MIB); print('large')")
+        code = ("from webapp import pdf_pages; pdf_pages.limit_program(192 * pdf_pages.MIB, 0); bytearray(100 * pdf_pages.MIB); print('small', flush=True)\n"
+                "import time; large = bytearray(300 * pdf_pages.MIB); time.sleep(5); print('large')")
         completed = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual((completed.stdout, completed.returncode), ("small\n", 1), completed.stderr)
         with programs_started():
@@ -797,6 +812,25 @@ class PdfReferenceLimitsTest(unittest.TestCase):
             with self.assertRaises(server.DraftBatchError) as caught:
                 server.validate_draft_references({"images": [large]})
         self.assertEqual(caught.exception.diagnostics["batch_failure_reason"], "pdf_memory_limit")
+
+    @unittest.skipIf(sys.platform == "win32", "Windows has no limit; the app runs there only for development")
+    def test_a_program_that_cannot_tell_its_memory_ends(self):
+        for broken in ("os.sysconf", "builtins.open"):
+            code = (f"import time\nfrom unittest import mock\nfrom webapp import pdf_pages\nmock.patch({broken!r}, side_effect=OSError).start()\n"
+                    "pdf_pages.limit_program(192 * pdf_pages.MIB, 0); time.sleep(10); print('runs without a limit')")
+            with self.subTest(broken):
+                completed = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+                self.assertEqual((completed.stdout, completed.returncode), ("", 1), completed.stderr)
+
+    @unittest.skipIf(sys.platform == "win32", "Linux writes the dump")
+    def test_a_program_that_crashes_leaves_no_dump_with_the_pdf_in_it(self):
+        # Also where the host allows no dumps at all: there the limit for them cannot be raised.
+        for most in ("resource.getrlimit(resource.RLIMIT_CORE)[1]", "0"):
+            code = (f"import ctypes, resource\nresource.setrlimit(resource.RLIMIT_CORE, (0, {most}))\nfrom webapp import pdf_pages\n"
+                    "pdf_pages.limit_program(192 * pdf_pages.MIB, 0); PR_GET_DUMPABLE = 3; print(ctypes.CDLL(None).prctl(PR_GET_DUMPABLE, 0, 0, 0, 0))")
+            with self.subTest(most):
+                completed = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+                self.assertEqual((completed.stdout, completed.returncode), ("0\n", 0), completed.stderr)
 
     def assert_safe_counts(self, exception, *, pages):
         details = server.sanitize_log_value(server.ai_error_log_details("ERR-PDF-LIMIT", exception))
