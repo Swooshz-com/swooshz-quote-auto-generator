@@ -25893,8 +25893,8 @@ function typedPriceNames(rows, longest) {
   return namedInMessage(rows, (row) => `${shortRowWords(row, longest)} (${typedPriceText(row)})`);
 }
 
-function namedInMessage(rows, nameOf) {
-  return rows.slice(0, 20).map(nameOf).join(", ") + (rows.length > 20 ? ` and ${rows.length - 20} more` : "");
+function namedInMessage(rows, nameOf, most = 20) {
+  return rows.slice(0, most).map(nameOf).join(", ") + (rows.length > most ? ` and ${rows.length - most} more` : "");
 }
 
 function shortRowWords({ description = "" }, longest = 40) {
@@ -25924,22 +25924,44 @@ function refusedReinclusionLines(refused, clashingWords) {
     .map((line) => [line.id, { text: line.text, clash: clashingWords?.[line.id] || clashingWords?.[line.source_line_item_id] }]));
 }
 
+// How many names of each of its two lists the message of refused lines gives, so that its X stays on a phone's screen: five
+// together, as in quoteSessionDeleteNames, and fewer where they are long. A list that has names gives at least one.
+const REFUSED_LINES_NAMED = 5;
+const REFUSED_NAMES_LONGEST = 450;
+function refusedLinesNamed(clashing, others) {
+  let first = Math.min(clashing.length, REFUSED_LINES_NAMED - Math.min(others.length, 1));
+  let second = Math.min(others.length, REFUSED_LINES_NAMED - first);
+  const tooLong = () => [...clashing.slice(0, first), ...others.slice(0, second)].join("").length > REFUSED_NAMES_LONGEST;
+  while ((first > 1 || second > 1) && tooLong()) {
+    if (first >= second) first -= 1;
+    else second -= 1;
+  }
+  return [first, second];
+}
+
 // What the refused lines still need, or "" once each is excluded or its words changed, with Re say.
 function refusedReinclusionsMessage(refused) {
   const lines = (state.quoteBasisSections || []).flatMap((section) => section.lines || [])
     .filter((line) => refused.get(line.id)?.text === line.text && normalizeBasisTag(line.tag) !== "Exclude");
-  const clashing = lines.map((line) => refused.get(line.id).clash).filter(Boolean);
+  const clashing = lines.map((line) => refused.get(line.id).clash).filter(Boolean).map(clashingWordsText);
   const names = lines.filter((line) => !refused.get(line.id).clash).map((line) => `"${cleanCustomerQuoteLineText(line.catalog_description || line.text)}"`);
+  const [clashingNamed, othersNamed] = refusedLinesNamed(clashing, names);
   return [
-    clashing.length ? clashingWordsMessage(clashing) : "",
-    names.length ? `The old price could not be restored for ${names.join(", ")}. Exclude the line, or confirm again and enter its price in Output.` : "",
+    clashing.length ? clashingWordsMessage(clashing, clashingNamed) : "",
+    names.length ? `The old price could not be restored for ${namedInMessage(names, String, othersNamed)}. Exclude the line, or confirm again and enter its price in Output.` : "",
   ].filter(Boolean).join(" ");
 }
 
-function clashingWordsMessage(clashes) {
-  const joined = (parts, and) => [parts.slice(0, -1).join(", "), parts.at(-1)].filter(Boolean).join(and);
-  const said = joined(clashes.map(({ item, words }) => (
-    `${joined(words.map((word) => shortRowWords({ description: word })), " and ")} ${words.length === 1 ? "does" : "do"} not fit "${item}"`)), ", and ");
+function joinedInMessage(parts, and) {
+  return [parts.slice(0, -1).join(", "), parts.at(-1)].filter(Boolean).join(and);
+}
+
+function clashingWordsText({ item, words }) {
+  return `${joinedInMessage(words.map((word) => shortRowWords({ description: word })), " and ")} ${words.length === 1 ? "does" : "do"} not fit "${item}"`;
+}
+
+function clashingWordsMessage(clashes, most) {
+  const said = clashes.length > most ? namedInMessage(clashes, String, most) : joinedInMessage(clashes, ", and ");
   return clashes.length === 1
     ? `${said}, so its old price was not put back. Change the line with Re, exclude it, or confirm again and enter its price in Output.`
     : `${said}, so their old prices were not put back. Change the lines with Re, exclude them, or confirm again and enter their prices in Output.`;
