@@ -39,10 +39,12 @@ class LayoutChecks {
   }
 }
 
+// Starts each remark of the made-up price list. No template has this word, so a file that does shows a remark.
+const REMARK = "TESTREMARK";
 // The made-up price list: section, description, unit, cost, markup, remarks.
-export const PRICES = [["Flooring", "TEST needle punch carpet", "sqm", 10, 2, "carpet floor"], ["Flooring", "TEST raised platform", "sqm", 20, 2, "platform"],
-  ["Structure", "TEST painted back wall panel", "sqm", 30, 2, "wall partition"], ["Furniture", "TEST reception counter", "no", 100, 2, "counter desk"],
-  ["Electrical", "TEST LED arm light", "no", 15, 2, "light spotlight"], ["Graphics", "TEST printed graphic panel", "sqm", 25, 2, "graphic print"]];
+export const PRICES = [["Flooring", "TEST needle punch carpet", "sqm", 10, 2, `${REMARK} carpet floor`], ["Flooring", "TEST raised platform", "sqm", 20, 2, `${REMARK} platform`],
+  ["Structure", "TEST painted back wall panel", "sqm", 30, 2, `${REMARK} wall partition`], ["Furniture", "TEST reception counter", "no", 100, 2, `${REMARK} counter desk`],
+  ["Electrical", "TEST LED arm light", "no", 15, 2, `${REMARK} light spotlight`], ["Graphics", "TEST printed graphic panel", "sqm", 25, 2, `${REMARK} graphic print`]];
 const savedUnit = (unit) => (unit === "no" ? "nos" : unit); // The app's own word for it.
 const CSV = ["section,description,unit_hint,internal_cost,markup_multiplier,remarks", ...PRICES.map((row) => row.join(","))].join("\n");
 const CUSTOMER = { "#clientNameEditor": "TEST - live check, please ignore", "#clientAttentionEditor": "Test Team", "#clientTitleEditor": "Test Lead",
@@ -127,8 +129,15 @@ export class StepKit {
 // can never read PASS. A step returns what it saw, for the same reason.
 export const step = (seat, lines, name, run, { usd = 0, skips = "" } = {}) => ({ seat, lines: lines.split(" "), name, run, usd, skips });
 
-const OTHER_UNITS = /\bm2\b|m\u00b2|\bsq m\b/i;
+// What no customer's file may show, each in every form in which the app keeps or reads it: a square metre in another word than
+// sqm (normalize_pricing_unit in webapp/quote_engine.py), and the names of a price list's own columns, such as internal_cost.
+const OTHER_UNITS = /(?<![a-z])m2(?![a-z\d])|m\s*(?:\u00b2|\^\s*2)|\bsq(?:\.\s*|\s+)m\b|\bsq(?:uare|\.)?\s*met(?:re|er)s?\b/i;
+const INTERNAL_WORDS = /markup|(?<![a-z])cost(?![a-z])|supplier/i;
 const squash = (text) => String(text).replace(/\s+/g, "");
+// Finds words that a printed file may break up: up to three letters of the cell beside them can stand between two of theirs.
+const asLetters = (text, flags) => new RegExp([...squash(text)].map((letter) => letter.replace(/\W/, "\\$&")).join(".{0,3}"), flags);
+// Whether a file has words that must not be there, also in small letters: the app keeps a price list's words so too.
+const shows = (words, text) => asLetters(text, "i").test(squash(words));
 const amount = (card) => Number(card.replace(/[^0-9.]/g, ""));
 const bothSeats = (make) => ["admin", "staff"].flatMap(make);
 
@@ -204,13 +213,39 @@ function rowsAstray(rows, amounts, places) {
   }).length;
 }
 
-// The PDF's words have every amount and total as a whole amount: 234.50 is not in 1,234.50. Two rows of one amount need it
-// twice. They also have every row of Output, by the start of its words. A narrow column can break those over lines, with other
-// cells between them: such a row is still there if its amount is, or each word in its place, such as Included.
+// The amounts in a PDF's words, each as a whole one: 234.50 is not in 1,234.50.
+const printedAmounts = (words) => words.match(/\d[\d,]*\.\d{2}(?!\d)/g) ?? [];
+const asPrinted = (sum) => sum.toLocaleString("en-US", { minimumFractionDigits: 2 });
+
+// How many rows have no line of their own in the PDF, with the start of their words and their amount, or the words in its
+// place, such as Included. Whatever the template, the app puts these two on one line of the sheet, so words of the
+// template's own are no row. Nine letters fit its narrowest description. An amount shrunk to fit can be read as
+// a line just above or below, which then holds no row's start. A line counts for one row, and one that fits two rows goes to
+// the row that has no other.
+function rowsWithoutALine(rows, amounts, lines) {
+  const starts = rows.map(({ description }) => asLetters([...squash(description)].slice(0, 9).join("")));
+  const hasStart = (line) => starts.some((start) => start.test(squash(line)));
+  const withAmountLine = lines.map((line, at) => [line, ...[lines[at - 1], lines[at + 1]].filter((near) => near !== undefined && !hasStart(near))].join("\n"));
+  const hasAmount = (words, shown) => (/\d/.test(shown) ? printedAmounts(words).includes(asPrinted(amount(shown))) : squash(words).includes(squash(shown)));
+  const fits = rows.map((_, row) => [...lines.keys()].filter((at) => starts[row].test(squash(lines[at])) && hasAmount(withAmountLine[at], amounts[row])));
+  const rowOf = new Map();
+  const place = (row, tried) => fits[row].some((line) => {
+    if (tried.has(line)) return false;
+    tried.add(line);
+    if (rowOf.has(line) && !place(rowOf.get(line), tried)) return false;
+    rowOf.set(line, row);
+    return true;
+  });
+  return rows.filter((_, row) => !place(row, new Set())).length;
+}
+
+// The PDF's words, one line of it in each line, have every amount and total. Two rows of one amount need it twice. They also
+// have every row of Output, by the start of its words. A narrow column can break those over lines, with other cells between
+// them: such a row is still there if it has a line of its own.
 export function mustBeInThePdf(words, { rows, amounts, subtotal, total }, layout = new LayoutChecks({ runsTemplate: true })) {
-  const printed = words.match(/\d[\d,]*\.\d{2}(?!\d)/g) ?? [];
+  const printed = printedAmounts(words);
   const lost = (sums) => sums.filter((sum) => {
-    const at = printed.indexOf(sum.toLocaleString("en-US", { minimumFractionDigits: 2 }));
+    const at = printed.indexOf(asPrinted(sum));
     if (at >= 0) printed.splice(at, 1);
     return at < 0;
   }).length;
@@ -219,11 +254,9 @@ export function mustBeInThePdf(words, { rows, amounts, subtotal, total }, layout
   must(!gone, "the PDF does not show each row's amount", { rows: rows.length, missing: gone });
   const missing = rowsMissing(rows, words, 18);
   if (!missing) return;
-  const detail = { rows: rows.length, missing };
-  const left = words.split(/\s+/);
-  const inPlace = amounts.filter((sum) => !/\d/.test(sum)).flatMap((sum) => sum.trim().split(/\s+/));
-  must(inPlace.every((word) => { const at = left.indexOf(word); if (at >= 0) left.splice(at, 1); return at >= 0; }), "a row is missing from the PDF", detail);
-  layout.must(false, "the start of each row's words", "a row is missing from the PDF", detail);
+  const without = rowsWithoutALine(rows, amounts, words.split("\n"));
+  must(!without, "a row is missing from the PDF", { rows: rows.length, missing: without });
+  layout.must(false, "the start of each row's words", "a row is missing from the PDF", { rows: rows.length, missing });
 }
 
 // The subtotal is the sum of the rows, with nothing for one that is Included or priced later.
@@ -280,10 +313,8 @@ async function readExcel(app, bytes, { runsTemplate }) {
 // A file made for the customer holds the words that look like formulas as words, and nothing internal.
 function mustBeForCustomers(words, file, texts, layout) {
   const internal = `the ${file} shows something a customer must not see`;
-  // The price list's own remarks are in no template.
-  const remarks = PRICES.map((row) => row[5]).filter((remark) => remark.includes(" "));
-  must(!remarks.some((remark) => words.includes(remark)), internal);
-  layout.must(!OTHER_UNITS.test(words) && !/markup|\bcost\b|supplier/i.test(words), "no word that a customer must not see", internal);
+  must(!shows(words, REMARK), internal);
+  layout.must(!OTHER_UNITS.test(words) && !INTERNAL_WORDS.test(words), "no word that a customer must not see", internal);
   const missing = texts.filter((text) => !squash(words).includes(squash(text)));
   layout.must(!missing.length, "each typed text as it was typed", `the ${file} does not show what was typed as it was typed`, missing.length);
 }
@@ -605,7 +636,7 @@ const onFiles = (seat, which, texts = []) => [
     await app.idle();
     const layout = new LayoutChecks({ runsTemplate: Boolean(kit.have.tagged) });
     const { cells, words, formulas, rows, subtotal, total, later } = await readExcel(app, bytes, layout);
-    must(kit.have.typed !== id || !squash(words).includes(squash(LIGHT)), "the line with an X is in the Excel");
+    must(kit.have.typed !== id || !shows(words, LIGHT), "the line with an X is in the Excel");
     // Its formulas are sums of cells and a rate times a cell: no typed words among them.
     must(formulas.every(({ formula }) => /^=?(SUM\([A-Z\d:,]+\)|ROUND\([A-Z]+\d+\*[\d.]+,2\))$/.test(squash(formula))), "typed words became a formula", formulas.length);
     if (kit.have.tagged && kit.have.label) {
@@ -645,7 +676,7 @@ const onFiles = (seat, which, texts = []) => [
     const odd = unexpectedPdfFonts(await pdfFontNames(file));
     layout.must(!odd.length, "the fonts", "the PDF uses other fonts", odd);
     const seconds = Math.round((Date.now() - started) / 1000);
-    const words = (await app.readFile("pdf", bytes)).lines.join(" ");
+    const words = (await app.readFile("pdf", bytes)).lines.join("\n");
     // Without the words that look like formulas: one of them holds the template's label too.
     const printed = texts.reduce((left, text) => left.replaceAll(squash(text), "|"), squash(words));
     const shown = await onScreen(app);

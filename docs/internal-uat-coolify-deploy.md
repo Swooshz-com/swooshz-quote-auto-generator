@@ -1151,8 +1151,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      where the line, or the rest of it, last passed, normally the agent UAT (8.2)
      of this same release.
      **Never do a line by hand on live:** no guard is there, and the run has
-     already deleted its items. To have one run on live, give it a step, in this
-     release's steps file or in the script itself.
+     already deleted its items. The script keeps the steps it has (owner,
+     INT-SQAG-202701010001). Only this release's own UAT steps are added, in its
+     steps file.
    - **Made-up items only:** the run makes its own quotes, pricing reference,
      template and profile, named `TEST - live check` with the run's tag (the
      checklist's `UAT ...` names stand for these), and keeps a list of them.

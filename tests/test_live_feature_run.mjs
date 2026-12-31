@@ -23,13 +23,14 @@ import { OkLedger } from "../scripts/lib/live-run-ledger.mjs";
 import { OkError, readOkLine, ReleaseFiles, ReleaseOk } from "../scripts/lib/live-run-ok.mjs";
 import { AppPage } from "../scripts/lib/live-run-page.mjs";
 import { QuoteFlow } from "../scripts/lib/quote-flow-steps.mjs";
-import { CORE_STEPS, DELETE_STEPS, mustBeInThePdf, NotRun, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
+import { CORE_STEPS, DELETE_STEPS, mustBeInThePdf, NotRun, PRICES as LIST_PRICES, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 import { StepView } from "../scripts/lib/live-run-view.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
-import { isPass, liveFeatureRun, parseArgs, RUN_FILES, withoutPrivate } from "../scripts/live-feature-run.mjs";
+import { isPass, liveFeatureRun, parseArgs, RUN_FILES, whatIsLeft, withoutPrivate } from "../scripts/live-feature-run.mjs";
 import { UsageError } from "../scripts/rehearsal-check.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "live-run-"));
 test.after(() => fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 }));
 
@@ -109,6 +110,8 @@ const refused = async (run, ...request) => {
   assert.equal(run.guard.state === "RUN", false, "a refused write must stop the run");
 };
 
+// The app's own answer to a delete, of any kind of item: a price list's has more beside it.
+const DELETED = { status: "deleted" };
 const list = (id, extra = {}) => ({ id, source: "", label: `${NAME} price_list`, items: [], update_existing: false, editing_reference_id: "", ...extra });
 const job = (type, id, extra = {}) => ({ type, job_id: "job-" + "1".repeat(12), payload: { quote_session: { session_id: id }, ...extra } });
 const PRICES = "/api/settings/pricing-references";
@@ -422,7 +425,7 @@ test("an item is changed or deleted only under the sign-in that made it", async 
   await assert.rejects(ask(working, "DELETE", "/api/quote-sessions/" + FRESH), RefusedWrite);
   (await ask(working, "DELETE", "/api/quote-sessions/" + FRESH, undefined, { seat: "staff" })).answered(403, {});
   working.app.items.quote.set(FRESH, { viewOnly: true });
-  (await ask(working, "DELETE", "/api/quote-sessions/" + FRESH)).answered(200, {});
+  (await ask(working, "DELETE", "/api/quote-sessions/" + FRESH)).answered(200, DELETED);
   assert.equal(working.items.find("quote", FRESH).state, "gone");
 
   const away = await theirs();
@@ -839,20 +842,25 @@ test("the guard's own files must be as they are in the release, or as they are o
 });
 
 // Clean-up against the made-up app: a delete that passes the guard takes the item away, unless the app answers otherwise.
-// whileWaiting: what happens in the app during a wait. stuck: the app says a delete worked, and the item is still there.
+// answers: of the first deletes, a status, or what something in front of the app gives as { front: body, reached, status }:
+// a 200 unless it says so, and reached says whether the app was asked at all. whileWaiting: what happens in the app during a
+// wait. stuck: the app says a delete worked, and the item is still there.
 // front.answer: what a read of a quote gets while something stands in front of the app.
 async function cleaning({ staff = true, answers = [], before = () => {}, whileWaiting = () => {}, stuck = false, front = {} } = {}) {
   const run = await ready({ state: "RUN", staff });
   const waits = [];
+  const sent = [];
   const windowOf = (seat, reader) => ({
     record: run[seat],
     reader: { ...reader, named: async (kind, name) => [...run.app.items[kind]].filter(([, item]) => item.name === name).map(([id]) => ({ id, name })),
       list: async () => ({ ids: Object.fromEntries(Object.entries(run.app.items).map(([kind, items]) => [kind, [...items.keys()]])), defaultTemplate: run.app.defaultTemplate ?? "standard" }) },
     send: async (method, route) => {
       const ticket = await run.guard.admit(run[seat], { method, url: BASE + route });
-      const status = answers.shift() ?? 200;
-      if (status === 200 && !stuck) for (const items of Object.values(run.app.items)) items.delete(route.split(/[/?]/).findLast((part) => items.has(part)));
-      ticket.answered(status, {});
+      sent.push(`${seat} ${route.split("?")[0]}`);
+      const next = answers.shift() ?? 200;
+      const { status = 200, front: body = DELETED, reached = true } = typeof next === "number" ? { status: next, front: next === 200 ? DELETED : {} } : next;
+      if (status === 200 && reached && !stuck) for (const items of Object.values(run.app.items)) items.delete(route.split(/[/?]/).findLast((part) => items.has(part)));
+      ticket.answered(status, body);
       return status;
     },
   });
@@ -872,7 +880,7 @@ async function cleaning({ staff = true, answers = [], before = () => {}, whileWa
   const cleanUp = new CleanUp({ guard: run.guard, items: run.items, windows, wait: async (ms) => { waits.push(ms); whileWaiting(run); } });
   await cleanUp.run();
   const check = await cleanUp.check();
-  return { ...run, windows, waits, removed: cleanUp.removed.map(({ kind, id }) => `${kind} ${id}`), left: cleanUp.left, check, done: cleanUp.isDone(check) };
+  return { ...run, windows, waits, sent, removed: cleanUp.removed.map(({ kind, id }) => `${kind} ${id}`), left: cleanUp.left, check, done: cleanUp.isDone(check) };
 }
 const ALL_OWN = [["price_list", OWN.price_list], ["profile", OWN.profile], ["template", OWN.template], ["quote", OWN.quote]].map((item) => item.join(" "));
 
@@ -1000,6 +1008,89 @@ test("an item is gone only in the app's own words: any other 404, or a 200 witho
   const again = new CleanUp({ guard: away.guard, items, windows: away.windows, wait: async () => {} });
   await again.run();
   assert.deepEqual([again.removed, away.app.items.quote.has(OWN.quote)], [[{ kind: "quote", id: OWN.quote }], false]);
+});
+
+// A 200 to a delete that is not the app's: a sign-in page (no JSON), nothing, or JSON of something in front of it.
+const NOT_DELETED = [null, {}, [], "deleted", { status: "ok" }, { status: "not_found" }, { status: "Deleted" }, { status: ["deleted"] }, { deleted: true }, { error: "Not found" }];
+// The next clean command, from the same list file.
+const cleanAgain = async (behind) => {
+  behind.items.close();
+  behind.sent.length = 0;
+  const items = RunItems.open(behind.file);
+  behind.guard.items = items;
+  const again = new CleanUp({ guard: behind.guard, items, windows: behind.windows, wait: async () => {} });
+  await again.run();
+  return { removed: again.removed, left: again.left, sent: [...behind.sent] };
+};
+
+test("the scripts that read the app on live share one rule for what is gone", () => {
+  const folder = path.join(root, "scripts");
+  const scripts = [...fs.readdirSync(folder), ...fs.readdirSync(path.join(folder, "lib")).map((name) => `lib/${name}`)].filter((name) => name.endsWith(".mjs"));
+  const own = scripts.filter((name) => /=== "Not found"/.test(fs.readFileSync(path.join(folder, name), "utf8")));
+  assert.deepEqual(own, ["lib/live-run-answer.mjs"], "a second copy of saysGone");
+});
+
+test("a delete counts only with the app's own answer: after any other 200 the item stays on the list and is named, and the next clean deletes it once", async () => {
+  const quote = { kind: "quote", id: OWN.quote };
+  for (const body of NOT_DELETED) {
+    const name = JSON.stringify(body);
+    // The quote is the last of the four.
+    const behind = await cleaning({ answers: [200, 200, 200, { front: body, reached: false }] });
+    assert.deepEqual([behind.done, behind.left, behind.sent.length], [false, [{ ...quote, name: null, sign_in: "admin", reason: "a 200 that is not the app's answered the delete, and it is still there" }], 4], name);
+    assert.deepEqual(await cleanAgain(behind), { removed: [quote], left: [], sent: [`admin /api/quote-sessions/${OWN.quote}`] }, name);
+    assert.ok(!behind.app.items.quote.has(OWN.quote) && behind.app.items.quote.has(SINCE), name);
+    // The app did delete it, and only its answer was replaced: the read says so, and nothing is sent twice.
+    const reached = await cleaning({ answers: [200, 200, 200, { front: body }] });
+    assert.deepEqual([reached.done, reached.left, reached.removed, reached.sent.length], [true, [], ALL_OWN, 4], name);
+  }
+  // Each kind of item, and a second 200 of that sort after the wait for the request limit.
+  for (const [at, item] of ALL_OWN.entries()) {
+    const behind = await cleaning({ answers: [...Array(at).fill(200), 429, { front: {}, reached: false }] });
+    assert.deepEqual([behind.left.map(({ kind, id }) => `${kind} ${id}`), behind.sent.length], [[item], 5], item);
+    assert.deepEqual((await cleanAgain(behind)).removed.map(({ kind, id }) => `${kind} ${id}`), [item]);
+  }
+  // The app's words with another status are no answer of the app's either.
+  const mixed = { status: 502, front: DELETED, reached: false };
+  const behind = await cleaning({ answers: [200, 200, 200, mixed, mixed] });
+  assert.deepEqual([behind.left.map(({ id, reason }) => [id, reason]), behind.sent.length], [[[OWN.quote, "the app answered 502 to the delete"]], 5]);
+  assert.deepEqual((await cleanAgain(behind)).removed, [quote]);
+});
+
+test("each delete route of the server says 200 only with the words the guard waits for", () => {
+  const source = fs.readFileSync(path.join(root, "webapp", "server.py"), "utf8");
+  const deletes = [...source.matchAll(/"status": "deleted"( if deleted else "not_found")?/g)].map(([, or]) => (or ? "or not_found" : "always"));
+  assert.deepEqual(deletes.sort(), ["always", "or not_found", "or not_found", "or not_found"], "a delete route answers in another way: see saysDeleted");
+  assert.equal([...source.matchAll(/status=200 if deleted else 404/g)].length, 3);
+});
+
+test("a 200 to a delete that is not the app's lets nothing more through: no write to the item, no second delete in the run, and no admin for a staff quote", async () => {
+  const own = [["POST", "/api/quote-sessions", { session_id: OWN.quote, expected_draft_version: "1".repeat(64) }], ["POST", "/api/jobs", job("generate", OWN.quote)], ["DELETE", "/api/quote-sessions/" + OWN.quote]];
+  for (const request of own) {
+    const run = await ready();
+    (await ask(run, "DELETE", "/api/quote-sessions/" + OWN.quote)).answered(200, null);
+    await refused(run, ...request);
+    await run.guard.startCleanUp();
+    await ask(run, "DELETE", "/api/quote-sessions/" + OWN.quote);
+    await assert.rejects(ask(run, "DELETE", "/api/quote-sessions/" + REAL.quote), RefusedWrite);
+  }
+  const plan = ({ app, items }) => { items.made(items.plan({ kind: "quote", seat: "staff", id: FRESH })); app.items.quote.set(FRESH, {}); };
+  const route = `/api/quote-sessions/${FRESH}`;
+  const own4 = [200, 200, 200, 200];
+  // Refused by the app, the staff sign-in's delete goes to the admin, as ever. Any 200 in place of the app's does not.
+  for (const [answers, want] of [[[403, 403], ["staff", "staff", "admin"]], [[{ front: null, reached: false }], ["staff"]], [[502, { front: null, reached: false }], ["staff", "staff"]]]) {
+    const done = await cleaning({ before: plan, answers: [...own4, ...answers] });
+    assert.deepEqual(done.sent.slice(4), want.map((seat) => `${seat} ${route}`), JSON.stringify(answers));
+  }
+});
+
+test("what a clean-up leaves is printed by name: what it could not delete, and what is there though the app said it was deleted", async () => {
+  const quote = `quote ${OWN.quote}`;
+  const behind = await cleaning({ answers: [{ front: null, reached: false }, 200, 200, { front: null, reached: false }] });
+  const why = "(a 200 that is not the app's answered the delete, and it is still there)";
+  assert.deepEqual(whatIsLeft({ left: behind.left, ...behind.check }), [`Left behind: price list ${NAME} price_list ${why}`, `Left behind: ${quote} ${why}`]);
+  const stuck = await cleaning({ stuck: true });
+  assert.deepEqual(whatIsLeft({ left: stuck.left, ...stuck.check }), [`price list ${NAME} price_list`, `profile ${NAME} profile`, `template ${NAME} template`, quote].map((item) => `Still there, though the app said it was deleted: ${item}. A person must look.`));
+  assert.deepEqual(whatIsLeft({ left: [], not_checked: "x" }), []);
 });
 
 test("clean-up waits out the request limit once, and says what is left when a delete keeps failing", async () => {
@@ -1378,6 +1469,7 @@ test("a row of the Excel whose quantity or amount is another row's, and a line w
 // The Excel step of quoteShown's quote, and then its PDF step. words: what the file has besides its rows. typed: the quote with
 // words that look like formulas, which are "texts" here. box: one of the app is open at the end.
 const FORMULA_WORDS = ["=1+1 TEST - live check, please ignore", "+1 TEST booth", "-1 TEST payment terms", "@SUM(1) TEST note"];
+const RIGHT_PDF = "1.1 Planted words 3 nos 100.05\n2.1 Other words 1 lot Included\nTotal 100.05\nGST 9.00\nGrand total 109.05";
 async function filesOf(line, { tagged = false, words = FORMULA_WORDS.join(" "), typed = FRESH, box = false, sheet = SHEET, formula = "SUM(A1:A2)", stale = false, fonts = ["Carlito"], pdf = null, label } = {}) {
   const app = quoteShown();
   const have = { typed, tagged, label };
@@ -1387,7 +1479,7 @@ async function filesOf(line, { tagged = false, words = FORMULA_WORDS.join(" "), 
   Object.assign(app, { idle: async () => {}, text: async () => "", closeReady: async () => {}, run: { runRoot: fs.mkdtempSync(path.join(work, "files-")) }, readyBox: async () => "PDF ready|Your PDF is ready. Click Open PDF to view it in a new tab.|Close,Open PDF",
     window: { ...app.window, context: { waitForEvent: async () => tab } }, boxesDuring: async () => ["made up", ["Regenerating Excel|Building the workbook from the current reviewed rows.", "Generating PDF|Building the workbook first, then preparing its PDF export."]],
     page: { locator: () => located, waitForFunction: async () => {}, request: { get: async () => ({ body: async () => bytes }) } }, server: async () => ({ exports: { xlsx: { stale } } }),
-    readFile: async () => ({ lines: [pdf ?? `1.1 Planted words 3 nos 100.05 2.1 Other words 1 lot Included Total 100.05 GST 9.00 Grand total 109.05 ${words}`] }),
+    readFile: async () => ({ lines: `${pdf ?? RIGHT_PDF}\n${words}`.split("\n") }),
     workbook: async () => ({ places: sheet, cells: Object.values(sheet), words: `${Object.values(sheet).join(" ")} ${words}`, formulas: [100.05, 109.05].map((value) => ({ formula, value })) }),
     mustEndWithNoBox: async () => { if (box) throw new Error("a box of the app is open at its end"); } });
   const step = CORE_STEPS.find(({ lines }) => lines.includes(line) && lines.includes("RU-03"));
@@ -1401,7 +1493,7 @@ test("the workspace's own template can hold words of its own or leave a block ou
   assert.equal((await filesOf("XP-01")).end, "PASS");
   assert.equal((await filesOf("XP-01", { tagged: true, sheet: SHEET })).end, "PASS");
   for (const [words, part, fault] of [
-    ...["cost of storage", "Supplier", "markup", "per m2", "per sq m"].map((own) => [`${FORMULA_WORDS.join(" ")} ${own}`, "no word that a customer must not see", "Error: the Excel shows something a customer must not see"]),
+    ...["cost of storage", "internal_cost", "Supplier", "markup", "per m2", "24m2", "per m\u00b2", "per m \u00b2", "per m^2", "per sq m", "per sq.m.", "per square metre"].map((own) => [`${FORMULA_WORDS.join(" ")} ${own}`, "no word that a customer must not see", "Error: the Excel shows something a customer must not see"]),
     [FORMULA_WORDS.slice(0, 2).join(" "), "each typed text as it was typed", "Error: the Excel does not show what was typed as it was typed: 2"],
   ]) {
     const { end, have } = await filesOf("XP-01", { words });
@@ -1411,8 +1503,8 @@ test("the workspace's own template can hold words of its own or leave a block ou
   assert.equal((await filesOf("XP-01", { words: "cost" })).end, byLayout("no word that a customer must not see, each typed text as it was typed", held));
   // No template decides these: a fault, also beside a word that one does.
   const words = "cost";
-  for (const [fault, end] of [[{ words: `cost carpet floor` }, /^Error: the Excel shows something a customer must not see$/], [{ words, formula: "1+1" }, /^Error: typed words became a formula/], [{ words, stale: true }, /^Error: the Excel is not stored/],
-    [{ words: "cost TEST LED arm light", typed: OWN.quote }, /^Error: the line with an X is in the Excel/], [{ words, box: true }, /^Error: a box of the app is open at its end/],
+  for (const [fault, end] of [[{ words: `cost ${LIST_PRICES[0][5]}` }, /^Error: the Excel shows something a customer must not see$/], [{ words, formula: "1+1" }, /^Error: typed words became a formula/], [{ words, stale: true }, /^Error: the Excel is not stored/],
+    [{ words: "cost TEST LED arm light", typed: OWN.quote }, /^Error: the line with an X is in the Excel/], [{ words: "cost test led arm light", typed: OWN.quote }, /^Error: the line with an X is in the Excel/], [{ words, box: true }, /^Error: a box of the app is open at its end/],
     [{ words, sheet: { ...SHEET, C16: "Planted" } }, /^Error: a row is missing from the Excel/], [{ words, sheet: { ...SHEET, E16: "" } }, /^Error: the Excel does not have each row's amount/]]) {
     assert.match((await filesOf("XP-01", fault)).end, end, JSON.stringify(fault));
   }
@@ -1421,7 +1513,7 @@ test("the workspace's own template can hold words of its own or leave a block ou
 test("the same for the PDF: its fonts, its words and a row broken over lines are not run, a row or an amount that is not there is a fault", async () => {
   const held = "the PDF opens in a new tab and has each row's amount and the totals";
   const all = FORMULA_WORDS.join(" ");
-  const broken = `1.1 Planted 3 nos 100.05 words 2.1 Other 1 lot Included words Total 100.05 GST 9.00 Grand total 109.05 ${all}`;
+  const broken = "1.1 Planted word 3 nos 100.05\ns\n2.1 Other word 1 lot Included\ns\nTotal 100.05\nGST 9.00\nGrand total 109.05";
   assert.equal((await filesOf("XP-02")).end, "PASS");
   // Each has its file read by Python, so some at once.
   await inTurns([
@@ -1433,10 +1525,76 @@ test("the same for the PDF: its fonts, its words and a row broken over lines are
     assert.equal((await filesOf("XP-02", file)).end, byLayout(part, held), part);
     assert.equal((await filesOf("XP-02", { ...file, tagged: true })).end, fault, part);
   });
-  await inTurns([[{ pdf: broken.replace(" 100.05 words", " words") }, /^Error: the PDF does not show each row's amount: /], [{ pdf: broken.replace("109.05", "") }, /^Error: the PDF does not show the app's totals/],
+  await inTurns([[{ pdf: broken.replace(" 100.05\ns", "\ns") }, /^Error: the PDF does not show each row's amount: /], [{ pdf: broken.replace("109.05", "") }, /^Error: the PDF does not show the app's totals/],
     [{ pdf: broken.replace("Included", "") }, /^Error: a row is missing from the PDF: /], [{ pdf: broken, box: true }, /^Error: a box of the app is open at its end/]], 3, async ([fault, end]) => {
     assert.match((await filesOf("XP-02", { fonts: ["Comic"], ...fault })).end, end, JSON.stringify(fault));
   });
+});
+
+test("a default template may hold any words of the run's price list, and a remark of it that reaches a file is still a fault", async () => {
+  const all = FORMULA_WORDS.join(" ");
+  const owns = ["graphic print", "counter desk", "carpet floor", "wall partition", "light spotlight"];
+  for (const own of owns) assert.equal((await filesOf("XP-01", { words: `${all} ${own}` })).end, "PASS", own);
+  for (const [, , , , , remark] of LIST_PRICES) assert.equal((await filesOf("XP-01", { words: `${all} ${remark}` })).end, "Error: the Excel shows something a customer must not see", remark);
+  // Each PDF is read by Python, so all of them at once in one file.
+  assert.equal((await filesOf("XP-02", { words: `${all} ${owns.join(" ")}` })).end, "PASS");
+  // In capitals, as a match term, and with letters of the cell beside it between its own, as a PDF can have them.
+  const seen = [LIST_PRICES[0][5], LIST_PRICES[0][5].toLowerCase(), "TESTREsMqmARK"];
+  await inTurns(seen, 3, async (words) => assert.equal((await filesOf("XP-02", { words: `${all} ${words}` })).end, "Error: the PDF shows something a customer must not see", words));
+  // Square metres over two lines of the PDF.
+  assert.equal((await filesOf("XP-02", { words: `${all} 24 sq\nm`, tagged: true })).end, "Error: the PDF shows something a customer must not see");
+});
+
+test("the look for a remark knows every form in which the app keeps it", async () => {
+  // The app's own save of the list, with its remarks and without: what only the first has comes from the remark.
+  const code = "import json, sys; from webapp.server import sanitize_pricing_reference_item as save; print(json.dumps([[sorted({text for name in ('remarks', 'aliases', 'match_terms', 'object_families') for text in save(dict(row, remarks=remark), 0)[name]}) for remark in (row['remarks'], '')] for row in json.load(sys.stdin)]))";
+  const rows = LIST_PRICES.map(([section, description, unit, cost, markup, remarks]) => ({ section, description, unit_hint: unit, internal_cost: cost, markup_multiplier: markup, remarks }));
+  const kept = JSON.parse(execFileSync(python, ["-c", code], { cwd: root, input: JSON.stringify(rows), encoding: "utf8" }));
+  for (const [at, [all, without]] of kept.entries()) {
+    const remark = LIST_PRICES[at][5];
+    const forms = all.filter((text) => !without.includes(text));
+    for (const form of [remark, remark.toLowerCase(), remark.toLowerCase().replaceAll(" ", "_")]) assert.ok(forms.includes(form), `the app no longer keeps ${form}`);
+    // It also keeps each word of a remark alone. "carpet" or "floor" can be anyone's.
+    for (const form of forms.filter((text) => /[ _]/.test(text) || remark.startsWith(text.toUpperCase()))) {
+      assert.equal((await filesOf("XP-01", { words: `${FORMULA_WORDS.join(" ")} ${form}` })).end, "Error: the Excel shows something a customer must not see", form);
+    }
+  }
+});
+
+test("a row that is lost from the PDF is a fault also where the default template holds the word or the figure in its amount's place", () => {
+  const shown = { rows: [{ description: "TEST needle punch carpet to the floor" }, { description: "TEST printed panel over the counter" }, { description: "Lump sum for project management" }], amounts: ["USD 360.00", "Included", "Included"], subtotal: 360, total: 392.4 };
+  const says = (words, rows = shown) => {
+    const open = [];
+    const end = (() => { try { mustBeInThePdf(words, rows, { must: (ok, part) => { if (!ok) open.push(part); } }); return "right"; } catch (error) { return error.message.split(":")[0]; } })();
+    return open.length ? "not run" : end;
+  };
+  // Broken after 20 letters, so that no row has 18 of them on one line; the template has words of its own above and below.
+  // A narrow Unit column prints its last letter among the words beside it, as Excel does.
+  const lines = ["1.1 TEST needle punch 24 sqm 360.00", "carpet to the floor", "2.1 TEST printed panel 1 lot Included", "over the counter", "3.1 1 noLsump sum for project Included", "management", "Total 360.00", "GST 9% 32.40", "Grand total 392.40"];
+  const file = (left, own) => [own, ...left, own].join("\n");
+  for (const own of ["", "Included in the price: storage", "The deposit is 360.00, storage is Included", "Included Included 360.00 360.00", "Lump sums are Included, TEST panels are Included"]) {
+    assert.equal(says(file(lines, own)), "not run", `a right file, ${own}`);
+    for (const lost of [0, 2, 4]) assert.match(says(file(lines.filter((_, at) => at !== lost && at !== lost + 1), own)), /^(a row is missing from the PDF|the PDF does not show each row's amount)$/, `${lines[lost]}, ${own}`);
+    assert.match(says(file(lines.map((line) => line.replace("lot Included", "lot")), own)), /^a row is missing/, own);
+  }
+  // Letters so large that Excel shrinks the amounts: each is read as a line of its own, above its row's words.
+  const apart = lines.flatMap((line) => { const [, words, sum] = /^(\d\.1 .*) (360\.00|Included)$/.exec(line) ?? []; return sum ? [sum, words] : [line]; });
+  assert.equal(apart.length, lines.length + 3);
+  assert.equal(says(file(apart, "storage is Included")), "not run");
+  // Or below them.
+  const under = lines.flatMap((line) => { const [, words, sum] = /^(\d\.1 .*) (360\.00|Included)$/.exec(line) ?? []; return sum ? [words, sum] : [line]; });
+  assert.equal(says(file(under, "storage is Included")), "not run");
+  // Without the last row's: the row above it is Included too, and that word is not this row's.
+  assert.equal(says(file(apart.filter((_, at) => at !== 6), "storage is Included")), "a row is missing from the PDF");
+  // The end of another figure is no amount: 50.00 is not in 250.00.
+  const small = { rows: [{ description: "TEST tall round tables with cream tops" }], amounts: ["50.00"], subtotal: 50, total: 54.5 };
+  assert.equal(says("TEST tall round 1 50.00 50.00\ntables with cream tops\n50.00\n54.50", small), "not run");
+  assert.equal(says("TEST tall round 5 250.00\nof the template\nDeposit 50.00\n50.00\n54.50", small), "a row is missing from the PDF");
+  // A Unit price is no amount, and it takes no line from the row whose amount is the same.
+  const same = { rows: [{ description: "TEST tall round tables with cream tops" }, { description: "TEST tall round stools with cream seats" }], amounts: ["250.00", "750.00"], subtotal: 1000, total: 1090 };
+  const pair = ["TEST tall round 3 250.00 750.00", "stools with cream seats", "TEST tall round 1 250.00 250.00", "tables with cream tops", "1,000.00", "1,090.00"];
+  assert.equal(says(pair.join("\n"), same), "not run");
+  assert.equal(says([...pair.slice(0, 2), "250.00", ...pair.slice(4)].join("\n"), same), "a row is missing from the PDF");
 });
 
 test("a full list of templates is not run, with both numbers and nothing pressed; an answer without them is a fault", async () => {
@@ -1469,9 +1627,9 @@ test("the PDF has each row's amount as a whole one, twice where two rows have th
   const open = [];
   const own = { must: (ok, part) => { if (!ok) open.push(part); } };
   const two = { ...shown, amounts: ["SGD 234.50", "Included", "Included"] };
-  assert.throws(() => mustBeInThePdf("234.50 Included 469.00 511.21", two, own), /a row is missing from the PDF/);
+  assert.throws(() => mustBeInThePdf("Planted words 234.50\nOther words Included\nThird words\n469.00\n511.21", { ...two, rows: two.rows.map((row) => ({ description: `${row.description} at the end` })) }, own), /a row is missing from the PDF/);
   assert.deepEqual(open, []);
-  mustBeInThePdf("234.50 Included Included 469.00 511.21", two, own);
+  mustBeInThePdf("Planted words that 234.50\ngo on\nOther words Included\nThird words Included\n469.00\n511.21", two, own);
   assert.deepEqual(open, ["the start of each row's words"]);
 });
 

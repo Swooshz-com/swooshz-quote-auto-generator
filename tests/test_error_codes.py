@@ -416,8 +416,8 @@ class CutReplyTest(unittest.TestCase):
   const failingBody = (name) => async () => { const error = new Error("synthetic body"); error.name = name; throw error; };
   const answer = (status, name) => ({ ok: status < 400, status, json: failingBody(name), text: failingBody(name) });
   let reply;
-  const page = load(["ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "PRICING_REFERENCE_ORDER_FIELDS"],
-    [...HELPERS, ...optional("replyWasCut"), "jsonFromResponse", "parsePricingReferenceJson", "getJson", "postJson",
+  const page = load(["ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "PRICING_REFERENCE_ORDER_FIELDS", "SERVER_ANSWER_LIMIT_MS"],
+    [...HELPERS, ...optional("replyWasCut"), "jsonFromResponse", "parsePricingReferenceJson", "fetchAnswer", "getJson", "postJson",
       "newClientErrorReference", "postJsonFetchFailure"],
     { state: { isPageUnloading: false }, window: {}, fetch: async () => reply, fetchPostJsonResponse: async () => reply,
       logClientEvent: () => {}, fetchFailureLogDetails: (url) => ({ url }), recoverRequiredAuthentication: async () => false,
