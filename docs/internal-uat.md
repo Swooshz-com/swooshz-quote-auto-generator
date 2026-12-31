@@ -448,7 +448,7 @@ synthetic file); otherwise record NOT RUN.
 | RU-06 | Try to reach Customer, Quote Company and Output before Confirm Quotation Basis. | Refused until the basis is confirmed. | B | D | | `#outputButton` |
 | RU-07 | Leave a line with no price. | It shows in the pricing review messages, not in the customer file (OUT-07). | B | D | | `#pricingReviewMessages` |
 | RU-08 | Check prices come from the quote's pricing reference. | Reference prices on Output match that reference's rows (PR-03). | B | D | | |
-| RU-09 | Drop a 3D file (`.glb`) on Upload, alone and beside a picture. | The page does not take it and names the file types it does; a picture beside it is taken. The server keeps such a file already, but no analysis reads it yet. | B | D | | |
+| RU-09 | Drop a 3D file (`.glb`) on Upload, alone and beside a picture. | The page does not take it and names the file types it does; a picture beside it is taken. The server keeps and analyses such a file already; only the page does not take it yet. | B | D | | |
 
 ### 17. Look and feel
 

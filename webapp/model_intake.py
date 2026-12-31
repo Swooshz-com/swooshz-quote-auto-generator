@@ -23,6 +23,7 @@ import re
 import stat
 import struct
 from types import MappingProxyType
+import unicodedata
 import zipfile
 
 
@@ -53,6 +54,7 @@ LIMITS = {
 }
 EVIDENCE_KEY = "_design_evidence"
 CHECKS_KEY = "_design_model_checks"
+PARTS_OF_LINES_KEY = "_design_model_parts_of_lines"
 _MESSAGES = {
     # What staff read of the one 3D file a quote can hold (#447); the rest are the reader's and the converter's.
     "staff_file_unsupported": "This file cannot be used. Add JPG, PNG, WebP or PDF files, or one 3D file: .blend, .fbx, .3ds, "
@@ -61,8 +63,8 @@ _MESSAGES = {
     "staff_model_too_large": "A 3D file can be up to 128 MiB.",
     "staff_model_not_held": "The 3D file is not saved with this quote. Add it again.",
     "staff_model_page_only": "A 3D file can only be analysed from the quote page.",
-    "staff_model_not_read": "3D files cannot be analysed yet. Remove the 3D file, add pictures or a PDF of the booth and start the "
-                            "analysis again.",
+    "staff_model_no_pictures": "This 3D file has no pictures of the booth. Add a picture or PDF of the booth and start the analysis "
+                               "again.",
     "model_unsupported": "This file is not a design package or a .glb 3D model.",
     "model_needs_converter": "This 3D file type is not supported yet. Send the design package or a .glb export.",
     "converter_missing": "3D files of this type need the 3D converter, which is not set up here. "
@@ -86,6 +88,17 @@ _MESSAGES = {
     "package_ambiguous": "The design package holds more than one design.",
     "package_duplicate_pictures": "The design package has two pictures with the same file name.",
 }
+# A .glb holds no pictures. Without a picture or PDF beside it the converter makes them, and when it cannot, staff read why
+# and what else they can do: sending a .glb export, as the sentences above advise, is what they did.
+_GLB_ALONE_REASONS = {
+    "converter_missing": "A .glb file on its own needs the 3D converter, which is not set up here. Send the design package.",
+    "converter_busy": _MESSAGES["converter_busy"],
+    "converter_failed": "The 3D converter could not convert this file right now. Try again later, or send the design package.",
+    "model_too_complex": "The 3D file is too large or too complex to convert. Send a simpler file.",
+    "model_too_large": "The 3D file is too large to convert. Send a smaller file.",
+    "model_unreadable": "The 3D converter could not make pictures of this file. Send the design package.",
+}
+GLB_ALONE_ADVICE = "Or add a picture or PDF of the booth and start the analysis again."
 # The design files this intake reads, by the kind sniffed from their first bytes: the media
 # type a Quotation API caller declares, and the LIMITS key capping the file's size. The API's
 # create input is generated from this table (#306), so a kind added here reaches the API as
@@ -134,11 +147,22 @@ class IntakeRefused(ValueError):
 
     cause: an optional content-free code for logs and support (which check failed), never shown to staff."""
 
-    def __init__(self, code, cause=None):
+    def __init__(self, code, cause=None, message=None):
         self.code = code
         self.cause = cause
-        self.message = _MESSAGES[code]
+        self.message = message or _MESSAGES[code]
         super().__init__(self.message)
+
+
+class Note(str):
+    """A sentence of the reader about a design file, with the fixed code by which a page can tell what it is about."""
+
+    code: str
+
+    def __new__(cls, text: str, code: str = "") -> "Note":  # the default is for copy and pickle, which set code themselves
+        note = super().__new__(cls, text)
+        note.code = code
+        return note
 
 
 @dataclass(frozen=True)
@@ -189,7 +213,7 @@ class DesignEvidence:
     booth: Booth | None
     parts: tuple[Part, ...]
     views: tuple[View, ...]
-    notes: tuple[str, ...]
+    notes: tuple[Note, ...]
     sizes_trusted: bool
     has_model: bool  # A 3D model with shapes was read, also when its sizes were not used.
 
@@ -245,14 +269,16 @@ def staff_kind_of_type(media_type) -> str | None:
     return next((kind for kind, entry in STAFF_DESIGN_FORMATS.items() if entry.media_type == media_type), None)
 
 
-def read_design(data: bytes, *, name: str | None = None, converter=None, max_bytes: int | None = None) -> DesignEvidence:
+def read_design(data: bytes, *, name: str | None = None, converter=None, max_bytes: int | None = None,
+                draw_glb: bool = False) -> DesignEvidence:
     """Read one design upload into DesignEvidence, or refuse it.
 
     A design package zip or a .glb is read here. A .blend, .fbx, .3ds or .obj goes to converter (a
     design_converter.DesignConverter) when one is given; without one it is refused as not supported. A
     conversion can take minutes: pass a converter only from a background job, never a request thread.
 
-    max_bytes: the caller's own size cap for a .glb, a package and the model in it, in place of the API's."""
+    max_bytes: the caller's own size cap for a .glb, a package and the model in it, in place of the API's.
+    draw_glb: nothing else shows the booth, so the converter makes a .glb's pictures too."""
     if type(data) is not bytes:
         raise IntakeRefused("model_unsupported")
     kind = sniff(data)
@@ -262,7 +288,8 @@ def read_design(data: bytes, *, name: str | None = None, converter=None, max_byt
             raise IntakeRefused("model_mismatch")
     reader = {"glb": _evidence_from_glb, "zip": _read_package}.get(kind) if kind in DESIGN_FORMATS else None
     if reader is not None:
-        return reader(data, max_bytes)
+        evidence = reader(data, max_bytes)
+        return _with_drawn_pictures(evidence, data, converter) if draw_glb and kind == "glb" else evidence
     if kind in CONVERTED_FORMATS:
         if converter is None:
             raise IntakeRefused("model_needs_converter")
@@ -446,7 +473,7 @@ def _part_identity(node, notes):
     if kind is None:
         return None
     if not isinstance(kind, str) or not _SAFE_TYPE.fullmatch(kind):
-        notes.add("One part type in the 3D model was not plain text and was left out.")
+        notes.add(Note("One part type in the 3D model was not plain text and was left out.", "part_type_unusable"))
         return None
     index = extras.get("component_index", int(match.group(1)) if match else None)
     return (index if type(index) is int and 0 <= index < 1_000_000 else None), kind
@@ -518,7 +545,7 @@ class _MeshBoxes:
                     and all(map(_finite, low + high))):
                 raise IntakeRefused("model_unreadable")
             if accessor.get("normalized") or accessor.get("componentType", _FLOAT) != _FLOAT:
-                self._notes.add("Some 3D model sizes are stored in compressed form and were left out.")
+                self._notes.add(Note("Some 3D model sizes are stored in compressed form and were left out.", "sizes_compressed"))
                 continue
             box = _union(box, (tuple(float(v) for v in low), tuple(float(v) for v in high)))
         return box
@@ -531,7 +558,7 @@ def _scene_boxes(document):
     accessors = _items(document, "accessors", "accessors")
     for key in ("buffers", "images"):
         if any("uri" in item for item in _items(document, key, "accessors")):
-            notes.add("The 3D model points to outside files; they were ignored.")
+            notes.add(Note("The 3D model points to outside files; they were ignored.", "outside_files_ignored"))
     parents = {}
     for parent, node in enumerate(nodes):
         children = node.get("children", [])
@@ -592,7 +619,8 @@ def _plausible(booth: Booth | None, parts=()):
     return sizes_ok and all(v is None or v <= 200 for part in parts for v in (part.width, part.depth, part.height))
 
 
-UP_UNKNOWN = "The 3D model does not say which way is up, so its sizes need confirmation."
+NO_SHAPES = Note("The 3D model has no measurable shapes.", "no_shapes")
+UP_UNKNOWN = Note("The 3D model does not say which way is up, so its sizes need confirmation.", "up_unknown")
 
 
 def _model_evidence(raw, sha256, up):
@@ -607,12 +635,12 @@ def _model_evidence(raw, sha256, up):
         part_width, part_depth, part_height = _dimensions(box, axis)
         parts.append(Part(f"P{number}", kind, None, 1, part_width, part_depth, part_height, None, "3D model", index))
     if booth is None:
-        notes.add("The 3D model has no measurable shapes.")
+        notes.add(NO_SHAPES)
     if not entries:
-        notes.add("The 3D model names no booth parts, so only its overall size is used.")
+        notes.add(Note("The 3D model names no booth parts, so only its overall size is used.", "parts_unnamed"))
     plausible = _plausible(booth, parts)
     if not plausible:
-        notes.add("The 3D model sizes do not look like a booth in metres, so they need confirmation.")
+        notes.add(Note("The 3D model sizes do not look like a booth in metres, so they need confirmation.", "sizes_implausible"))
     if up is None:
         notes.add(UP_UNKNOWN)
     return DesignEvidence(Source("glb", sha256, None, "m"), booth, tuple(parts), (), tuple(sorted(notes)),
@@ -623,17 +651,17 @@ def _evidence_from_glb(data, max_bytes=None):
     return _model_evidence(read_glb(data, max_bytes), hashlib.sha256(data).hexdigest(), None)
 
 
-UNITS_UNKNOWN = "The 3D file does not say what unit it uses, so its sizes need confirmation."
+UNITS_UNKNOWN = Note("The 3D file does not say what unit it uses, so its sizes need confirmation.", "units_unknown")
 # The converter's note codes (docs/blender-helper.md) in plain words; other codes are dropped.
-_CONVERTER_NOTES = MappingProxyType({
-    "linked_file_missing": "The 3D file links to other files that were not sent, so parts may be missing.",
-    "image_file_missing": "The 3D file names pictures that were not sent, so some surfaces show no picture.",
-    "text_file_missing": "The 3D file names text files that were not sent.",
-    "parts_missing": "Some shapes in the 3D file may differ between its pictures, its measured parts and the design's own "
+_CONVERTER_NOTES = MappingProxyType({code: Note(text, code) for code, text in (
+    ("linked_file_missing", "The 3D file links to other files that were not sent, so parts may be missing."),
+    ("image_file_missing", "The 3D file names pictures that were not sent, so some surfaces show no picture."),
+    ("text_file_missing", "The 3D file names text files that were not sent."),
+    ("parts_missing", "Some shapes in the 3D file may differ between its pictures, its measured parts and the design's own "
                      "render: missing, another size, or a hole. Check the parts against the pictures and that render, or "
-                     "send a .glb export.",
-    "objects_truncated": "The 3D file has more parts or details than are listed; the rest were left out.",
-})
+                     "send a .glb export."),
+    ("objects_truncated", "The 3D file has more parts or details than are listed; the rest were left out."),
+)})
 
 
 def _same_size(booth, measured):
@@ -659,6 +687,35 @@ def _evidence_from_converted(kind, data, converted):
                    notes=tuple(sorted(notes)), sizes_trusted=evidence.sizes_trusted and converted.units_known)
 
 
+LYING_PICTURES = Note("The pictures made from the 3D model may show the booth lying on its side, because the model does not say which "
+                      "way is up.", "pictures_up_unknown")
+# "parts_missing" advises a .glb export, which this file is.
+_GLB_NOTES = MappingProxyType({**_CONVERTER_NOTES, "parts_missing": Note(
+    "Some shapes in the 3D file may differ between its pictures, its measured parts and the design's own render: missing, another "
+    "size, or a hole. Check the parts against the pictures and that render.", "parts_missing")})
+
+
+def glb_alone_refusal(error: IntakeRefused) -> IntakeRefused:
+    """The converter's refusal of a .glb that has no picture or PDF beside it, in the words for that."""
+    reason = _GLB_ALONE_REASONS.get(error.code, error.message)
+    return IntakeRefused(error.code, error.cause, f"{reason} {GLB_ALONE_ADVICE}")
+
+
+def _with_drawn_pictures(evidence, data, converter):
+    """The evidence of a .glb with the converter's four pictures of it. Its sizes stay read_glb's own, unconfirmed, so they are not
+    held against the converter's. The converter reads a .glb as +Y up, and the design tool also exports +Z up: which side a
+    picture shows is not known, so none is named for one."""
+    try:
+        converted = converter.convert("glb", data)
+        if converted.kind != "glb":
+            raise IntakeRefused("converter_failed", cause="answer_kind")
+    except IntakeRefused as error:
+        raise glb_alone_refusal(error) from None
+    views = tuple(replace(view, name=f"view-{number}") for number, view in enumerate(converted.views[:LIMITS["views"]], 1))
+    notes = {*evidence.notes, LYING_PICTURES, *(_GLB_NOTES[code] for code in converted.notes if code in _GLB_NOTES)}
+    return replace(evidence, views=views, notes=tuple(sorted(notes)))
+
+
 def _fits(box, axis, booth):
     width, depth, _ = _dimensions(box, axis)
     if width is None or depth is None:
@@ -674,27 +731,27 @@ def _package_model(raw, sha256, up, booth, parts, notes):
     the parts-list booth and the parts both sources describe then agree, so a footprint that fits the wrong
     way cannot pass wrong sizes as measured."""
     if raw[0] is None:
-        notes.add("The 3D model has no measurable shapes.")
+        notes.add(NO_SHAPES)
         return None
     if up is not None:
         return _model_evidence(raw, sha256, up)
     if booth is None or booth.width is None or booth.depth is None:
-        notes.add("The parts list gives no booth size to check the 3D model against, so its sizes were not used.")
+        notes.add(Note("The parts list gives no booth size to check the 3D model against, so its sizes were not used.", "model_unchecked"))
         return None
     fitting = [axis for axis in ("y", "z") if _fits(raw[0], axis, booth)]
     if len(fitting) != 1:
-        notes.add("The 3D model's size matches the parts list either way up, so its sizes were not used." if fitting
-                  else "The 3D model's size does not match the parts list either way up, so its sizes were not used.")
+        notes.add(Note("The 3D model's size matches the parts list either way up, so its sizes were not used.", "model_up_unclear") if fitting
+                  else Note("The 3D model's size does not match the parts list either way up, so its sizes were not used.", "model_size_differs"))
         return None
     model = _model_evidence(raw, sha256, fitting[0])
     if not _parts_agree(parts, model.parts):
-        notes.add("The 3D model's parts do not match the parts list, so its sizes were not used.")
+        notes.add(Note("The 3D model's parts do not match the parts list, so its sizes were not used.", "model_parts_differ"))
         return None
     # A margin: the other way up must disagree on a size the parts list states. Widths, and parts whose depth
     # equals their height, read the same both ways and prove nothing.
     other = _model_evidence(raw, sha256, "y" if fitting[0] == "z" else "z")
     if _parts_agree(parts, other.parts) or not _parts_compared(parts, other.parts):
-        notes.add("The 3D model's parts read the same either way up, so its sizes were not used.")
+        notes.add(Note("The 3D model's parts read the same either way up, so its sizes were not used.", "model_up_unclear"))
         return None
     return model
 
@@ -797,7 +854,7 @@ def _parts_from_record(components, notes):
             raise IntakeRefused("package_unreadable")
         kind = component.get("type")
         if not isinstance(kind, str) or not _SAFE_TYPE.fullmatch(kind):
-            notes.add("One part in the design package had no plain-text type and was left out.")
+            notes.add(Note("One part in the design package had no plain-text type and was left out.", "part_type_unusable"))
             continue
         width = _size(component.get("width"), unreadable="package_unreadable")
         depth = _size(component.get("depth"), unreadable="package_unreadable")
@@ -895,7 +952,7 @@ def _cross_fill(parts, model_parts, notes):
             continue
         agrees, _, changes = _compare_part(part, model)
         if not agrees:
-            notes.add(f"Part {part.id} ({part.type}) measures differently in the 3D model; the parts list was used.")
+            notes.add(Note(f"Part {part.id} ({part.type}) measures differently in the 3D model; the parts list was used.", "part_size_differs"))
             filled.append(part)
             continue
         if changes:
@@ -950,7 +1007,7 @@ def _read_package(data, max_bytes=None):
                 raise IntakeRefused("package_unreadable")
         schema = scene.get("schema") if isinstance(scene, dict) else None
         if scene is not None and not (isinstance(schema, str) and _SCENE_SCHEMA.fullmatch(schema)):
-            notes.add("The scene record uses a version this app does not know, so it was not used.")
+            notes.add(Note("The scene record uses a version this app does not know, so it was not used.", "scene_version_unknown"))
             scene, schema = None, None
         up = None
         if scene is not None:
@@ -994,13 +1051,13 @@ def _read_package(data, max_bytes=None):
                 if view not in ordered:
                     ordered.append(view)
             if missing:
-                notes.add(f"{missing} pictures named in the scene record are missing from the package.")
+                notes.add(Note(f"{missing} pictures named in the scene record are missing from the package.", "pictures_missing"))
         ordered += [images[name] for name in sorted(images) if images[name] not in ordered]
         if len(ordered) > LIMITS["views"]:
-            notes.add(f"Only the first {LIMITS['views']} pictures in the design package were used.")
+            notes.add(Note(f"Only the first {LIMITS['views']} pictures in the design package were used.", "pictures_cut"))
             ordered = ordered[:LIMITS["views"]]
         if not ordered:
-            notes.add("The design package has no pictures; analysis needs pictures of the booth.")
+            notes.add(Note("The design package has no pictures; analysis needs pictures of the booth.", "package_no_pictures"))
         record = scene if scene is not None else spec
         parts, booth = [], None
         if record is not None:
@@ -1021,7 +1078,7 @@ def _read_package(data, max_bytes=None):
             except IntakeRefused as error:
                 if error.code != "model_scale":
                     raise
-                notes.add("The 3D model's sizes are too large to be a booth in metres, so it was not used.")
+                notes.add(Note("The 3D model's sizes are too large to be a booth in metres, so it was not used.", "model_too_big"))
         if model is not None:
             notes.update(model.notes)
             if record is None:
@@ -1033,16 +1090,16 @@ def _read_package(data, max_bytes=None):
                 elif model.booth is not None and not all(
                         ours is None or theirs is None or _close(ours, theirs)
                         for ours, theirs in ((booth.width, model.booth.width), (booth.depth, model.booth.depth))):
-                    notes.add("The booth size in the 3D model differs from the parts list; the parts list was used.")
+                    notes.add(Note("The booth size in the 3D model differs from the parts list; the parts list was used.", "booth_size_differs"))
         if record is None and model is None:
-            notes.add("The design package has no parts list or 3D model, so it gives no sizes.")
+            notes.add(Note("The design package has no parts list or 3D model, so it gives no sizes.", "package_no_sizes"))
         unused = len(groups["unused"])
         if unused:
-            notes.add(f"{unused} file{'s' if unused != 1 else ''} in the design package "
-                      f"{'were' if unused != 1 else 'was'} not used.")
+            notes.add(Note(f"{unused} file{'s' if unused != 1 else ''} in the design package "
+                           f"{'were' if unused != 1 else 'was'} not used.", "package_files_unused"))
         trusted = _plausible(booth, parts) and (model is None or model.sizes_trusted)
         if not _plausible(booth, parts):
-            notes.add("The design package sizes do not look like a booth in metres, so they need confirmation.")
+            notes.add(Note("The design package sizes do not look like a booth in metres, so they need confirmation.", "sizes_implausible"))
     return DesignEvidence(Source("package", hashlib.sha256(data).hexdigest(), schema, "m"), booth, tuple(parts),
                           tuple(ordered), tuple(sorted(notes)), trusted, has_model)
 
@@ -1055,15 +1112,21 @@ def evidence_of(payload) -> DesignEvidence | None:
     return value if isinstance(value, DesignEvidence) else None
 
 
-def apply_design_evidence(payload: dict, evidence: DesignEvidence, *, max_images: int) -> dict:
-    """A copy of the draft payload with the model's pictures after the staff's and the evidence attached."""
+def apply_design_evidence(payload: dict, evidence: DesignEvidence, *, max_images: int, max_bytes: int | None = None) -> dict:
+    """A copy of the draft payload with the model's pictures after the staff's and the evidence attached.
+
+    max_bytes: the most bytes the model's pictures may add, when the caller has such a limit."""
     result = copy.deepcopy(payload)
     images = list(result.get("images") or [])
-    room = max(max_images - len(images), 0)
-    images += [{"name": f"design-{view.name}", "data_url": view.data_url()} for view in evidence.views[:room]]
-    if len(evidence.views) > room:
-        evidence = replace(evidence, notes=evidence.notes + (
-            f"{len(evidence.views) - room} design pictures were left out to stay within the picture limit.",))
+    views, used = [], 0
+    for view in evidence.views[:max(max_images - len(images), 0)]:
+        if max_bytes is None or used + len(view.data) <= max_bytes:
+            views.append(view)
+            used += len(view.data)
+    images += [{"name": f"design-{view.name}", "data_url": view.data_url()} for view in views]
+    if len(evidence.views) > len(views):
+        evidence = replace(evidence, notes=evidence.notes + (Note(
+            f"{len(evidence.views) - len(views)} design pictures were left out to stay within the picture limit.", "pictures_cut"),))
     result["images"] = images
     result[EVIDENCE_KEY] = evidence
     return result
@@ -1122,7 +1185,7 @@ def _number(value):
 
 _AREA_UNITS = frozenset({"sqm", "sq m", "m2", "m\u00b2"})
 _LENGTH_UNITS = {"m": 1.0, "lm": 1.0, "rm": 1.0, "metre": 1.0, "metres": 1.0, "meter": 1.0, "meters": 1.0,
-                 "linear m": 1.0, "cm": 0.01, "mm": 0.001}
+                 "linear m": 1.0, "m run": 1.0, "m. run": 1.0, "m length": 1.0, "m. length": 1.0, "cm": 0.01, "mm": 0.001}
 _COUNT_UNITS = frozenset({"no", "nos", "no.", "nos.", "pc", "pcs", "piece", "pieces", "set", "sets", "unit", "units",
                           "ea", "each", "item", "items"})
 
@@ -1209,12 +1272,27 @@ def check_basis(ai_basis, evidence: DesignEvidence) -> list[str]:
     return notes[:100]
 
 
-def with_basis_checks(normalized, raw_reply, payload):
-    """Check the AI's own reply (it still holds model_part_ids) before the server tidies its rows."""
+def _parts_of_lines(raw_reply, line_id):
+    """The part ids the AI's own reply named, by the id the tidied line has."""
+    named = {}
+    sections = raw_reply.get("quote_basis_sections") if isinstance(raw_reply, dict) else None
+    for section in sections if isinstance(sections, list) else []:
+        lines = section.get("lines") if isinstance(section, dict) else None
+        for line in lines if isinstance(lines, list) else []:
+            ids = line.get("model_part_ids") if isinstance(line, dict) else None
+            if isinstance(ids, list) and ids:
+                named.setdefault(line_id(line), []).extend(part_id for part_id in ids if isinstance(part_id, str))
+    return named
+
+
+def with_basis_checks(normalized, raw_reply, payload, line_id=lambda line: line.get("id")):
+    """Check the AI's own reply (it still holds model_part_ids) before the server tidies its rows, and note the parts each line
+    names. `line_id` gives the id a line of the reply has once it is tidied."""
     evidence = evidence_of(payload)
     if evidence is None or not isinstance(normalized, dict):
         return normalized
-    return {**normalized, CHECKS_KEY: tuple(check_basis(raw_reply, evidence))}
+    return {**normalized, CHECKS_KEY: tuple(check_basis(raw_reply, evidence)),
+            PARTS_OF_LINES_KEY: _parts_of_lines(raw_reply, line_id)}
 
 
 def with_design_checks(result, payload, ai_basis):
@@ -1225,6 +1303,64 @@ def with_design_checks(result, payload, ai_basis):
     checks = ai_basis.get(CHECKS_KEY) if isinstance(ai_basis, dict) else None
     if not isinstance(checks, tuple):
         raise ValueError("Design model checks are missing from the AI reply.")
-    result = {key: value for key, value in result.items() if key != CHECKS_KEY}
+    result = {key: value for key, value in result.items() if key not in (CHECKS_KEY, PARTS_OF_LINES_KEY)}
     result["design_model_checks"] = [{"id": f"model-check-{n}", "text": text} for n, text in enumerate(checks, 1)]
     return result
+
+
+# ----------------------------------------------------------------- what a staff quote's page is given
+
+# The finding under this id is the page's own record of what design_model said. The page keeps it with the quote.
+DESIGN_RECORD_ID = "design-model"
+PART_NAME_CHARS = 60
+MAX_LISTED_PARTS = 100
+
+
+def _part_name(value):
+    """A part's name for a page: the file's own text without control, direction or other unseen characters."""
+    if not isinstance(value, str):
+        return None
+    unseen = {"Cf": "", "Cs": ""}
+    seen = "".join(unseen.get(kind, " " if kind[0] in "CZ" else character)
+                   for character, kind in ((character, unicodedata.category(character)) for character in value))
+    return " ".join(seen.split())[:PART_NAME_CHARS].strip() or None
+
+
+def _measured_in(parts, unit, sizes_used):
+    """(basis, the values these parts can have in the unit): "size" for measured lengths and areas, else "count"."""
+    family = _unit_family(unit)
+    if family is None or (family[0] != "count" and not sizes_used):
+        return "count", []
+    values = {_metres(value / family[1]) for value in _measured(parts, family[0])} if parts else set()
+    return "count" if family[0] == "count" else "size", sorted(value for value in values if value > 0)
+
+
+def design_model(payload, parts_of_lines: dict, lines) -> dict | None:
+    """What the page needs to set a staff quote's lines against its 3D file, as data; None without one.
+
+    parts_of_lines: the part ids the AI's own reply named, by line id. lines: (id, unit) of each line as the page gets it."""
+    evidence = evidence_of(payload)
+    if evidence is None:
+        return None
+    booth, sizes_used = evidence.booth, evidence.sizes_trusted
+    by_id = {part.id: part for part in evidence.parts}
+    entries, with_line = [], set()
+    for line_id, unit in lines:
+        named = parts_of_lines.get(line_id)
+        if not named:
+            continue
+        known = [by_id[part_id] for part_id in dict.fromkeys(named) if part_id in by_id]
+        with_line.update(part.id for part in known)
+        basis, measured = _measured_in(known, unit, sizes_used)
+        entries.append({"line_id": line_id, "parts": "none" if not known else "all" if len(known) == len(set(named)) else "some",
+                        "basis": basis, "unit": unit if isinstance(unit, str) else "", "measured": measured})
+    left = [part for part in evidence.parts if part.id not in with_line]
+    return {
+        "sizes_used": sizes_used,
+        "booth": {"width": booth.width, "depth": booth.depth}
+                 if sizes_used and booth is not None and None not in (booth.width, booth.depth) else None,
+        "notes": [{"code": note.code, "text": str(note)} for note in evidence.notes],
+        "lines": entries,
+        "parts_without_line": {"total": len(left), "parts": [
+            {"type": _part_name(part.type), "label": _part_name(part.label)} for part in left[:MAX_LISTED_PARTS]]},
+    }
