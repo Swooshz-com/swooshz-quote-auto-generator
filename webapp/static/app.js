@@ -12712,13 +12712,15 @@ function restoreRestorableOverlay() {
 }
 
 // "PDF ready" or "Excel ready" once more after a refresh, while a run now would make the same file (#429). Else it stays
-// closed: View PDF and Download Excel make a new one.
+// closed: View PDF and Download Excel make a new one. It also stays closed when staff went to work before the answer came, as
+// it would take the keys they press next: the same two buttons give the file.
 async function showExportReadyAgain(overlay) {
   const viewPdf = overlay === "pdf_ready";
   const { asMadeNow } = state.quoteViewOnly ? { asMadeNow: true } : await askForFileAsMadeNow({ viewPdf });
   // Staff went on meanwhile.
   if (state.restorableOverlay !== overlay || state.activeAppView !== "quote") return;
-  if (asMadeNow && showGeneratedExportReadyModal(viewPdf)) return;
+  const staffAreAtWork = staffAreTyping() || activeOutputEditor || otherBoxIsOpen();
+  if (asMadeNow && !staffAreAtWork && showGeneratedExportReadyModal(viewPdf)) return;
   state.restorableOverlay = "";
   saveSessionState();
 }

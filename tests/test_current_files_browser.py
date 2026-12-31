@@ -15,6 +15,7 @@ class CurrentFilesBrowserTest(BrowserParts, unittest.TestCase):
     test_a_quote_opened_to_be_read_opens_its_pdf_and_makes_nothing = part("pdfRead")
     test_view_pdf_pressed_twice_without_an_answer_or_refused_never_opens_an_old_pdf = part("pdfAsks")
     test_a_ready_window_comes_back_after_a_refresh_only_with_a_right_file = part("ready")
+    test_no_ready_window_opens_after_a_refresh_over_staff_at_work = part("atWork")
     test_a_re_names_its_pictures_and_asks_the_ai_the_same = part("re")
 
 

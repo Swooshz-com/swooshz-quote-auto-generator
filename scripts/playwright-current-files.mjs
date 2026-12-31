@@ -179,6 +179,87 @@ async function ready(checks) {
   await returns("PDF ready", 17);
 }
 
+// Staff who went to work after a refresh, before the server said whether the file is right: no "PDF ready" or "Excel ready"
+// opens over them, nothing they type is lost, and the file is there by its button.
+async function atWork(checks) {
+  await checks.priced();
+  const { page, flow } = checks;
+  const file = new Pdf(checks);
+  await flow.idle();
+  const meanwhile = async (title, work) => {
+    let answer;
+    const held = new Promise((resolve) => { answer = resolve; });
+    await page.route(ASK, async (route) => { await held; await route.continue(); });
+    const asked = page.waitForRequest(ASK, { timeout: 30000 });
+    await flow.refresh();
+    await asked;
+    const answered = async () => {
+      const response = page.waitForResponse((found) => ASK.test(found.url()), { timeout: 30000 });
+      answer();
+      checks.expect((await response).status(), 200, `"${title}" was not right to begin with, so this checks nothing`);
+      await page.waitForFunction(() => !elements.excelGeneratingModal.hidden || !state.restorableOverlay, null, { timeout: 15000 });
+      checks.expect(await boxTitle(page), "", `"${title}" opened over staff at work`);
+    };
+    await work(answered);
+    await page.unroute(ASK);
+    await flow.idle();
+  };
+  const pdfAgain = async () => {
+    await page.locator(BUTTONS.pdf).click();
+    await boxSays(page, "PDF ready");
+    await flow.idle();
+  };
+  const vinyl = "sqm synthetic vinyl floor finish";
+  const releaseExcel = await holdRuns(checks, () => page.locator(BUTTONS.excel).click());
+  await flow.refresh();
+  await releaseExcel();
+  await boxSays(page, "Excel ready");
+  await flow.idle();
+  await meanwhile("Excel ready", async (answered) => {
+    await flow.openPriceEditor(vinyl);
+    await page.keyboard.press("Tab"); // to a button of the open price box
+    await answered();
+    checks.expect(await page.locator("[data-output-editor-field]").count(), 1, "the price box did not stay open");
+    await page.keyboard.press("Escape");
+  });
+  checks.expect(await startedBy(page, () => flow.excel()), [], "Download Excel does not give the Excel already made");
+
+  await file.anew("the first time");
+
+  await pdfAgain();
+  await meanwhile("PDF ready", async (answered) => {
+    await (await flow.openPriceEditor(vinyl)).fill("");
+    await page.keyboard.type("9");
+    await answered();
+    await page.keyboard.type("5");
+    await page.keyboard.press("Enter");
+  });
+  checks.expect((await flow.output()).rows.find(([, words]) => words === vinyl)?.[3], "95.00", "a price typed while the server is asked is not the one typed");
+  await file.anew("after a price typed while the server was asked");
+
+  await pdfAgain();
+  await meanwhile("PDF ready", async (answered) => {
+    await checks.run.openPanel(page, "customer");
+    await page.locator("#projectNumberEditor").fill("");
+    await page.keyboard.type("SQ");
+    await answered();
+    await page.keyboard.type(" 7 B");
+    checks.expect(await page.locator("#projectNumberEditor").innerText(), "SQ 7 B", "a project number typed while the server is asked lost letters");
+    await page.keyboard.press("Tab");
+  });
+  await flow.nextToOutput();
+  await file.anew("after a project number typed while the server was asked");
+
+  await pdfAgain();
+  await meanwhile("PDF ready", async (answered) => {
+    await page.locator("[data-output-delete-row]").first().click();
+    await page.locator("#outputDeleteModal").waitFor();
+    await answered();
+    await page.locator("#cancelOutputDeleteButton").click();
+  });
+  await file.kept("after a question that was open while the server was asked");
+}
+
 // Does this, and waits until the run it starts has made its file and is held there. Returns what lets it go on.
 async function holdRuns(checks, start) {
   const hold = path.join(checks.run.runRoot, "hold-excel");
@@ -193,7 +274,7 @@ async function holdRuns(checks, start) {
 }
 
 // A Re names the quote's pictures and sends no contents. The AI is asked the same words as by a page from before, which sends
-// them: a new quote, one opened again, a copy, and one that lost a picture.
+// them: a new quote, one opened again and a copy. One that lost a picture: tests/test_pictures_by_name.py.
 async function re(checks) {
   const { flow, run } = checks;
   const names = ["current-files-render.png", "synthetic-extra.png"];
@@ -229,4 +310,4 @@ async function re(checks) {
   await ask("on a copy");
 }
 
-await new FinishedQuoteChecks("current-files").runPart({ pdf, pdfRead, pdfAsks, ready, re });
+await new FinishedQuoteChecks("current-files").runPart({ pdf, pdfRead, pdfAsks, ready, atWork, re });
