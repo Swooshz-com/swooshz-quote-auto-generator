@@ -164,6 +164,8 @@ const MAX_REFERENCE_IMAGES = 8;
 const MAX_REFERENCE_IMAGE_MIB = 48;
 const MAX_REFERENCE_PDF_MIB = 48;
 const FILE_READ_MAX_MS = 60000;
+// How long staff wait for a server that does not answer, before the page says so (#209).
+const SERVER_ANSWER_LIMIT_MS = 60000;
 const MAX_REFERENCE_TOTAL_MIB = 128;
 const MAX_REFERENCE_PDF_PAGES = 96;
 const DEFAULT_DATE_LABEL = "Date:";
@@ -5768,10 +5770,11 @@ function recoveryRecordAwaitsAnswer(record) {
   return ["draft", "basis_chat"].includes(record.activeJob?.type) || basisChatReplyWaits(record.basisChat, record.activeJob);
 }
 
-// The copy's draft has changes its marker does not cover, something typed that the quote could not take, or a change kept
-// beside it whose save has no answer: the server may hold that one, also when staff put the old words back since.
+// The copy's draft has changes its marker does not cover, something typed that the quote could not take, a Re message that was
+// not sent, or a change kept beside it whose save has no answer: the server may hold that one, also when staff put the old
+// words back since.
 function recoveryRecordHasUnsavedDraft(record, tabId) {
-  if (recoveryEntryNotKept(record) || OwnQuoteSaves.beside(record, tabId)?.change === true) return true;
+  if (recoveryEntryNotKept(record) || recoveryReMessage(record) || OwnQuoteSaves.beside(record, tabId)?.change === true) return true;
   try {
     if (record.quoteSessionRestoredDraftKey && record.quoteSessionRestoredSessionId === record.quoteSessionId
       && record.quoteSessionRestoredDraftKey === quoteSessionDraftComparisonKey(currentQuoteSessionDraftState({ snapshot: record }))) return false;
@@ -7356,7 +7359,7 @@ async function askAboutOtherTabCopy({ tabId, record }) {
     { persistSession: false, sessionId, expectedStatus: 404, logFetchFailure: false, signal: AbortSignal.timeout(8000), headers: OwnQuoteSaves.headers(saves) });
   if (status === 404 && data?.error === "Not found") return "gone";
   if (!ok) return "unknown";
-  if (!saves || recoveryEntryNotKept(record)) return "unsaved";
+  if (!saves || recoveryEntryNotKept(record) || recoveryReMessage(record)) return "unsaved";
   try {
     return OwnQuoteSaves.whose(saves, recoveryCopyFingerprint(record), data.page_saves) === "saved" ? "saved" : "unsaved";
   } catch {
@@ -7942,6 +7945,8 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   const canRestoreBrowserTransientAuthority = isOwnedBrowserSnapshot && options.suppressAutomaticOperations !== true;
   const canRestoreBasisChat = canRestoreBrowserTransientAuthority || (isOwnedBrowserSnapshot
     && (restoredState.activeJob?.type === "basis_chat" || basisChatReplyWaits(restoredState.basisChat, restoredState.activeJob)));
+  // While the copy this saves is still whole.
+  const reMessageWaits = elements.basisChatOverlay?.hidden === false && halfTypedReMessage.leaveBox();
   invalidateAuthorityProfileRequests();
   let rejectedRestoredActiveJob = false;
   state.profileId = typeof restoredState.profileId === "string" ? restoredState.profileId : "";
@@ -7974,6 +7979,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     ? restoredState.generationContext : {};
   const savedRunMatchesSession = safeQuoteSessionId(savedGenerationContext.session_id || "") === targetSessionId;
   transitionGenerationContext(targetSessionId, savedRunMatchesSession ? savedGenerationContext.run_id : "");
+  if (reMessageWaits) halfTypedReMessage.kept.sessionId = targetSessionId;
   state.quoteViewOnly = options.viewOnly === true || (isOwnedBrowserSnapshot && savedState.quoteViewOnly === true);
   state.quoteSessionDraftSaveStarted = Boolean(restoredState.quoteSessionDraftSaveStarted || options.sessionId);
   state.customerStepCheckpoint = isPlainObject(restoredState.customerStepCheckpoint)
@@ -18056,6 +18062,10 @@ function basisChatIntroMessage() {
   return "Tell me what to change. I will draft the full replacement sentence for approval before applying it.";
 }
 
+function basisLineId(line) {
+  return line?.id || line?.source_line_item_id || "";
+}
+
 function selectedBasisLine() {
   const section = state.quoteBasisSections.find((item) => item.id === state.basisChat.sectionId);
   return section?.lines?.[state.basisChat.lineIndex] || null;
@@ -18949,8 +18959,28 @@ function openBasisChatOverlay(scope = "line", options = {}) {
   window.setTimeout(() => {
     if (basisChatOverlayGeneration !== overlayGeneration || elements.basisChatOverlay.hidden) return;
     if (`${state.basisChat.sectionId}:${state.basisChat.lineIndex}` !== selectorKey) return;
+    // Not from a message that stands in front of it.
+    if (windowKeys.front() !== elements.basisChatOverlay) return;
     elements.basisChatPrompt.focus();
   }, 0);
+}
+
+// What Re on a line does.
+function reviseBasisLine(sectionId, lineIndex) {
+  const line = state.quoteBasisSections.find((item) => item.id === sectionId)?.lines?.[lineIndex];
+  dropSupersededBasisChat();
+  if (basisChatIsKept()) {
+    checkKeptBasisChat(sectionId, lineIndex);
+    return;
+  }
+  openBasisChatOverlay("line", {
+    sectionId,
+    lineIndex,
+    line: line ? basisChatLineContext(line) : "",
+    quantity: line?.quantity ?? "",
+    unit: line?.unit || "",
+    quantityLabel: line ? basisQuantityLabel(line) : "",
+  });
 }
 
 function restoreBasisChatOverlay() {
@@ -18970,8 +19000,8 @@ function restoreBasisChatOverlay() {
   return true;
 }
 
-// The Re message staff were typing when the page was left: kept in the tab's browser copy and put back in its box, on the
-// line it was for. When the box does not open again, staff are told what was in it (sayEntryNotKept).
+// The Re message staff were typing when the page was left, or its quote opened again: kept in the tab's browser copy and put
+// back in its box, on the line it was for. When the box does not open again, staff are told what was in it (sayEntryNotKept).
 const halfTypedReMessage = {
   kept: null,
 
@@ -18981,9 +19011,34 @@ const halfTypedReMessage = {
     return { text: String(elements.basisChatPrompt.value).slice(0, 1000), sectionId, lineIndex, sessionId: safeQuoteSessionId(state.quoteSessionId || "") };
   },
 
-  restore({ reMessage, quoteSessionId }) {
-    this.kept = isPlainObject(reMessage) && typeof reMessage.text === "string" && reMessage.text.trim() && reMessage.sessionId
-      && reMessage.sessionId === safeQuoteSessionId(quoteSessionId || "") ? reMessage : null;
+  restore(copy) {
+    this.kept = recoveryReMessage(copy);
+  },
+
+  // The quote on the page opens again, or goes on as a new one: the box closes with its line, and the words wait for
+  // openAgain. True when there are any.
+  leaveBox() {
+    const waits = reMessageIsTyped();
+    if (waits) this.kept = { ...this.now(), lineId: basisLineId(selectedBasisLine()) };
+    closeBasisChatOverlay();
+    return waits;
+  },
+
+  // That quote is on the page: Re opens on the same line, wherever that is now, with the words in it. Where it cannot, staff
+  // are told what they were.
+  openAgain() {
+    const { kept } = this;
+    if (!kept) return;
+    const section = state.quoteViewOnly || !kept.lineId ? null
+      : state.quoteBasisSections.find(({ lines }) => lines.some((line) => basisLineId(line) === kept.lineId));
+    if (section) {
+      Object.assign(kept, { sectionId: section.id, lineIndex: section.lines.findIndex((line) => basisLineId(line) === kept.lineId) });
+      setSidePanel("basis");
+      reviseBasisLine(kept.sectionId, kept.lineIndex);
+      this.putBack();
+    }
+    this.sayIfNotPutBack();
+    sayEntryNotKept();
   },
 
   putBack() {
@@ -19236,6 +19291,9 @@ async function handleBasisChatSubmit(event) {
   const submissionToken = basisChatRuntimeToken();
   const aiResult = await aiPromise;
   if (aiResult?.superseded || aiResult?.preserved) return;
+  // Refused while nobody is signed in: the words go back into the box, which holds the window until they can be sent (#209).
+  if (aiResult?.errorDisplayed && state.authenticationRecoveryRequested && !elements.basisChatOverlay.hidden
+    && !elements.basisChatPrompt.value) elements.basisChatPrompt.value = text;
   if (submissionToken && !basisChatRuntimeTokenIsCurrent(submissionToken) && !aiResult?.noticeDisplayed) return;
   if (aiResult?.proposal) {
     setBasisChatProposal(aiResult.proposal, aiResult.lineage, aiResult.token || submissionToken);
@@ -21058,11 +21116,22 @@ async function postJson(url, payload, options = {}) {
   return { ok: response.ok, data, status: response.status };
 }
 
+// A question to the server. One whose answer has not started to arrive in time ends as a lost connection; one that has
+// started takes as long as it needs, as a quote with its pictures does on a slow line. A caller's own signal comes instead.
+async function fetchAnswer(url, { signal, headers } = {}) {
+  const unanswered = new AbortController();
+  const timer = signal ? null : setTimeout(() => unanswered.abort(), SERVER_ANSWER_LIMIT_MS);
+  try {
+    return await fetch(url, { signal: signal || unanswered.signal, ...(headers ? { headers } : {}) });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function getJson(url, options = {}) {
   let response;
   try {
-    const { signal, headers } = options;
-    response = await (signal || headers ? fetch(url, { ...(signal ? { signal } : {}), ...(headers ? { headers } : {}) }) : fetch(url));
+    response = await fetchAnswer(url, options);
   } catch (error) {
     const errorReference = newClientErrorReference();
     if (!state.isPageUnloading && options.logFetchFailure !== false) {
@@ -21972,6 +22041,12 @@ function recoveryEntryNotKept(copy) {
   return typeof text === "string" && text && sessionId && sessionId === safeQuoteSessionId(copy.quoteSessionId || "") ? { text, sessionId } : null;
 }
 
+// The Re message half typed when this copy of its quote was written, or null.
+function recoveryReMessage({ reMessage, quoteSessionId }) {
+  return isPlainObject(reMessage) && typeof reMessage.text === "string" && reMessage.text.trim() && reMessage.sessionId
+    && reMessage.sessionId === safeQuoteSessionId(quoteSessionId || "") ? reMessage : null;
+}
+
 // What staff are typing as the page is left counts as entered, as when they click elsewhere.
 function keepOpenEntries() {
   const notKept = (box) => {
@@ -22427,6 +22502,20 @@ async function saveQuoteBeforeLeaving(saveFailure) {
   return Boolean(saved) && !draftFileContents.listIsOwed();
 }
 
+// The same, waited for this long at most. A save without an answer by then goes on by itself, and counts as not saved.
+async function quoteIsSavedToLeave(saveFailure, limitMs = SERVER_ANSWER_LIMIT_MS) {
+  let timer = null;
+  const late = new Promise((resolve) => { timer = setTimeout(resolve, limitMs, "late"); });
+  try {
+    const saved = await Promise.race([saveQuoteBeforeLeaving(saveFailure), late]);
+    if (saved !== "late") return saved;
+    saveFailure.failure = { fetch_failed: true };
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Asks before the open quote is left with work that goes with it, in the window Logout uses (owner, INT-SQAG-202612270014).
 // lost: what goes of the quote, or null; a Re message not sent goes too. False when there is nothing to ask about.
 function askToLeaveQuote(lost, actions) {
@@ -22509,7 +22598,7 @@ async function returnToDashboard({ agreed = false } = {}) {
       }
     }
     const saveFailure = {};
-    if (!await saveQuoteBeforeLeaving(saveFailure)) {
+    if (!await quoteIsSavedToLeave(saveFailure)) {
       const message = quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure);
       syncControlStates();
       // Said once, in the "Quote not saved" dialog, from whichever step staff leave.
@@ -28024,8 +28113,10 @@ class QuoteSaveConflict {
   }
 
   bind() {
-    this.saveAsNewButton?.addEventListener("click", () => this.saveAsNewQuote());
-    this.reopenButton?.addEventListener("click", () => this.reopen());
+    // However it ends, a Re message staff were typing is on the page again.
+    const press = (button, wayOut) => button?.addEventListener("click", () => wayOut().finally(() => halfTypedReMessage.openAgain()));
+    press(this.saveAsNewButton, () => this.saveAsNewQuote());
+    press(this.reopenButton, () => this.reopen());
   }
 
   // This page holds work that it cannot write to its own quote.
@@ -28359,23 +28450,7 @@ function handleQuoteBasisClick(event) {
   }
   const reviseButton = event.target.closest("[data-revise-section]");
   if (reviseButton) {
-    const sectionId = reviseButton.dataset.reviseSection || "";
-    const lineIndex = Number(reviseButton.dataset.reviseLineIndex);
-    const section = state.quoteBasisSections.find((item) => item.id === sectionId);
-    const line = section?.lines?.[lineIndex];
-    dropSupersededBasisChat();
-    if (basisChatIsKept()) {
-      checkKeptBasisChat(sectionId, lineIndex);
-      return;
-    }
-    openBasisChatOverlay("line", {
-      sectionId,
-      lineIndex,
-      line: line ? basisChatLineContext(line) : "",
-      quantity: line?.quantity ?? "",
-      unit: line?.unit || "",
-      quantityLabel: line ? basisQuantityLabel(line) : "",
-    });
+    reviseBasisLine(reviseButton.dataset.reviseSection || "", Number(reviseButton.dataset.reviseLineIndex));
     return;
   }
 }
@@ -28534,18 +28609,11 @@ class Logout {
     if (!state.quoteSessionDraftSaveStarted) return Logout.NEW_QUOTE_NOT_SAVED;
     clearQuoteSessionDraftSaveTimer();
     const saveFailure = {};
-    let timer = null;
     try {
       setDashboardLoadingState(true, Logout.SAVING);
-      const outcome = await Promise.race([
-        saveQuoteBeforeLeaving(saveFailure).then((saved) => (saved ? "saved" : "refused")),
-        new Promise((resolve) => { timer = window.setTimeout(resolve, until - Date.now(), "late"); }),
-      ]);
-      if (outcome === "saved") return unreadFile;
-      if (outcome === "late") return quoteSessionDraftSynchronizationFailureMessage({ fetch_failed: true });
+      if (await quoteIsSavedToLeave(saveFailure, until - Date.now())) return unreadFile;
       return quoteSessionDraftSynchronizationFailureMessage(saveFailure.failure || (state.authenticationRecoveryRequested ? { status: 401 } : null));
     } finally {
-      window.clearTimeout(timer);
       setDashboardLoadingState(false);
     }
   }
@@ -29294,7 +29362,7 @@ async function boot() {
     browserTabRecovery.letGoOfClosed();
   }
   const adoptedLegacyCopy = !duplicate && browserTabRecovery.adoptLegacyRecords();
-  const startupReads = new StartupReads({ ask: (url) => fetch(url), askAgain: getJson, scope: currentBrowserRecoveryScope, now: Date.now });
+  const startupReads = new StartupReads({ ask: fetchAnswer, askAgain: getJson, scope: currentBrowserRecoveryScope, now: Date.now });
   const readEarly = (url, options) => startupReads.answer(url, options);
   startupReads.start("/api/profiles");
   // A refresh on a quote shows no list.
@@ -29387,6 +29455,8 @@ async function boot() {
     const resumed = await resumeDashboardOperation(dashboardOperation);
     if (resumed) {
       restoreRestorableOverlay();
+      // The refresh came while its quote opened again.
+      halfTypedReMessage.openAgain();
       return;
     }
   }

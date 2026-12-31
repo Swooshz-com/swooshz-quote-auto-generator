@@ -489,9 +489,9 @@ const answer = (url, options) => {
   if (url === "/api/log") { posted.push(JSON.parse(options.body)); return Promise.resolve({ ok: true }); }
   return Promise.resolve({ ok: false, status: input.status, json: async () => structuredClone(input.answer), headers: { get: () => "" } });
 };
-const names = [...HELPERS, "logClientEvent", "postJson", "getJson", "fetchFile", "heldBecause", "quoteSessionSaveFailureFrom", "quoteSessionSaveFailureCode",
+const names = [...HELPERS, "logClientEvent", "postJson", "fetchAnswer", "getJson", "fetchFile", "heldBecause", "quoteSessionSaveFailureFrom", "quoteSessionSaveFailureCode",
   "safeQuoteSessionErrorReference", "quoteSessionDraftSynchronizationFailureMessage"];
-const page = load(["ERROR_CODES", "GENERIC_FAILURE_MESSAGE"], names, {
+const page = load(["ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "SERVER_ANSWER_LIMIT_MS"], names, {
   state: {}, fetch: answer, fetchPostJsonResponse: answer, jsonFromResponse: (response) => response.json(), QUOTE_COMMERCIAL_REVIEW_REASONS: new Set(),
   adoptServerQuoteCommercialReview: async () => {}, serverQuoteCommercialReviewFromResponse: () => null, recoverFromAuthenticationResponse: async () => false,
 }, `{ ${names.join(", ")} }`);

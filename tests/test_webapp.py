@@ -29277,7 +29277,7 @@ function extractFunction(name) {
   }
   throw new Error(`Unclosed production function ${name}`);
 }
-const constantNames = ["CSRF_HEADER_NAME", "ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_LEAD", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_SAVE_UNANSWERED_MESSAGE", "QUOTE_SAVE_UNVERIFIED_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
+const constantNames = ["CSRF_HEADER_NAME", "SERVER_ANSWER_LIMIT_MS", "ERROR_CODES", "GENERIC_FAILURE_MESSAGE", "FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_LEAD", "PRICING_SELECTION_STALE_MESSAGE", "QUOTE_SAVE_CONFLICT_MESSAGE", "QUOTE_SAVE_UNANSWERED_MESSAGE", "QUOTE_SAVE_UNVERIFIED_MESSAGE", "QUOTE_COMMERCIAL_REVIEW_SCHEMA",
   "QUOTE_COMMERCIAL_REVIEW_VERSION", "QUOTE_COMMERCIAL_REVIEW_STATUS", "QUOTE_COMMERCIAL_REVIEW_MESSAGE",
   "QUOTE_COMMERCIAL_REVIEW_REASONS", "PRICING_REFERENCE_ID_RE", "PRICING_REFERENCE_SOURCES",
   "PRICING_REFERENCE_ORDER_FIELDS",
@@ -29609,16 +29609,16 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "restampCopiedCustomerStepCheckpoint", "customerStepCheckpointWithAddedFieldDefaults", "customerStepTextsAsSaved", "priceDuplicatedOutput",
   "analysisPricingReference", "copiedPricingOffersRequest", "copiedSourceRows", "withCopiedPricingOffers", "withTypedPricesInOtherCurrency", "typedPriceInOtherCurrency", "typedPriceCurrency", "copiedOutputRow", "copiedRowHasCataloguePrice", "includedBasisLines", "dropRefusedCopy", "draftHasOutput", "whileCopying", "showCopyOnPage", "openCopyOnPage",
   "sameLineItemSourceIdentities", "sameLineItemSourceOrder", "copiedRowsMissingMessage", "adoptGenerationOutputRows", "authenticationRecoveryNavigating"];
-if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("getJson", "applySessionData", "renderAuthState");
+if (scenario.realRefresh || scenario.kind === "excel" || scenario.kind === "dashboard-failure") required.push("fetchAnswer", "getJson", "applySessionData", "renderAuthState");
 if (scenario.refreshBoundary) required.push("markPageUnloading");
 if (scenario.tentativeBoundary) required.push("handleBeforeUnload");
 const pricingReferenceShouldWarnBeforeUnload = () => false;
 // What a kept analysis was started with (#209) has its own tests (KeptAnalysisInputsTest, tests.test_analysis_recovery_browser);
 // here the files and details stay the same.
 const analysisInputSignature = () => "synthetic-analysis-inputs";
-if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "workLostByLeaving", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
+if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "workLostByLeaving", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "quoteIsSavedToLeave", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
 if (scenario.kind === "excel") { constantNames.push(); required.push("signInIsBeingRecovered", "downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
-if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "workLostByLeaving", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "restoredQuoteSessionHasChanged");
+if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "workLostByLeaving", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "quoteIsSavedToLeave", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["heldBecause", "quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",
@@ -30114,7 +30114,8 @@ async function act() {
 })().catch(error => {
   console.error(JSON.stringify({ scenario, counts: { session_posts: calls.filter(call => call.url === "/api/quote-sessions").length,
     job_posts: calls.filter(call => call.url === "/api/jobs").length, ai: "switched off", exports: 0 } }));
-  console.error(error.stack); process.exitCode = 1;
+  // A save left waiting still has its minute to go: the answer is known, so nothing waits for it.
+  process.stderr.write(error.stack + "\n", () => process.exit(1));
 });
 `);
 """
