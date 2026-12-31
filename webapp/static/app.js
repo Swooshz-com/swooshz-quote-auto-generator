@@ -6520,11 +6520,13 @@ class DraftFileContents {
   // True while a save must send no file list. A quote never saved has no files on the server to keep, and neither has a
   // file the server is known to lack: files added beside it are then still saved.
   holdsBackList() {
-    const unloaded = this.unloaded();
-    if (!unloaded.length || state.pricingDraftVersion === "create") return false;
+    return state.pricingDraftVersion !== "create" && this.unloaded().some((file) => !this.serverLacks(file));
+  }
+
+  // The server said which files it holds for the open quote, and this is not one of them.
+  serverLacks(file) {
     const { sessionId, files, said } = this.server;
-    return !said || sessionId !== safeQuoteSessionId(state.quoteSessionId || "")
-      || unloaded.some((file) => files.some((held) => this.keyOf(held) === this.keyOf(file)));
+    return said && sessionId === safeQuoteSessionId(state.quoteSessionId || "") && !files.some((held) => this.keyOf(held) === this.keyOf(file));
   }
 
   // True while the page has a file change the server has not confirmed: a file or logo added, replaced or removed. A file
@@ -9508,10 +9510,24 @@ async function sayNewQuoteWasLeft(filesGone) {
     : "To start an empty one, press Dashboard, then New Quote."}`, ...filesGone], "warn", { source: "left_new_quote" });
 }
 
-// What a quote on no server says when it opens again without a file it names: the page shows a picture before the browser
-// has it in its store, and one that shuts in between has it nowhere (#390).
-function filesGoneFromNewQuote() {
-  return !state.quoteSessionDraftSaveStarted && state.images.some((image) => !referenceFileHasPayload(image)) ? [REFERENCE_FILES_GONE_REASON] : [];
+// What a quote says when it opens again without a picture it names: the page shows one before the browser has it in its
+// store, and one that shuts in between has it nowhere (#390). The server may still have a saved quote's picture until it
+// said what it holds. A quote staff may only read says nothing: they cannot add the picture.
+function filesGoneFromQuote() {
+  const isGone = (image) => !referenceFileHasPayload(image) && (!state.quoteSessionDraftSaveStarted || draftFileContents.serverLacks(image));
+  return !state.quoteViewOnly && state.images.some(isGone) ? [REFERENCE_FILES_GONE_REASON] : [];
+}
+
+// Never over a message already open.
+function sayFilesGone() {
+  const filesGone = filesGoneFromQuote();
+  if (filesGone.length && !stepMessagePopup.isOpen()) renderMessages(filesGone, "warn", { source: "left_new_quote" });
+}
+
+// Opening a saved quote does not wait for its pictures, so what is gone is said once the last of them had its time.
+async function saySavedQuoteLostFiles(sessionId) {
+  await draftFileContents.picturesHere();
+  if (safeQuoteSessionId(state.quoteSessionId || "") === sessionId) sayFilesGone();
 }
 
 function resetCurrentQuoteDraftState() {
@@ -23126,6 +23142,7 @@ async function modifyDashboardQuote(sessionId, options = {}) {
     clearDashboardOperation();
     showQuoteFlow();
     saySavedQuoteDiffers({ referencesRead });
+    void saySavedQuoteLostFiles(safeSessionId);
     return true;
   } finally {
     state.quoteSessionRestoreBusy = false;
@@ -29275,9 +29292,8 @@ async function boot() {
   sayEntryNotKept();
   quoteSaveConflict.noteSize();
   if (newSignIn) saveWorkspaceViewState();
-  const filesGone = filesGoneFromNewQuote();
-  if (takenFrom && !state.quoteSessionDraftSaveStarted) await sayNewQuoteWasLeft(filesGone);
-  else if (filesGone.length && !stepMessagePopup.isOpen()) renderMessages(filesGone, "warn", { source: "left_new_quote" });
+  if (takenFrom && !state.quoteSessionDraftSaveStarted) await sayNewQuoteWasLeft(filesGoneFromQuote());
+  else sayFilesGone();
 }
 
 // --- quote template model: start ---

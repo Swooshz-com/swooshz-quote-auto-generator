@@ -265,6 +265,61 @@ async function lostPictures() {
     const seen = await reopened(page);
     return { ok: writes === 4 && kept === 0 && seen.files === 0 && seen.said === PICTURE_GONE, detail: { writes, kept, seen } };
   }, { expectedStarts: 0 });
+
+  // Staff add a second picture to a saved quote, and the window goes before the browser or the server has it (#390).
+  await testCase("aSavedQuoteThatLostAPictureSaysSo", async (page) => {
+    const tab = await LogoutPage.otherWindow(run, page);
+    await newQuoteWithWork(tab);
+    await savedOnUpload(tab);
+    const id = await tab.evaluate(() => state.quoteSessionId);
+    // In the page itself: a route of the test browser lets the save through that a closing window sends.
+    await tab.evaluate(() => {
+      const { fetch } = window;
+      window.fetch = (url, options = {}) => (options.method === "POST" ? Promise.reject(new TypeError("Failed to fetch")) : fetch(url, options));
+      persistSessionFiles = () => new Promise(() => {});
+    });
+    await upload(tab, "second-render.png", 500);
+    await filesShown(tab, 2);
+    await tab.waitForFunction(() => recoveryRecordIsUnsaved(safeSessionJson()), null, { timeout: 15000 });
+    await closeTab(tab);
+    await sinceClosed(page);
+    const open = async () => {
+      await run.openDashboardQuote(page, id);
+      await page.waitForFunction(() => stepMessagePopup.isOpen(), null, { timeout: 2000 }).catch(() => {});
+      return { ...await work(page), named: await page.evaluate(() => state.images.length), said: await popup(page) };
+    };
+    const toDashboard = async () => { await settled(page); await leaveBy(page, DASHBOARD); await onDashboard(page); };
+    await page.reload();
+    await LogoutPage.booted(page);
+    const seen = { overTheClosedTab: await open() };
+    await toDashboard();
+    seen.again = await open();
+    seen.refreshed = await reopened(page);
+    const quote = `**/api/quote-sessions/${id}`;
+    await page.route(quote, (route) => (route.request().method() === "GET" ? route.abort() : route.continue()));
+    seen.noAnswer = await reopened(page);
+    await page.unroute(quote);
+    await toDashboard();
+    // As for a colleague's quote, which staff may only read.
+    await page.route(quote, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      if (body.quote_session) body.quote_session.view_only = true;
+      await route.fulfill({ response, json: body });
+    });
+    seen.viewOnly = { ...await open(), readOnly: await page.evaluate(() => state.quoteViewOnly) };
+    await page.unroute(quote);
+    await toDashboard();
+    await open();
+    await upload(page, "second-render.png", 500);
+    await page.waitForFunction(() => state.images.every(referenceFileHasPayload), null, { timeout: 15000 });
+    await toDashboard();
+    seen.addedAgain = await open();
+    const lost = (one) => one.files === 1 && one.named !== 1;
+    return { ok: lost(seen.overTheClosedTab) && seen.overTheClosedTab.said === PICTURE_GONE && lost(seen.again) && seen.again.said === PICTURE_GONE
+      && seen.refreshed.said === PICTURE_GONE && seen.noAnswer.files === 1 && !seen.noAnswer.said
+      && lost(seen.viewOnly) && seen.viewOnly.readOnly && !seen.viewOnly.said && seen.addedAgain.files === 2 && !seen.addedAgain.said, detail: seen };
+  }, { expectedStarts: 0 });
 }
 
 async function closedTabs() {

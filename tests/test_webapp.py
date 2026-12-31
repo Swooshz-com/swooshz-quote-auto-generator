@@ -24570,6 +24570,7 @@ async function applyQuoteSessionSnapshot(snapshot) {
 }
 function rememberRestoredQuoteSessionBaseline(sessionId) { rememberedBaseline = sessionId; }
 function showQuoteFlow() { shownQuoteFlow = true; }
+function saySavedQuoteLostFiles() {}
 
 eval([
   "safeQuoteSessionId",
@@ -24708,6 +24709,7 @@ async function applyQuoteSessionSnapshot(snapshot) {
 }
 function rememberRestoredQuoteSessionBaseline() {}
 function showQuoteFlow() {}
+function saySavedQuoteLostFiles() {}
 
 eval([
   "safeQuoteSessionId",
