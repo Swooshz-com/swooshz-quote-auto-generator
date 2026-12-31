@@ -860,7 +860,7 @@ QUOTE_SESSION_RETIRED_MESSAGE = "This quote session is no longer available. Plea
 TOO_MANY_REQUESTS_MESSAGE = "Too many requests in a short time. Wait a minute, then try again."
 # A saved Excel or PDF that cannot be given, said in plain words where the browser shows the answer itself (a View PDF
 # tab). The staff page says the same in its popup (app.js downloadSavedFile).
-SAVED_FILE_GONE_MESSAGE = "This file is no longer available: a newer file replaced it, its pricing reference changed, or the quote was deleted. Open the quote again to get a current file."
+SAVED_FILE_GONE_MESSAGE = "This file is no longer available: a newer file replaced it, the quote was changed, or the quote was deleted. Open the quote again to get a current file."
 SAVED_FILE_FAILED_MESSAGE = "The file could not be downloaded. Please try again. Contact support if this keeps happening."
 DEEPSEEK_API_KEY_ENV_NAME = "DEEPSEEK_API_KEY"
 DEFAULT_BOOTH_WIDTH_METRES = 6.0
@@ -13225,6 +13225,13 @@ class LocalSqagStorage:
             MODEL_READINGS.forget(quote_workspace_id(self), safe_quote_session_id(session_id, ""))
         return deleted
 
+    def _current_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
+        """The quote's published proof, while its files are the ones it was issued with."""
+        return quote_session_issued_publication_proof(
+            metadata, quote_session_proof_patch(metadata), workspace_id="local-workspace", owner_id="local-user",
+            named=quote_session_authority_payload(metadata),
+        )
+
     def quote_session_export_artifact(
         self, session_id: str, kind: str, *, require_current_proof: bool | None = None,
         expected_projection_identity: tuple[Any, ...] | None = None,
@@ -13236,11 +13243,7 @@ class LocalSqagStorage:
         if not safe_id or not expected_filename:
             return None
         metadata = read_quote_session_metadata(safe_id)
-        authority = local_current_publication_authority(quote_session_authority_payload(metadata))
-        proof = quote_session_current_v2_publication_proof(
-            metadata, metadata, workspace_id="local-workspace", owner_id="local-user",
-            authority=authority,
-        )
+        proof = self._current_publication_proof(metadata)
         if proof is None:
             return None
         identity = quote_publication_projection_identity(metadata, self, safe_kind)
@@ -16613,51 +16616,35 @@ class DatabaseSqagStorage:
             )
         return True, pending_artifacts, object_plan
 
-    def _quote_rendering_authority(self, metadata):
-        """Read only the saved quote's exact profile version for file delivery.
-
-        The caller retains quote admission; the temporary owner reader never
-        leaves this method. Only proof-matching hashes leave, never profile data.
-        """
+    def _names_the_issued_profile(self, metadata: dict[str, Any]) -> bool:
+        """For files whose run recorded no company profile: whether the stored quote and its proof name the same quote,
+        owner and profile. What that profile holds now is never read: saved again, it makes no issued file another one."""
         session_id = safe_quote_session_id(metadata.get("session_id"), "")
         persisted, _ = self._read_quote_session_metadata(session_id)
         if not persisted or persisted != metadata:
-            return {}
+            return False
         owner = persisted.get("owner") if isinstance(persisted.get("owner"), dict) else {}
         owner_id = publication_subject_id(owner.get("user_id"))
         publication = persisted.get("publication") if isinstance(persisted.get("publication"), dict) else {}
         proof = publication.get("proof") if isinstance(publication.get("proof"), dict) else {}
         subject = proof.get("subject") if isinstance(proof.get("subject"), dict) else {}
-        expected_profile = proof.get("profile") if isinstance(proof.get("profile"), dict) else {}
+        issued = proof.get("profile") if isinstance(proof.get("profile"), dict) else {}
         payload = quote_session_authority_payload(persisted)
         profile = persisted.get("quote_company_profile") if isinstance(persisted.get("quote_company_profile"), dict) else {}
-        profile_source, _ = profile_identity_parts(payload.get("profile_id"), profile.get("source") or "company")
-        profile_id = profile_identity_value(payload.get("profile_id"), profile_source)
-        if (
-            not owner_id or subject.get("owner_id") != owner_id
-            or subject.get("workspace_id") != self.workspace_id
-            or subject.get("session_id") != session_id
-            or not payload or expected_profile.get("id") != profile_id
-            or expected_profile.get("source") != profile_source
-        ):
-            return {}
-        payload.update(profile_id=profile_id, profile_source=profile_source,
-                       quote_company_profile={"id": profile_id, "source": profile_source})
-        authority = self._live_authority_as_owner(owner_id, payload)
-        return authority if quote_session_publication_authority_matches(persisted, authority) else {}
-
-    def _live_authority_as_owner(self, owner_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        # Viewer policy grants reads only; do not change the caller's identity.
-        owner_reader = copy.copy(self)
-        owner_reader.user_id = owner_id
-        owner_reader.role = "viewer"
-        return database_current_publication_authority(owner_reader, payload)
+        source, _ = profile_identity_parts(payload.get("profile_id"), profile.get("source") or "company")
+        return bool(
+            owner_id and subject.get("owner_id") == owner_id
+            and subject.get("workspace_id") == self.workspace_id
+            and subject.get("session_id") == session_id
+            and payload and issued.get("source") == source
+            and issued.get("id") == profile_identity_value(payload.get("profile_id"), source)
+        )
 
     def historical_publication_profile(self, metadata):
         """Verify run-bound historical authority without opening the live library.
 
-        Quote-reader admission and every publication/artifact/pricing check stay
-        at their existing boundaries. Missing evidence uses the quote-only check.
+        Quote-reader admission and every publication and artifact check stay at
+        their existing boundaries. Missing evidence uses `_names_the_issued_profile`.
         """
         publication = metadata.get("publication", {})
         run_id = safe_reference(publication.get("run_id"), "run-")
@@ -16933,14 +16920,20 @@ class DatabaseSqagStorage:
         }
 
     def _current_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
-        """The quote's published proof, when it holds now: against the quote's own text, the profile its files were
-        made with and its pricing reference as saved."""
-        return quote_session_current_v2_publication_proof(
-            metadata,
-            quote_session_proof_patch(metadata),
-            workspace_id=self.workspace_id,
-            owner_id=self._quote_session_owner_id(metadata),
-            authority=database_current_publication_authority_for_metadata(self, metadata),
+        """The quote's published proof, while its files are the ones it was issued with: by the quote's own text and
+        the company profile its run recorded."""
+        proof = self._own_publication_proof(metadata)
+        if proof is None:
+            return None
+        recorded = self.historical_publication_profile(metadata)
+        issued = recorded == proof["profile"] if recorded else self._names_the_issued_profile(metadata)
+        return proof if issued else None
+
+    def _own_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
+        """What the quote's own text says of its proof."""
+        return quote_session_issued_publication_proof(
+            metadata, quote_session_proof_patch(metadata), workspace_id=self.workspace_id,
+            owner_id=self._quote_session_owner_id(metadata), named=quote_session_authority_payload(metadata),
         )
 
     def known_publication_identities(self, metadata: dict[str, Any]) -> dict[str, tuple[Any, ...] | None] | None:
@@ -18062,7 +18055,7 @@ class DatabaseSqagStorage:
                         state["existing_metadata"],
                         patch,
                         storage=self,
-                        authority=database_current_publication_authority(self, payload),
+                        payload=payload,
                     ),
                 )
             normalized = normalized_quote_session_metadata(metadata)
@@ -18313,7 +18306,7 @@ class DatabaseSqagStorage:
                         existing,
                         patch,
                         storage=self,
-                        authority=database_current_publication_authority(self, payload),
+                        payload=payload,
                     ),
                 )
             normalized = normalized_quote_session_metadata(metadata)
@@ -19323,12 +19316,6 @@ def publication_version_rule_text(raw: Any) -> str:
     return json.dumps(kept, ensure_ascii=True, separators=(",", ":"))
 
 
-def stored_pricing_reference_digest(raw: Any, reference_id: str) -> str:
-    reference = read_stored_pricing_reference(raw, reference_id)
-    reference.setdefault("id", reference_id)
-    return pricing_reference_detail_digest(DatabaseSqagStorage._company_pricing_reference_detail(reference))
-
-
 # What saved quotes' stored texts work out to, kept while this process runs. Nothing about who may see what.
 CONTENT_FACTS = ContentFacts()
 # Reads the 3D file of a quote for its analysis and keeps the converter's answers for a while. `main` gives it the converter.
@@ -19351,8 +19338,8 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
     """The database storage for one answer about saved quotes: every rule is the storage's own, and each stored row
     and each proof is read once for all of them (#429).
 
-    Made for one answer and dropped with it. Who may see a quote, whether its proof holds against the profile and
-    pricing reference of now, and every PDF's bytes are decided or read anew each time. A row this answer never
+    Made for one answer and dropped with it. Who may see a quote, whether its proof holds against the profile its run
+    recorded, and every PDF's bytes are decided or read anew each time. A row this answer never
     asked for in a group is read by the storage itself, as before. Files are delivered by the plain storage.
     """
 
@@ -19366,7 +19353,7 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
             workspace_id=self.workspace_id, database_family=self.database_family, read_block=self.read_connection,
             memory=CONTENT_FACTS, older_files=configured_artifact_storage_mode() == "object",
             rules=QuoteReadRules(
-                quote=self._listed_quote, version=publication_version_rule_text, price_list=stored_pricing_reference_digest,
+                quote=self._listed_quote, version=publication_version_rule_text,
                 profile=lambda rows, run_id, job_id: recorded_profile_authority(
                     rows, run_id=run_id, job_id=job_id, workspace_id=self.workspace_id),
             ),
@@ -19376,8 +19363,6 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
         self._publications_to_read: list[dict[str, Any]] = []
         self._proofs: dict[str, tuple[dict[str, Any], dict[str, Any] | None]] = {}
         self._profile_rows: dict[str, dict[str, Any] | None] = {}
-        self._profile_files: dict[tuple[str, str], dict[str, Any] | None] = {}
-        self._live_authorities: dict[tuple[str, str], dict[str, Any]] = {}
         self._files_ahead: FilesAhead | None = None
         self._older_files_to_check: list[tuple[str, str, Any]] | None = None
 
@@ -19423,10 +19408,7 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
             if readable:
                 quote["identities"] = {kind: identity for kind in QUOTE_SESSION_EXPORT_KINDS
                                        if (identity := quote_publication_projection_identity(metadata, self, kind)) is not None}
-                quote["own_proof"] = quote_session_current_v2_publication_proof(
-                    metadata, quote_session_proof_patch(metadata), workspace_id=self.workspace_id,
-                    owner_id=self._quote_session_owner_id(metadata), authority=None, require_authority=False,
-                ) is not None
+                quote["own_proof"] = super()._own_publication_proof(metadata) is not None
         except Exception as exc:
             quote["failure"] = exc  # fails the answers that show this quote, and no one else's
             return quote, False
@@ -19502,10 +19484,7 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
             run_id = safe_reference(publication.get("run_id"), "run-")
             if not run_id:
                 continue
-            selection = explicit_pricing_reference_selection(quote_session_authority_payload(metadata))
-            wanted.append(PublicationWanted(
-                session_id=safe_quote_session_id(metadata.get("session_id"), ""), run_id=run_id,
-                price_list_id=selection["id"] if selection["ok"] and selection["source"] == "company" else ""))
+            wanted.append(PublicationWanted(session_id=safe_quote_session_id(metadata.get("session_id"), ""), run_id=run_id))
         self._publications_to_read.clear()
         self._stored.read_publications(wanted)
 
@@ -19545,28 +19524,12 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
         self._stored.read_files_again([("generated_quote", session_id)])
         return super()._object_quote_artifact_row_is_current(session_id, kind, row)
 
-    def pricing_reference_digest(self, reference_id: str, source: str = "") -> str | None:
-        if clean_text(source).lower() in {"", "company"}:
-            self._read_publications()
-            digest = self._stored.price_list_digest(reference_id)
-            if digest is not NOT_READ:
-                return digest
-        return super().pricing_reference_digest(reference_id, source)
-
     def _read_payload(self, table: str, id_column: str, item_id: str) -> dict[str, Any] | None:
         if table != "sqag_profiles":
             return super()._read_payload(table, id_column, item_id)
         if item_id not in self._profile_rows:
             self._profile_rows[item_id] = super()._read_payload(table, id_column, item_id)
         return copy.deepcopy(self._profile_rows[item_id])  # as stored: who may read it is decided by the caller each time
-
-    def _read_object_file_artifact(self, owner_type: str, owner_id: str, artifact_kind: str) -> dict[str, Any] | None:
-        if owner_type != "profile":
-            return super()._read_object_file_artifact(owner_type, owner_id, artifact_kind)
-        key = (owner_id, artifact_kind)
-        if key not in self._profile_files:
-            self._profile_files[key] = super()._read_object_file_artifact(owner_type, owner_id, artifact_kind)
-        return self._profile_files[key]
 
     def _retrieve_object(self, object_metadata: ObjectArtifactMetadata) -> bytes:
         ahead = self._files_ahead
@@ -19587,21 +19550,14 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
         session_id = clean_text(metadata.get("session_id"))
         known = self._proofs.get(session_id)
         if known is None or known[0] != metadata:
-            quote = self._listed_quote_of(metadata)
-            if quote is None:
-                proof = super()._current_publication_proof(metadata)
-            else:
-                # The quote's own text was judged when it was read; what is left is the profile and pricing reference of now.
-                proof = metadata["publication"]["proof"] if quote["own_proof"] and quote_session_publication_authority_matches(
-                    metadata, database_current_publication_authority_for_metadata(self, metadata)) else None
-            self._proofs[session_id] = known = (metadata, proof)
+            self._proofs[session_id] = known = (metadata, super()._current_publication_proof(metadata))
         return known[1]
 
-    def _live_authority_as_owner(self, owner_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        key = (owner_id, json.dumps(payload, sort_keys=True))
-        if key not in self._live_authorities:
-            self._live_authorities[key] = super()._live_authority_as_owner(owner_id, payload)
-        return self._live_authorities[key]
+    def _own_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
+        quote = self._listed_quote_of(metadata)
+        if quote is None:
+            return super()._own_publication_proof(metadata)
+        return metadata["publication"]["proof"] if quote["own_proof"] else None  # judged when its text was read
 
 
 def artifact_storage_for_auth_session(session: dict[str, Any] | None) -> DatabaseSqagStorage | None:
@@ -29205,6 +29161,8 @@ class PricingSelectionDraft(QuoteDraftPrecondition):
 # Where a page is, how it shows the rows and what it says of them (outputErrors), not what its quote says.
 QUOTE_DRAFT_PAGE_FIELDS = frozenset({"savedAt", "activeAppView", "activeSidePanel", "firstUnfinishedStep", "workflowStage", "outputSortMode",
                                      "outputErrors"})
+# The page's links to the files that a run gave it. A change of staff's that ends a file shows in another field as well.
+QUOTE_DRAFT_FILE_LINKS = frozenset({"downloadFile", "pdfFile", "downloadFileRevision", "pdfFileRevision"})
 # How a page, an earlier release's too, writes a field that holds nothing; one it leaves out is None here.
 QUOTE_DRAFT_EMPTY_VALUES = ("", None, [], {})
 QUOTE_DRAFT_ROW_LISTS = frozenset({"lineItems", "outputRows", "originalOutputRows", "pricingMatches", "rows", "confirmedRows"})
@@ -29236,15 +29194,17 @@ def quote_rows_by_place(rows: list[Any]) -> list[Any]:
     return sorted(rows, key=place)
 
 
-def quote_draft_as_staff_left_it(draft: Any, saved: Any, *, in_review: bool) -> bool:
+def quote_draft_as_staff_left_it(draft: Any, saved: Any, *, in_review: bool, links_count: bool = True) -> bool:
     """Whether a page's draft says what the saved one says, apart from what a page works out by itself: where it is, how it
     writes an empty field and, in a pricing review, the review and the prices that the review ends. Every other field
-    counts, also one added later: a field wrongly left out here is a change by staff that would be lost."""
+    counts, also one added later: a field wrongly left out here is a change by staff that would be lost. links_count:
+    whether the page's links to its files count too."""
     if not isinstance(draft, dict) or not isinstance(saved, dict):
         return draft == saved
     # A page writes pricingMatches as a copy of the rows on Output, or leaves it empty when there are any.
     copies = {"pricingMatches"} if draft.get("outputRows") and saved.get("outputRows") else set()
-    for key in (draft.keys() | saved.keys()) - QUOTE_DRAFT_PAGE_FIELDS - copies:
+    links = frozenset() if links_count else QUOTE_DRAFT_FILE_LINKS
+    for key in (draft.keys() | saved.keys()) - QUOTE_DRAFT_PAGE_FIELDS - copies - links:
         value, kept = draft.get(key), saved.get(key)
         if value in QUOTE_DRAFT_EMPTY_VALUES and kept in QUOTE_DRAFT_EMPTY_VALUES:
             same = True
@@ -29281,7 +29241,10 @@ def save_would_only_take_away(existing: dict[str, Any], payload: dict[str, Any],
         # this once no page from before that update (30 December 2026's release is the last one without it) can be open:
         # row 110 of #209.
         saved = draft_with_lines_of(draft, saved)
-    if not quote_draft_as_staff_left_it(draft, saved, in_review=in_review):
+    # When the price list or the company profile went while a run made its files, the page has their links and the stored
+    # draft has none: its save of them was refused, or is this one. An ordinary save after a run is there to add them.
+    names_the_profile = quote_session_profile_summary(payload, patch)["id"] == (existing.get("quote_company_profile") or {}).get("id")
+    if not quote_draft_as_staff_left_it(draft, saved, in_review=in_review, links_count=names_the_profile and not in_review):
         return False
     # The names the Dashboard lists are saved beside the draft, cut to a length and then trimmed.
     listed = existing.get("customer_summary") or {}
@@ -35806,8 +35769,6 @@ def quote_session_publication_freshness_proof_matches(
         patch,
         workspace_id=safe_resource_id(subject.get("workspace_id"), ""),
         owner_id=publication_subject_id(subject.get("owner_id")),
-        authority=None,
-        require_authority=False,
     ) is not None
 
 
@@ -35909,8 +35870,6 @@ def quote_session_current_v2_publication_proof(
     *,
     workspace_id: str,
     owner_id: str,
-    authority: dict[str, Any] | None,
-    require_authority: bool = True,
 ) -> dict[str, Any] | None:
     status = patch.get("status") if isinstance(patch.get("status"), dict) else {}
     publication = metadata.get("publication") if isinstance(metadata.get("publication"), dict) else {}
@@ -36010,12 +35969,30 @@ def quote_session_current_v2_publication_proof(
         return None
     if proof.get("artifacts") != expected_artifacts:
         return None
-    if require_authority:
-        if not isinstance(authority, dict) or not authority:
-            return None
-        if not quote_session_publication_authority_matches(metadata, authority):
-            return None
     return proof
+
+
+def quote_session_issued_publication_proof(
+    metadata: dict[str, Any],
+    patch: dict[str, Any],
+    *,
+    workspace_id: str,
+    owner_id: str,
+    named: dict[str, Any],
+) -> dict[str, Any] | None:
+    """The proof, while the quote's files are the ones it was issued with: `patch` still says what they were made from,
+    and `named` still names the pricing reference and company profile they were made with.
+
+    What those two hold now is not asked: a file stays as issued when Settings changes (#167 row 12). Whether a run now
+    would make the same file is `quote_files_are_as_made_now`.
+    """
+    proof = quote_session_current_v2_publication_proof(metadata, patch, workspace_id=workspace_id, owner_id=owner_id)
+    if proof is None:
+        return None
+    reference = explicit_pricing_reference_selection(named)
+    same_reference = reference["ok"] and all(proof["pricing_reference"][key] == reference[key] for key in ("id", "source"))
+    same_profile = profile_identity_parts(proof["profile"]["id"])[1] == explicit_profile_id_from_payload(named)
+    return proof if same_reference and same_profile else None
 
 
 def quote_session_proof_patch(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -36039,10 +36016,7 @@ def quote_publication_projection_identity(
         return known.get(kind)
     workspace_id = storage.workspace_id if database else "local-workspace"
     owner_id = storage._quote_session_owner_id(metadata) if database else "local-user"
-    proof = quote_session_current_v2_publication_proof(
-        metadata, metadata, workspace_id=workspace_id, owner_id=owner_id,
-        authority=None, require_authority=False,
-    )
+    proof = quote_session_current_v2_publication_proof(metadata, metadata, workspace_id=workspace_id, owner_id=owner_id)
     if proof is None:
         return None
     publication = proof["publication"]
@@ -36437,27 +36411,6 @@ def quote_session_authority_payload(metadata: dict[str, Any]) -> dict[str, Any]:
         "pricing_reference_source": pricing_source,
         "pricing_reference": {"id": pricing_id, "source": pricing_source},
     }
-
-
-def database_current_publication_authority_for_metadata(
-    storage: "DatabaseSqagStorage",
-    metadata: dict[str, Any],
-) -> dict[str, Any]:
-    payload = quote_session_authority_payload(metadata)
-    if not payload:
-        return {}
-    historical_profile = storage.historical_publication_profile(metadata)
-    if not historical_profile:
-        return storage._quote_rendering_authority(metadata)
-    selection = explicit_pricing_reference_selection(payload)
-    if not selection.get("ok"):
-        return {}
-    pricing_digest = storage.pricing_reference_digest(selection["id"], source=selection["source"])
-    if pricing_digest is None:
-        return {}
-    return {"profile": historical_profile, "pricing_reference": {
-        "id": selection["id"], "source": selection["source"], "digest": pricing_digest,
-    }}
 
 
 class EmptyReferenceFileError(ValueError):
@@ -36933,8 +36886,9 @@ def quote_session_authoritative_current_export_kinds(
     patch: dict[str, Any],
     *,
     storage: LocalSqagStorage | DatabaseSqagStorage | None,
-    authority: dict[str, Any] | None = None,
+    payload: dict[str, Any],
 ) -> set[str]:
+    """The files that stay current through this save. It says which pricing reference and company profile the quote has."""
     status = patch.get("status") if isinstance(patch.get("status"), dict) else {}
     if status.get("quote_generated") is not True:
         return set()
@@ -36948,12 +36902,12 @@ def quote_session_authoritative_current_export_kinds(
         if isinstance(storage, DatabaseSqagStorage)
         else "local-user"
     )
-    proof = quote_session_current_v2_publication_proof(
+    proof = quote_session_issued_publication_proof(
         metadata,
         patch,
         workspace_id=workspace_id,
         owner_id=owner_id,
-        authority=authority,
+        named=payload,
     )
     if proof is None:
         return set()
@@ -37011,29 +36965,8 @@ def quote_session_has_current_v2_publication(
     metadata: dict[str, Any],
     *,
     storage: LocalSqagStorage | DatabaseSqagStorage | None = None,
-    authority: dict[str, Any] | None = None,
 ) -> bool:
-    if not quote_session_is_published(metadata):
-        return False
-    if isinstance(storage, DatabaseSqagStorage):
-        if not authority:
-            return storage._current_publication_proof(metadata) is not None
-        workspace_id = storage.workspace_id
-        owner_id = storage._quote_session_owner_id(metadata)
-        current_authority = authority
-    else:
-        workspace_id = "local-workspace"
-        owner_id = "local-user"
-        current_authority = authority or local_current_publication_authority(
-            quote_session_authority_payload(metadata)
-        )
-    return quote_session_current_v2_publication_proof(
-        metadata,
-        quote_session_proof_patch(metadata),
-        workspace_id=workspace_id,
-        owner_id=owner_id,
-        authority=current_authority,
-    ) is not None
+    return quote_session_is_published(metadata) and (storage or LocalSqagStorage())._current_publication_proof(metadata) is not None
 
 
 def mark_quote_session_exports_stale(metadata: dict[str, Any], preserve_kinds: set[str] | None = None) -> None:
@@ -37494,7 +37427,7 @@ def create_or_update_quote_session(
                         existing,
                         patch,
                         storage=storage,
-                        authority=local_current_publication_authority(payload),
+                        payload=payload,
                     ),
                 )
                 committed = write_quote_session_metadata(metadata)
@@ -37616,12 +37549,9 @@ class QuotePublicationReadView:
         self.facts: dict[str, dict[str, Any]] = {}
         self.resolved = False
         self.publication_current: bool | None = None  # _publication_is_current's answer, once it was asked
-        # The quote and a stored file of it are as they were generated; only what Settings holds changed since. That is
-        # its pricing reference, as a rule. Its files are not offered, but it is still a finished quote (project_saved).
-        self.as_generated = False
 
     def _publication_is_current(self) -> bool:
-        """Read once for all of the quote's files: the check reads its profile and pricing reference."""
+        """Asked once for all of the quote's files: the check reads the run's records."""
         if self.publication_current is None:
             self.publication_current = quote_session_has_current_v2_publication(self.metadata or {}, storage=self.storage)
         return self.publication_current
@@ -37660,7 +37590,7 @@ class QuotePublicationReadView:
             self.facts[kind] = fact
             if identity is None or (self.job is not None and (not isinstance(expected, dict) or expected.get(kind) != identity)):
                 continue
-            stored = artifact = None
+            artifact = None
             if kind != "pdf":
                 stored = self._stored_file(kind, identity)
                 artifact = stored if stored and self._publication_is_current() else None
@@ -37670,8 +37600,6 @@ class QuotePublicationReadView:
                     expected_projection_identity=identity,
                 )
             if artifact is None:
-                if self.job is None and not self.as_generated and not quote_session_export_is_stale(metadata, raw) and not self._publication_is_current():
-                    self.as_generated = bool(stored or (kind == "pdf" and self._stored_file(kind, identity)))
                 continue
             # Body bytes never enter the public facts.
             fact.update({
@@ -37723,7 +37651,7 @@ class QuotePublicationReadView:
             has_stale = has_stale or stale
             has_available = has_available or eligible
         public["status"]["draft_modified"] = bool(has_stale and not has_available)
-        public["status"]["quote_generated"] = has_available or self.as_generated
+        public["status"]["quote_generated"] = has_available
         return public
 
     def project_job(self) -> dict[str, Any]:

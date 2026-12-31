@@ -1232,7 +1232,7 @@ test("a PDF that nobody asked for, or a link that does not say whether there is 
   const file = path.join(work, "linked.xlsx");
   fs.writeFileSync(file, "made up");
   t.after(() => fs.rmSync(file));
-  const titles = { [OWN.quote]: ["XLSX ready", "PDF ready"], stale: ["XLSX needs regeneration", "PDF unavailable"], none: ["XLSX unavailable", "PDF unavailable"] };
+  const titles = { [OWN.quote]: ["XLSX", "PDF"].map((label) => `${label} ready, as issued. Later changes in Settings do not change this file.`), stale: ["XLSX needs regeneration", "PDF unavailable"], none: ["XLSX unavailable", "PDF unavailable"] };
   const run = ({ links = {}, pdf = { exists: false }, xlsx = {} } = {}) => {
     let picked;
     const said = { ...titles, ...links };
