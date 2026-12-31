@@ -1,20 +1,29 @@
 #!/usr/bin/env bash
-# Build the SQAG internal image from one exact commit and print one JSON record.
+# Build the SQAG internal image, or the Blender helper's, from one exact commit and print one JSON record.
 #
 #   archive  (laptop, Git Bash, in a clean worktree of the repo)
 #     bash scripts/build_internal_image.sh archive --commit <40-hex sha> --out <dir>
 #   build    (VPS, as the deploy user)
 #     bash build_internal_image.sh build --commit <40-hex sha> --tar <path> --tar-sha256 <hex>
 #
-# Options for build:
-#   --workdir <dir>       default /root/sqag-build-<sha>; must not exist yet
-#   --helper-image <ref>  default docker.io/coollabsio/coolify-helper:1.0.19
+#   build-helper  (VPS, as the deploy user; needs Docker's BuildKit)
+#     bash build_internal_image.sh build-helper --commit <40-hex sha> --tar <path> --tar-sha256 <hex> --dist <dir>
+#
+# Options for build and build-helper:
+#   --workdir <dir>       default /root/sqag-build-<sha>, /root/sqag-helper-build-<sha>; must not exist yet
 #   --dry-run             validate arguments and print the planned commands; run nothing
+# For build only:
+#   --helper-image <ref>  default docker.io/coollabsio/coolify-helper:1.0.19 (Coolify's builder, not the Blender helper)
+# For build-helper only:
+#   --dist <dir>          the pinned files, made on the laptop by scripts/fetch_blender_helper_dist.py
 #
 # Logs go to stderr. The last line on stdout is the JSON record. No secrets are
 # read or printed. The build follows the 9f67167 release build: git archive with
 # no line-ending conversion, Nixpacks through the Coolify helper image, tag
 # sqag-internal:<sha>, then offline checks inside the image with no network.
+# build-helper builds blender_helper/ as CI does, tag sqag-blender-helper:<sha>,
+# checks it with no network and makes the made-up models of the release's checks
+# in <workdir>/models. The image is published nowhere.
 set -euo pipefail
 
 DEFAULT_HELPER_IMAGE="docker.io/coollabsio/coolify-helper:1.0.19"
@@ -24,6 +33,13 @@ EXPECTED_FONTS=(
   "Arial=Liberation Sans / Regular"
   "Arial:style=Bold=Liberation Sans / Bold"
 )
+HELPER_USER="10001:10001"
+# The made-up models: the booth in each format, and once just under the largest file staff may add (make_fixtures.py).
+HELPER_MODELS=(booth.blend booth.fbx booth.obj booth.3ds booth.glb booth_heavy.blend)
+# How the helper runs in service (deploy/blender-helper/compose.yaml), here for making the models, so that Blender
+# cannot starve what else runs on the server. A test keeps the two in step.
+HELPER_LIMITS=(--read-only --tmpfs /scratch:rw,size=1g,mode=0700,uid=10001,gid=10001 --cap-drop ALL
+  --security-opt no-new-privileges --pids-limit 256 --cpus 2 --memory 4g --memory-swap 4g)
 
 log() { printf '%s\n' "build_internal_image: $*" >&2; }
 die() { log "error: $*"; exit 1; }
@@ -57,7 +73,7 @@ require_sha() {
   [[ "${1-}" =~ ^[0-9a-f]{40}$ ]] || die "--commit must be the full 40-character lowercase commit SHA"
 }
 
-usage() { sed -n '2,20p' "$0" >&2; exit 2; }
+usage() { sed -n '2,30p' "$0" >&2; exit 2; }
 
 # Read the commit id that git archive stores in the tar's pax global header.
 tar_commit_id() {
@@ -89,6 +105,37 @@ cmd_archive() {
     "$(json_string "$commit")" "$(json_string "$tar")" "$(json_string "$digest")" "$file_count"
 }
 
+# What both builds ask of their arguments: commit, tar, its sha256 and the work folder.
+require_build_inputs() {
+  require_sha "$1"
+  [ -n "$2" ] || die "--tar is required"
+  [[ "$3" =~ ^[0-9a-f]{64}$ ]] || die "--tar-sha256 must be 64 lowercase hex characters"
+  case "$4" in
+    /|/root|/home|/var|/tmp|"") die "--workdir must be a dedicated folder" ;;
+  esac
+}
+
+plan_unpack() {
+  printf 'PLAN sha256sum %s (expect %s)\n' "$2" "$3"
+  printf 'PLAN check the archive header commit equals %s\n' "$1"
+  printf 'PLAN mkdir %s && tar -xf %s -C %s\n' "$4" "$2" "$4"
+}
+
+# Check the archive (commit, tar, its sha256) and unpack it into the new work folder. Sets ARCHIVE_SHA and FILE_COUNT.
+unpack_archive() {
+  local commit=$1 tar=$2 tar_sha=$3 workdir=$4 header_commit
+  command -v docker >/dev/null || die "docker is not available"
+  [ -f "$tar" ] || die "--tar file not found"
+  [ ! -e "$workdir" ] || die "$workdir already exists; remove it or pass a fresh --workdir"
+  ARCHIVE_SHA=$(sha256_of "$tar")
+  [ "$ARCHIVE_SHA" = "$tar_sha" ] || die "tar sha256 does not match --tar-sha256"
+  header_commit=$(tar_commit_id "$tar")
+  [ "$header_commit" = "$commit" ] || die "archive header commit does not match --commit"
+  mkdir -p "$workdir"
+  tar -xf "$tar" -C "$workdir"
+  FILE_COUNT=$(find "$workdir" -type f | wc -l | tr -d ' ')
+}
+
 # Run one command string inside the image with no network. The image
 # entrypoint is `bash -l -c`, so the command is passed as one string.
 in_image() {
@@ -108,44 +155,26 @@ cmd_build() {
       *) die "unknown build option: $1" ;;
     esac
   done
-  require_sha "$commit"
-  [ -n "$tar" ] || die "--tar is required"
-  [[ "$tar_sha" =~ ^[0-9a-f]{64}$ ]] || die "--tar-sha256 must be 64 lowercase hex characters"
-  [[ "$helper" =~ ^[a-z0-9./-]+:[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?$ ]] || die "--helper-image must name a tag"
   workdir=${workdir:-/root/sqag-build-${commit:0:7}}
-  case "$workdir" in
-    /|/root|/home|/var|/tmp|"") die "--workdir must be a dedicated folder" ;;
-  esac
+  require_build_inputs "$commit" "$tar" "$tar_sha" "$workdir"
+  [[ "$helper" =~ ^[a-z0-9./-]+:[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?$ ]] || die "--helper-image must name a tag"
   IMAGE_TAG="sqag-internal:${commit}"
   local container="sqag-nixpacks-build-${commit:0:7}"
   local nixpacks=(docker run --rm --name "$container" -v "$workdir:$workdir" -v /var/run/docker.sock:/var/run/docker.sock
     -w "$workdir" --entrypoint nixpacks "$helper" build "$workdir" --name "$IMAGE_TAG")
 
   if [ "$dry_run" -eq 1 ]; then
-    printf 'PLAN sha256sum %s (expect %s)\n' "$tar" "$tar_sha"
-    printf 'PLAN check the archive header commit equals %s\n' "$commit"
-    printf 'PLAN mkdir %s && tar -xf %s -C %s\n' "$workdir" "$tar" "$workdir"
+    plan_unpack "$commit" "$tar" "$tar_sha" "$workdir"
     printf 'PLAN %s\n' "${nixpacks[*]}"
     printf 'PLAN docker image inspect %s\n' "$IMAGE_TAG"
     printf 'PLAN offline checks in %s with --network none: python version, server import, soffice, fc-match x%s, CR count\n' "$IMAGE_TAG" "${#EXPECTED_FONTS[@]}"
     return 0
   fi
 
-  command -v docker >/dev/null || die "docker is not available"
-  [ -f "$tar" ] || die "--tar file not found"
-  [ ! -e "$workdir" ] || die "$workdir already exists; remove it or pass a fresh --workdir"
-  local actual_sha header_commit
-  actual_sha=$(sha256_of "$tar")
-  [ "$actual_sha" = "$tar_sha" ] || die "tar sha256 does not match --tar-sha256"
-  header_commit=$(tar_commit_id "$tar")
-  [ "$header_commit" = "$commit" ] || die "archive header commit does not match --commit"
-
-  mkdir -p "$workdir"
-  tar -xf "$tar" -C "$workdir"
-  local file_count expected_python
-  file_count=$(find "$workdir" -type f | wc -l | tr -d ' ')
+  unpack_archive "$commit" "$tar" "$tar_sha" "$workdir"
+  local expected_python
   expected_python=$(tr -d '[:space:]' < "$workdir/.python-version")
-  log "unpacked $file_count files to $workdir; building $IMAGE_TAG with $helper"
+  log "unpacked $FILE_COUNT files to $workdir; building $IMAGE_TAG with $helper"
 
   local build_log="$workdir.nixpacks.log"
   if ! "${nixpacks[@]}" > "$build_log" 2>&1; then
@@ -187,7 +216,7 @@ cmd_build() {
   [ "${#failures[@]}" -eq 0 ] || result="fail"
   printf '{"schema":"sqag-image-build/v1","result":%s,"failures":%s,"source_commit":%s,"tar_sha256":%s,"tar_file_count":%s,' \
     "$(json_string "$result")" "$(json_list "${failures[@]+"${failures[@]}"}")" "$(json_string "$commit")" \
-    "$(json_string "$actual_sha")" "$file_count"
+    "$(json_string "$ARCHIVE_SHA")" "$FILE_COUNT"
   printf '"workdir":%s,"build_log":%s,"helper_image":%s,"image_tag":%s,"image_id":%s,"image_created":%s,"image_size":%s,' \
     "$(json_string "$workdir")" "$(json_string "$build_log")" "$(json_string "$helper")" "$(json_string "$IMAGE_TAG")" \
     "$(json_string "$image_id")" "$(json_string "$image_created")" "${image_size:-0}"
@@ -198,8 +227,87 @@ cmd_build() {
   [ "$result" = "pass" ]
 }
 
+cmd_build_helper() {
+  local commit="" tar="" tar_sha="" workdir="" dist="" dry_run=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --commit) commit=${2-}; shift 2 ;;
+      --tar) tar=${2-}; shift 2 ;;
+      --tar-sha256) tar_sha=${2-}; shift 2 ;;
+      --dist) dist=${2-}; shift 2 ;;
+      --workdir) workdir=${2-}; shift 2 ;;
+      --dry-run) dry_run=1; shift ;;
+      *) die "unknown build-helper option: $1" ;;
+    esac
+  done
+  workdir=${workdir:-/root/sqag-helper-build-${commit:0:7}}
+  require_build_inputs "$commit" "$tar" "$tar_sha" "$workdir"
+  [ -n "$dist" ] || die "--dist is required: the folder made by scripts/fetch_blender_helper_dist.py"
+  local image="sqag-blender-helper:${commit}" models="$workdir/models" build_log="$workdir.build.log"
+  local build=(docker build --build-context "dist=$dist" -t "$image" "$workdir/blender_helper")
+  local make_models=(docker run --rm --network none "${HELPER_LIMITS[@]}" -e HOME=/scratch -e TMPDIR=/scratch
+    -v "$workdir/tests/blender_helper:/scripts:ro" -v "$models:/models:rw" --entrypoint /opt/blender/blender "$image"
+    -b -Y --factory-startup --offline-mode --python-exit-code 3 --python /scripts/make_fixtures.py
+    -- /models /scratch /scratch "${HELPER_MODELS[@]}")
+
+  if [ "$dry_run" -eq 1 ]; then
+    plan_unpack "$commit" "$tar" "$tar_sha" "$workdir"
+    printf 'PLAN %s\n' "${build[*]}"
+    printf "PLAN offline checks in %s with --network none: Blender's version, user %s, no key in the settings or history\n" "$image" "$HELPER_USER"
+    printf 'PLAN %s\n' "${make_models[*]}"
+    return 0
+  fi
+
+  [ -d "$dist" ] || die "--dist folder not found"
+  docker buildx version >/dev/null 2>&1 || die "Docker's BuildKit (docker buildx) is missing: the pinned files cannot be handed to the build"
+  unpack_archive "$commit" "$tar" "$tar_sha" "$workdir"
+  log "unpacked $FILE_COUNT files to $workdir; building $image"
+  "${build[@]}" > "$build_log" 2>&1 || die "the image build failed; see $build_log"
+
+  local inspect image_id image_created image_size
+  inspect=$(docker image inspect --format '{{.Id}} {{.Created}} {{.Size}}' "$image")
+  read -r image_id image_created image_size <<< "$inspect"
+
+  local failures=() expected_blender blender user settings
+  expected_blender=$(sed -n 's/.*BLENDER_VERSION=\([0-9.]*\).*/\1/p' "$workdir/blender_helper/Dockerfile")
+  blender=$(docker run --rm --network none --entrypoint /opt/blender/blender "$image" --version 2>/dev/null | awk '$1 == "Blender" && !seen {print $2; seen = 1}') || true
+  [ -n "$expected_blender" ] && [ "$blender" = "$expected_blender" ] || failures+=("Blender's version is not the Dockerfile's")
+  user=$(docker image inspect --format '{{.Config.User}}' "$image") || true
+  [ "$user" = "$HELPER_USER" ] || failures+=("the image does not run as user $HELPER_USER")
+  # Never shown: what is found here could be the key itself.
+  settings=$(docker image inspect --format '{{json .Config}}' "$image" && docker image history --no-trunc --format '{{.CreatedBy}}' "$image") ||
+    failures+=("the image's settings and history could not be read")
+  if grep -qiE 'signing_key|secret|token|password' <<< "$settings"; then failures+=("the image's settings or history name a key"); fi
+
+  local model_list="" name
+  mkdir "$models"
+  chmod 0777 "$models"  # the helper's user writes here; the work folder's own place keeps others out
+  if "${make_models[@]}" >> "$build_log" 2>&1; then
+    for name in "${HELPER_MODELS[@]}"; do
+      if [ -s "$models/$name" ]; then
+        model_list+="${model_list:+,}$(json_string "$name"):$(json_string "$(sha256_of "$models/$name")")"
+      else
+        failures+=("the model $name is missing")
+      fi
+    done
+  else
+    failures+=("the models could not be made; see $build_log")
+  fi
+
+  local result="pass"
+  [ "${#failures[@]}" -eq 0 ] || result="fail"
+  printf '{"schema":"sqag-blender-helper-build/v1","result":%s,"failures":%s,"source_commit":%s,"tar_sha256":%s,"tar_file_count":%s,' \
+    "$(json_string "$result")" "$(json_list "${failures[@]+"${failures[@]}"}")" "$(json_string "$commit")" \
+    "$(json_string "$ARCHIVE_SHA")" "$FILE_COUNT"
+  printf '"workdir":%s,"build_log":%s,"image_tag":%s,"image_id":%s,"image_created":%s,"image_size":%s,"blender_version":%s,"models":{%s}}\n' \
+    "$(json_string "$workdir")" "$(json_string "$build_log")" "$(json_string "$image")" "$(json_string "$image_id")" \
+    "$(json_string "$image_created")" "${image_size:-0}" "$(json_string "$blender")" "$model_list"
+  [ "$result" = "pass" ]
+}
+
 case "${1-}" in
   archive) shift; cmd_archive "$@" ;;
   build) shift; cmd_build "$@" ;;
+  build-helper) shift; cmd_build_helper "$@" ;;
   *) usage ;;
 esac
