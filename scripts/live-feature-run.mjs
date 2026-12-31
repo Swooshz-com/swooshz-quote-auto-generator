@@ -105,6 +105,17 @@ export function withoutPrivate(value, logins) {
   return scrub(text);
 }
 
+// What a clean-up tells of the items it did not see gone, each by its made-up name, or by its id where it has none.
+export function whatIsLeft({ left, still_there: stillThere = [], not_proved_ours: notProved = [], not_seen: notSeen = [] }) {
+  const named = ({ kind, id, name }) => `${kind.replace("_", " ")} ${name ?? id}`;
+  return [
+    ...left.map((item) => `Left behind: ${named(item)} (${item.reason})`),
+    ...stillThere.map((item) => `Still there, though the app said it was deleted: ${named(item)}. A person must look.`),
+    ...notProved.map((item) => `New since the run began, and it may be the run's: ${named(item)}. A person must look.`),
+    ...notSeen.map((item) => `Not there, but its save was never answered: ${named(item)}. Run the clean command later to look again.`),
+  ];
+}
+
 // One run or one clean-up: the browser, the signed-in pages and what is written about them.
 class LiveFeatureRun {
   #logins;
@@ -164,9 +175,7 @@ class LiveFeatureRun {
     this.guard.end();
     const left = cleanUp.left.map((item) => ({ ...item, reason: this.say(item.reason) }));
     const ok = cleanUp.isDone(check);
-    for (const item of left) this.print(`Left behind: ${item.kind.replace("_", " ")} ${item.name ?? item.id} (${item.reason})`);
-    for (const item of check.not_proved_ours ?? []) this.print(`New since the run began, and it may be the run's: ${item.kind.replace("_", " ")} ${item.id}. A person must look.`);
-    for (const item of check.not_seen ?? []) this.print(`Not there, but its save was never answered: ${item.kind.replace("_", " ")} ${item.name ?? item.id}. Run the clean command later to look again.`);
+    for (const line of whatIsLeft({ left, ...check })) this.print(line);
     if (!ok) this.print("Clean-up is not complete. Run it again with the clean command.");
     return { ok, removed: cleanUp.removed, left, ...check };
   }

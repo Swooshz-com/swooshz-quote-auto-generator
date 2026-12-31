@@ -26,7 +26,7 @@ import { QuoteFlow } from "../scripts/lib/quote-flow-steps.mjs";
 import { CORE_STEPS, DELETE_STEPS, mustBeInThePdf, NotRun, PRICES as LIST_PRICES, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 import { StepView } from "../scripts/lib/live-run-view.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
-import { isPass, liveFeatureRun, parseArgs, RUN_FILES, withoutPrivate } from "../scripts/live-feature-run.mjs";
+import { isPass, liveFeatureRun, parseArgs, RUN_FILES, whatIsLeft, withoutPrivate } from "../scripts/live-feature-run.mjs";
 import { UsageError } from "../scripts/rehearsal-check.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -109,6 +109,8 @@ const refused = async (run, ...request) => {
   assert.equal(run.guard.state === "RUN", false, "a refused write must stop the run");
 };
 
+// The app's own answer to a delete, of any kind of item: a price list's has more beside it.
+const DELETED = { status: "deleted" };
 const list = (id, extra = {}) => ({ id, source: "", label: `${NAME} price_list`, items: [], update_existing: false, editing_reference_id: "", ...extra });
 const job = (type, id, extra = {}) => ({ type, job_id: "job-" + "1".repeat(12), payload: { quote_session: { session_id: id }, ...extra } });
 const PRICES = "/api/settings/pricing-references";
@@ -422,7 +424,7 @@ test("an item is changed or deleted only under the sign-in that made it", async 
   await assert.rejects(ask(working, "DELETE", "/api/quote-sessions/" + FRESH), RefusedWrite);
   (await ask(working, "DELETE", "/api/quote-sessions/" + FRESH, undefined, { seat: "staff" })).answered(403, {});
   working.app.items.quote.set(FRESH, { viewOnly: true });
-  (await ask(working, "DELETE", "/api/quote-sessions/" + FRESH)).answered(200, {});
+  (await ask(working, "DELETE", "/api/quote-sessions/" + FRESH)).answered(200, DELETED);
   assert.equal(working.items.find("quote", FRESH).state, "gone");
 
   const away = await theirs();
@@ -839,20 +841,26 @@ test("the guard's own files must be as they are in the release, or as they are o
 });
 
 // Clean-up against the made-up app: a delete that passes the guard takes the item away, unless the app answers otherwise.
-// whileWaiting: what happens in the app during a wait. stuck: the app says a delete worked, and the item is still there.
+// answers: of the first deletes, a status, or what something in front of the app gives as { front: body, reached }: a 200, and
+// reached says whether the app was asked at all. whileWaiting: what happens in the app during a wait. stuck: the app says a
+// delete worked, and the item is still there.
 // front.answer: what a read of a quote gets while something stands in front of the app.
 async function cleaning({ staff = true, answers = [], before = () => {}, whileWaiting = () => {}, stuck = false, front = {} } = {}) {
   const run = await ready({ state: "RUN", staff });
   const waits = [];
+  const sent = [];
   const windowOf = (seat, reader) => ({
     record: run[seat],
     reader: { ...reader, named: async (kind, name) => [...run.app.items[kind]].filter(([, item]) => item.name === name).map(([id]) => ({ id, name })),
       list: async () => ({ ids: Object.fromEntries(Object.entries(run.app.items).map(([kind, items]) => [kind, [...items.keys()]])), defaultTemplate: run.app.defaultTemplate ?? "standard" }) },
     send: async (method, route) => {
       const ticket = await run.guard.admit(run[seat], { method, url: BASE + route });
-      const status = answers.shift() ?? 200;
-      if (status === 200 && !stuck) for (const items of Object.values(run.app.items)) items.delete(route.split(/[/?]/).findLast((part) => items.has(part)));
-      ticket.answered(status, {});
+      sent.push(`${seat} ${route.split("?")[0]}`);
+      const next = answers.shift() ?? 200;
+      const { front: body = DELETED, reached = true } = next;
+      const status = next.front === undefined ? next : 200;
+      if (status === 200 && reached && !stuck) for (const items of Object.values(run.app.items)) items.delete(route.split(/[/?]/).findLast((part) => items.has(part)));
+      ticket.answered(status, status === 200 ? body : {});
       return status;
     },
   });
@@ -872,7 +880,7 @@ async function cleaning({ staff = true, answers = [], before = () => {}, whileWa
   const cleanUp = new CleanUp({ guard: run.guard, items: run.items, windows, wait: async (ms) => { waits.push(ms); whileWaiting(run); } });
   await cleanUp.run();
   const check = await cleanUp.check();
-  return { ...run, windows, waits, removed: cleanUp.removed.map(({ kind, id }) => `${kind} ${id}`), left: cleanUp.left, check, done: cleanUp.isDone(check) };
+  return { ...run, windows, waits, sent, removed: cleanUp.removed.map(({ kind, id }) => `${kind} ${id}`), left: cleanUp.left, check, done: cleanUp.isDone(check) };
 }
 const ALL_OWN = [["price_list", OWN.price_list], ["profile", OWN.profile], ["template", OWN.template], ["quote", OWN.quote]].map((item) => item.join(" "));
 
@@ -1000,6 +1008,77 @@ test("an item is gone only in the app's own words: any other 404, or a 200 witho
   const again = new CleanUp({ guard: away.guard, items, windows: away.windows, wait: async () => {} });
   await again.run();
   assert.deepEqual([again.removed, away.app.items.quote.has(OWN.quote)], [[{ kind: "quote", id: OWN.quote }], false]);
+});
+
+// A 200 to a delete that is not the app's: a sign-in page (no JSON), nothing, or JSON of something in front of it.
+const NOT_DELETED = [null, {}, [], "deleted", { status: "ok" }, { status: "not_found" }, { status: "Deleted" }, { status: ["deleted"] }, { deleted: true }, { error: "Not found" }];
+// The next clean command, from the same list file.
+const cleanAgain = async (behind) => {
+  behind.items.close();
+  behind.sent.length = 0;
+  const items = RunItems.open(behind.file);
+  behind.guard.items = items;
+  const again = new CleanUp({ guard: behind.guard, items, windows: behind.windows, wait: async () => {} });
+  await again.run();
+  return { removed: again.removed, left: again.left, sent: [...behind.sent] };
+};
+
+test("a delete counts only with the app's own answer: after any other 200 the item stays on the list and is named, and the next clean deletes it once", async () => {
+  const quote = { kind: "quote", id: OWN.quote };
+  for (const body of NOT_DELETED) {
+    const name = JSON.stringify(body);
+    // The quote is the last of the four.
+    const behind = await cleaning({ answers: [200, 200, 200, { front: body, reached: false }] });
+    assert.deepEqual([behind.done, behind.left, behind.sent.length], [false, [{ ...quote, name: null, sign_in: "admin", reason: "a 200 that is not the app's answered the delete, and it is still there" }], 4], name);
+    assert.deepEqual(await cleanAgain(behind), { removed: [quote], left: [], sent: [`admin /api/quote-sessions/${OWN.quote}`] }, name);
+    assert.ok(!behind.app.items.quote.has(OWN.quote) && behind.app.items.quote.has(SINCE), name);
+    // The app did delete it, and only its answer was replaced: the read says so, and nothing is sent twice.
+    const reached = await cleaning({ answers: [200, 200, 200, { front: body }] });
+    assert.deepEqual([reached.done, reached.left, reached.removed, reached.sent.length], [true, [], ALL_OWN, 4], name);
+  }
+  // Each kind of item, and a second 200 of that sort after the wait for the request limit.
+  for (const [at, item] of ALL_OWN.entries()) {
+    const behind = await cleaning({ answers: [...Array(at).fill(200), 429, { front: {}, reached: false }] });
+    assert.deepEqual([behind.left.map(({ kind, id }) => `${kind} ${id}`), behind.sent.length], [[item], 5], item);
+    assert.deepEqual((await cleanAgain(behind)).removed.map(({ kind, id }) => `${kind} ${id}`), [item]);
+  }
+});
+
+test("each delete route of the server says 200 only with the words the guard waits for", () => {
+  const source = fs.readFileSync(path.join(root, "webapp", "server.py"), "utf8");
+  const deletes = [...source.matchAll(/"status": "deleted"( if deleted else "not_found")?/g)].map(([, or]) => (or ? "or not_found" : "always"));
+  assert.deepEqual(deletes.sort(), ["always", "or not_found", "or not_found", "or not_found"], "a delete route answers in another way: see saysDeleted");
+  assert.equal([...source.matchAll(/status=200 if deleted else 404/g)].length, 3);
+});
+
+test("a 200 to a delete that is not the app's lets nothing more through: no write to the item, no second delete in the run, and no admin for a staff quote", async () => {
+  const own = [["POST", "/api/quote-sessions", { session_id: OWN.quote, expected_draft_version: "1".repeat(64) }], ["POST", "/api/jobs", job("generate", OWN.quote)], ["DELETE", "/api/quote-sessions/" + OWN.quote]];
+  for (const request of own) {
+    const run = await ready();
+    (await ask(run, "DELETE", "/api/quote-sessions/" + OWN.quote)).answered(200, null);
+    await refused(run, ...request);
+    await run.guard.startCleanUp();
+    await ask(run, "DELETE", "/api/quote-sessions/" + OWN.quote);
+    await assert.rejects(ask(run, "DELETE", "/api/quote-sessions/" + REAL.quote), RefusedWrite);
+  }
+  const plan = ({ app, items }) => { items.made(items.plan({ kind: "quote", seat: "staff", id: FRESH })); app.items.quote.set(FRESH, {}); };
+  const route = `/api/quote-sessions/${FRESH}`;
+  const own4 = [200, 200, 200, 200];
+  // Refused by the app, the staff sign-in's delete goes to the admin, as ever. Any 200 in place of the app's does not.
+  for (const [answers, want] of [[[403, 403], ["staff", "staff", "admin"]], [[{ front: null, reached: false }], ["staff"]], [[502, { front: null, reached: false }], ["staff", "staff"]]]) {
+    const done = await cleaning({ before: plan, answers: [...own4, ...answers] });
+    assert.deepEqual(done.sent.slice(4), want.map((seat) => `${seat} ${route}`), JSON.stringify(answers));
+  }
+});
+
+test("what a clean-up leaves is printed by name: what it could not delete, and what is there though the app said it was deleted", async () => {
+  const quote = `quote ${OWN.quote}`;
+  const behind = await cleaning({ answers: [{ front: null, reached: false }, 200, 200, { front: null, reached: false }] });
+  const why = "(a 200 that is not the app's answered the delete, and it is still there)";
+  assert.deepEqual(whatIsLeft({ left: behind.left, ...behind.check }), [`Left behind: price list ${NAME} price_list ${why}`, `Left behind: ${quote} ${why}`]);
+  const stuck = await cleaning({ stuck: true });
+  assert.deepEqual(whatIsLeft({ left: stuck.left, ...stuck.check }), [`price list ${NAME} price_list`, `profile ${NAME} profile`, `template ${NAME} template`, quote].map((item) => `Still there, though the app said it was deleted: ${item}. A person must look.`));
+  assert.deepEqual(whatIsLeft({ left: [], not_checked: "x" }), []);
 });
 
 test("clean-up waits out the request limit once, and says what is left when a delete keeps failing", async () => {

@@ -3,6 +3,7 @@
 const RATE_LIMIT_MS = 61000;
 // A save whose answer was lost can still reach the database after clean-up first looked for it.
 const LATE_SAVE_MS = 15000;
+const NOT_THE_APPS = "a 200 that is not the app's answered the delete, and it is still there";
 
 export class CleanUp {
   // windows: { admin, staff }, the signed-in ones only.
@@ -43,7 +44,7 @@ export class CleanUp {
       if (unsure || entry.state !== "made") return unsure;
     }
     const reason = await this.#delete(entry, first);
-    return reason && own && entry.deleteRefused && entry.kind === "quote" && entry.seat === "staff" ? this.#delete(entry, this.windows.admin) : reason;
+    return reason && reason !== NOT_THE_APPS && own && entry.deleteRefused && entry.kind === "quote" && entry.seat === "staff" ? this.#delete(entry, this.windows.admin) : reason;
   }
 
   // Planned: the run stopped, or lost the answer, between listing the item and hearing that it was made. One that is not
@@ -64,6 +65,8 @@ export class CleanUp {
       if (entry.kind !== "quote" && now.name !== entry.name) return "someone gave it another name since";
       const status = await window.send("DELETE", now.remove);
       if (entry.state === "gone") return null;
+      // Not the app's own answer: a read says what became of the item. Only the next clean-up sends another delete.
+      if (status === 200) return (await window.reader.item(entry.kind, entry.id)) ? NOT_THE_APPS : this.items.gone(entry);
       if (attempt === 2) return `the app answered ${status} to the delete`;
       if (status === 429) await this.wait(RATE_LIMIT_MS);
     }
@@ -82,13 +85,13 @@ export class CleanUp {
     const missing = Object.entries(this.items.before?.ids ?? {}).flatMap(([kind, ids]) => [...ids].filter((id) => !now.ids[kind].includes(id)).map((id) => ({ kind, id })));
     const byRun = missing.filter(({ kind, id }) => deletes.has(`${kind} ${id}`));
     const kept = new Set(this.left.map(({ kind, id }) => `${kind} ${id}`));
-    const there = (wanted) => this.items.entries.filter((entry) => wanted(entry) && now.ids[entry.kind].includes(entry.id) && !this.items.existed(entry.kind, entry.id)).map(({ kind, id }) => ({ kind, id }));
+    const there = (wanted) => this.items.entries.filter((entry) => wanted(entry) && now.ids[entry.kind].includes(entry.id) && !this.items.existed(entry.kind, entry.id));
     return {
       missing_by_this_run: byRun,
       // This run sent no delete for these: a person took them away meanwhile, or only the other sign-in can see them.
       not_seen_any_more: missing.filter((item) => !byRun.includes(item)),
-      still_there: there((entry) => entry.state !== "not_ours" && !kept.has(`${entry.kind} ${entry.id}`)),
-      not_proved_ours: there((entry) => entry.state === "not_ours"),
+      still_there: there((entry) => entry.state !== "not_ours" && !kept.has(`${entry.kind} ${entry.id}`)).map(CleanUp.#named),
+      not_proved_ours: there((entry) => entry.state === "not_ours").map(({ kind, id }) => ({ kind, id })),
       not_seen: this.notSeen.map(CleanUp.#named),
       default_template_same: !this.items.before || now.defaultTemplate === this.items.before.defaultTemplate,
     };
