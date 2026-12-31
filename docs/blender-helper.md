@@ -49,6 +49,11 @@ A thing set to Holdout is measured and exported as any other, but the helper's p
 `parts_missing`, whatever engine it renders with. Cycles, which makes the pictures, goes by the setting of the scene's own
 object and by that of a collection it stands in, so of a placed copy by those of what places it. EEVEE also goes by the
 setting of the copied thing itself: a file that renders with it is noted for that too, as its own render shows the hole.
+A Holdout node in the material of something drawn cuts the same hole, in the pictures and in the file's own render with
+Cycles or EEVEE, so that has the same note, whatever engine the file renders with. The node must be in use: linked and not
+muted, nor in a muted node group. A group that is linked to nothing counts, as it can hold the material's own output. Not
+asked is how much of the hole shows: a file where the node is mixed in at nothing, or where no face has the material, is
+noted for nothing.
 
 Some settings are in a file twice, once for working in it and once for rendering: whether a modifier is on, how fine
 Subdivision is, how many steps a Screw takes, how smooth a curve or metaball is, how many particles show. The sizes and
@@ -83,9 +88,10 @@ of it still shows in the pictures and counts in the measurements, and the answer
 the `.glb` anyway does not count towards the limit.
 
 Three things can be another size in the pictures than while measuring, so a file with one has the same note: a material
-that really moves the surface (Displacement, not Bump Only) on something drawn; an object that stands on another's
-particles (Particle Instance) of which only some show while working, when they stand still or are baked; and Geometry Nodes
-that ask for the active camera, which is another one for each picture, or for a camera's view (Camera Info).
+that really moves the surface (Displacement, not Bump Only; also when its output stands in a node group) on something
+drawn; an object that stands on another's particles (Particle Instance) of which only some show while working, when
+they stand still or are baked; and Geometry Nodes that ask for the active camera, which is another one for each
+picture, or for a camera's view (Camera Info).
 
 Three rare constructions have the same note, because Blender does not say which shapes belong together and a part may be
 measured without some of its own: an object that does not show itself (Show Instancer off) and stands on another object's
