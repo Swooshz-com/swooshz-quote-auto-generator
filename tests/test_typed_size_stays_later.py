@@ -103,6 +103,16 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
         total = self.backend.call("GET", f"/api/quote-sessions/quote-typed-size-{self.made}")[1]["quote_session"]["commercials"]
         self.assertEqual(total["subtotal"], 770.4, total)
 
+    def test_a_line_with_a_time_in_its_words_stays_later_at_the_size_staff_type(self):
+        """The offer the analysis made is for "22:00", the row reads it with a space: they are the same words (#334 row 57)."""
+        crew = {"crew": ("bespoke access crew from 22:00 to 06:00", 3, "nos", None), "model": ("handmade site model 1:50", 2, "nos", None)}
+        confirm, request = ["confirm", None], ["request", None]
+        shown = self.quote(["tick", None], confirm, ["output", ["model", "quantity", "7"]], ["type", ["crew", "5"]], confirm, request,
+                           ["open", "{quote}"], confirm, request, lines=crew)
+        for end, then in ((-3, "at once"), (None, "opened again")):
+            with self.subTest(then=then):
+                self.assert_later(shown[:end], crew="5 nos", model="7 nos")
+
     def test_x_and_tick_on_a_block_keep_every_line_of_it(self):
         # Staff typed another size for two of the lines in Output. The block's X and tick, pressed one after the other, are an undo.
         typed = (["output", ["canopy", "quantity", "8"]], ["output", ["crew", "unit", "cartons"]])

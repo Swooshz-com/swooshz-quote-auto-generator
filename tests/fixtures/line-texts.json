@@ -1,0 +1,48 @@
+{
+  "about": "Texts of quote lines, made up, with what a customer reads: the server's cleaner (webapp/quote_engine.py clean_customer_quote_line_text) and the page's (webapp/static/app.js cleanCustomerQuoteLineText) both read this table (tests/test_line_texts.py). `counted`: the words left once a line's own count is off their start. `same_words`: a quote saved before colons were kept, and the same words now: the price given for one holds for the other; not so for `other_words`.",
+  "texts": [
+    {"text": "Access from 22:00", "cleaned": "Access from 22:00"},
+    {"text": "Access from 22:00 to 06:30", "cleaned": "Access from 22:00 to 06:30"},
+    {"text": "Scale 1:50 site model", "cleaned": "Scale 1:50 site model"},
+    {"text": "1:50 site model", "cleaned": "1:50 site model"},
+    {"text": "Screen in 16:9", "cleaned": "Screen in 16:9"},
+    {"text": "Hall 5: 36 sqm carpet", "cleaned": "Hall 5: 36 sqm carpet"},
+    {"text": "Hall 5:36 sqm carpet", "cleaned": "Hall 5:36 sqm carpet"},
+    {"text": "Booth size: 6m x 6m", "cleaned": "Booth size: 6m x 6m"},
+    {"text": "Hall 5 : 36 m2 carpet", "cleaned": "Hall 5: 36 sqm carpet"},
+    {"text": "Colour: grey", "cleaned": "Colour: grey"},
+    {"text": "Access from 22 00", "cleaned": "Access from 22 00"},
+    {"text": "Panel visible in image: 3 sets", "cleaned": "Panel 3 sets"},
+    {"text": "Panel visible in images : 3 sets", "cleaned": "Panel 3 sets"},
+    {"text": "Panel visible in image: grey", "cleaned": "Panel: grey"},
+    {"text": "Panel: visible in image 3", "cleaned": "Panel: 3"},
+    {"text": "Booth size taken from quotation title: 6m x 6m.", "cleaned": "Booth size 6m x 6m."},
+    {"text": "Booth size from quotation title: 6m x 6m", "cleaned": "Booth size 6m x 6m"},
+    {"text": "Panel as seen in render: 3", "cleaned": "Panel 3"},
+    {"text": "Panel as per image: 3", "cleaned": "Panel 3"},
+    {"text": "Panel based on uploaded reference: 3", "cleaned": "Panel 3"},
+    {"text": "Panel AI detected: 3", "cleaned": "Panel 3"},
+    {"text": "Panel assumed from image: 3", "cleaned": "Panel 3"},
+    {"text": "Panel suggested by image: 3", "cleaned": "Panel 3"},
+    {"text": "Panel from reference image: 3", "cleaned": "Panel 3"},
+    {"text": "Panel appears to be : 3", "cleaned": "Panel 3"},
+    {"text": "Panel likely : 3", "cleaned": "Panel 3"},
+    {"text": "Panel visible in image: 3, access from 22:00", "cleaned": "Panel 3, access from 22:00"}
+  ],
+  "same_words": [
+    ["Access from 22 00", "Access from 22:00"],
+    ["1 50 site model", "1:50 site model"],
+    ["Hall 5 36 sqm carpet", "Hall 5: 36 sqm carpet"],
+    ["Hall 5 36 sqm carpet", "Hall 5:36 sqm carpet"]
+  ],
+  "other_words": [
+    ["Access from 2200", "Access from 22:00"],
+    ["Panel grey", "Panel: grey"],
+    ["Access from 22 30", "Access from 22:00"]
+  ],
+  "counted": [
+    {"text": "1:50 site model", "quantity": 1, "unit": "nos", "words": "1:50 site model"},
+    {"text": "22:00 access crew", "quantity": 22, "unit": "nos", "words": "22:00 access crew"},
+    {"text": "22 nos access crew", "quantity": 22, "unit": "nos", "words": "access crew"}
+  ]
+}

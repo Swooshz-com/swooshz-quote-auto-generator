@@ -168,6 +168,8 @@ from webapp.duplicate_rows import DuplicateRowCheck
 from webapp.basis_confirmation import BasisConfirmation, BasisConfirmationRules
 from webapp.quote_outcome import QuoteOutcomeBuilder, QuoteOutcomeRules, outcome_counts
 from webapp.quote_engine import (
+    PLACE_RELATIONS,
+    RELATIONS,
     PreparedDraftMedia,
     CatalogEvidence,
     QuoteDraftRunner,
@@ -6161,7 +6163,7 @@ def strip_leading_quantity_count_from_line_text(text: Any, quantity: Any, unit: 
     if not math.isfinite(text_number) or abs(text_number - quantity_number) > 0.0001:
         return cleaned
     remainder = cleaned[match.end():]
-    if not starts_with_quantity_unit(remainder, unit):
+    if re.match(r":\d", remainder) or not starts_with_quantity_unit(remainder, unit):  # A time or a scale ("1:50") is no count.
         return cleaned
     return re.sub(r"^[\s:;,\-]+", "", remainder).strip() or cleaned
 
@@ -6198,7 +6200,7 @@ def row_quantity_parts(row: dict[str, Any]) -> dict[str, Any]:
     context = authority.get("context") if isinstance(authority.get("context"), dict) else {}
     settled = (context.get("description"), row.get("pricing_reference_description"), row.get("catalog_description"))
     if words and any(isinstance(value, str)
-                     and canonical_pricing_authority_text(clean_customer_quote_line_text(value)) == words for value in settled):
+                     and pricing_authority_words(clean_customer_quote_line_text(value)) == pricing_authority_words(words) for value in settled):
         return {"text": words, "quantity": clean_text(row.get("quantity")),
                 "unit": normalize_pricing_unit(row.get("unit")), "from_text_prefix": False}
     return normalized_line_text_quantity_parts(row.get("description"), row.get("quantity"), row.get("unit"))
@@ -6467,12 +6469,20 @@ def normalize_confidence_percent(value: Any) -> int | None:
     return int(min(100, max(0, round(number))))
 
 
+BASIS_DECISION_TAG = r"(Include|Confirm|Custom|Manual|Extra|Needs Pricing|Exclude|Matched|Assumption|Note)\s*:\s*"
+
+
+def basis_text_of_one_line(text: str) -> str:
+    """The text with no tag word that starts a line of its own (`split_basis_decision_text`): "White door; note: 2 spare
+    keys" reads "White door, note: 2 spare keys"."""
+    return re.sub(rf"\s*[;\n]\s*(?={BASIS_DECISION_TAG})", ", ", text, flags=re.IGNORECASE)
+
+
 def split_basis_decision_text(text: Any, default_tag: Any = "Confirm") -> list[dict[str, str]]:
     raw = clean_text(text)
     if not raw:
         return []
-    tag_pattern = r"Include|Confirm|Custom|Manual|Extra|Needs Pricing|Exclude|Matched|Assumption|Note"
-    matches = list(re.finditer(rf"(?:^|[;\n]\s*)({tag_pattern})\s*:\s*", raw, flags=re.IGNORECASE))
+    matches = list(re.finditer(rf"(?:^|[;\n]\s*){BASIS_DECISION_TAG}", raw, flags=re.IGNORECASE))
     if not matches:
         return [{"tag": normalize_basis_tag(default_tag), "text": raw}]
 
@@ -7085,6 +7095,12 @@ def canonical_pricing_authority_text(value: Any) -> str:
     return PRICING_AUTHORITY_WHITESPACE_RE.sub(" ", text).strip(" ")
 
 
+def pricing_authority_words(value: Any) -> str:
+    """A row's words as its price is kept for them: a colon before a number counts as a space. Quotes saved before colons
+    were kept hold "22 00" where a name or a line says "22:00"; both are the same words (app.js `pricingAuthorityWords`)."""
+    return canonical_pricing_authority_text(re.sub(r":\s*(?=[0-9])", " ", canonical_pricing_authority_text(value)))
+
+
 def canonical_pricing_authority_unit(value: Any) -> str:
     text = canonical_pricing_authority_text(value)
     lower = text.lower().strip(". ")
@@ -7113,7 +7129,7 @@ def pricing_authority_context(value: Any) -> dict[str, str]:
     return {
         "source_basis_line_id": canonical_pricing_authority_text(row.get("source_basis_line_id")),
         "section": canonical_pricing_authority_text(row.get("section")) or "General",
-        "description": canonical_pricing_authority_text(row.get("description")),
+        "description": pricing_authority_words(row.get("description")),
         "unit": canonical_pricing_authority_unit(row.get("unit")),
         "pricing_keyword": canonical_pricing_authority_text(row.get("pricing_keyword")),
     }
@@ -7129,14 +7145,7 @@ def pricing_authority_context_matches(authority: Any, row: Any) -> bool:
         return False
     if any(not isinstance(supplied.get(key), str) for key in PRICING_AUTHORITY_CONTEXT_FIELDS):
         return False
-    return {
-        key: (
-            canonical_pricing_authority_unit(supplied.get(key))
-            if key == "unit"
-            else (canonical_pricing_authority_text(supplied.get(key)) or "General" if key == "section" else canonical_pricing_authority_text(supplied.get(key)))
-        )
-        for key in PRICING_AUTHORITY_CONTEXT_FIELDS
-    } == pricing_authority_context(row)
+    return pricing_authority_context(supplied) == pricing_authority_context(row)
 
 
 def trusted_input_authority_lookup_key(row: Any) -> str:
@@ -25329,9 +25338,14 @@ def revise_sizes_in(text: Any) -> list[tuple[Decimal, str]]:
 
 
 def revise_worded_numbers(text: Any) -> set[Decimal]:
-    """The numbers written in words ("thirty-six sqm" is 36). A "one" before no unit is no number ("this one")."""
+    return {number for number, _start, _end in revise_worded_number_spans(text)}
+
+
+def revise_worded_number_spans(text: Any) -> list[tuple[Decimal, int, int]]:
+    """The numbers written in words ("thirty-six sqm" is 36), each with where it starts and ends. A "one" before no unit
+    is no number ("this one")."""
     cleaned = clean_multiline(text)
-    numbers = set()
+    numbers = []
     for match in REVISE_WORDED_NUMBER_RE.finditer(cleaned):
         words = [word for word in re.split(r"[\s-]+", match.group().lower()) if word != "and"]
         if words == ["one"] and not revise_unit_at(cleaned[match.end():])[0]:
@@ -25342,16 +25356,147 @@ def revise_worded_numbers(text: Any) -> set[Decimal]:
                 total, group = total + (group or 1) * value, 0
             else:
                 group = (group or 1) * value if value == 100 else group + value
-        numbers.add(Decimal(total + group))
+        numbers.append((Decimal(total + group), match.start(), match.end()))
     return numbers
+
+
+# Words that name nothing a number could count or label: the small words of the language, and what is said of a size itself.
+REVISE_LITTLE_WORDS = frozenset(
+    "a an the this that these those there it its they them their we i you is are was were be been being has have as at not "
+    "no only about up now please just more extra total quantity qty count number altogether overall instead rather than".split())
+# What staff write in front of a size they ask for, in the singular ("hall 2 needs 10").
+REVISE_ASKING_WORDS = frozenset(
+    "need want require make change set order quote bill add put take give get keep supply provide increase reduce".split())
+REVISE_CLAUSE_END_RE = re.compile(r"[;!?\n()\[\]]|[.,:](?!\d)|\b(?:and|or|but|then|also|plus)\b", re.IGNORECASE)
+REVISE_WORD_RE = re.compile(r"[^\W\d_]+")
+# Beside a number typed without "am" or a colon: it may be an hour ("from 9", "9 to 5", "10\u70b9").
+REVISE_HOUR_BEFORE_RE = re.compile(r"(?:\b(?:from|at|after|before|between|till|until)|[\d;]\s*(?:-|\u2013|to|and|till|until))\s*$")
+REVISE_HOUR_AFTER_RE = re.compile(r"\s*(?:(?:-|\u2013|to|and|till|until)\s*[\d;]|[\u70b9\u9ede])")
+
+
+# "2.1mH" is 2.1m high, as staff write it.
+REVISE_SIDE_LETTER_RE = re.compile(r"(?<=\d)(\s*[mc]?m)([whdl])\b")
+# The stop of a word cut short before a number, which ends no clause: "no. 12", "rev. 3".
+REVISE_CUT_SHORT_RE = re.compile(r"\b([^\W\d_]{1,4})\.\s*(?=\d)")
+# The end of "it's" and "we'll", which names nothing.
+REVISE_WORD_END_RE = re.compile(r"(?<=[^\W\d_])['\u2019][^\W\d_]{1,2}\b")
+REVISE_SMALL_LENGTH_RE = re.compile(r"(?:mm|cm|millimet(?:re|er)s?|centimet(?:re|er)s?)")
+# "600 x 900": the two sides of one thing. "10x 600mm" is ten of them.
+REVISE_SIDES_RE = re.compile(r"\d(?:\s*[mc]?m)?(\s*)[x\u00d7]\1(?=\d)")
+# What joins the numbers of a list, as in "halls 5, 6 and 7".
+REVISE_LIST_RE = re.compile(r",|(?:,\s*)?(?:and|or|&)")
+
+
+def revise_word_is_little(word: str) -> bool:
+    return word in REVISE_LITTLE_WORDS or bool(RELATIONS.fullmatch(word))
+
+
+def revise_word_key(word: str) -> str:
+    """The word without the "s" of a plural."""
+    return word[:-1] if len(word) > 3 and re.search("[^s]s$", word) else word
+
+
+def revise_same_word(first: str, second: str) -> bool:
+    """One word, also as a plural or cut short: "halls" and "hall", "v" and "version", "lvl" and "level", "rev"
+    and "revision"."""
+    short, long = sorted(map(revise_word_key, (first, second)), key=len)
+    if not short or short[0] != long[0]:
+        return False
+    letters = iter(long)
+    return short == long or len(short) > 2 and long.startswith(short) and len(short) < 5 or (
+        len(short) == 1 or len(short) < 5 and not re.search("[aeiou]", short)) and all(letter in letters for letter in short)
+
+
+def revise_word_names_a_side(word: str) -> bool:
+    return bool(word) and bool(re.fullmatch(rf"{NAMED_SIDE}|{NAMED_HIGH}", word))
+
+
+@dataclass(frozen=True)
+class ReviseNumber:
+    """A number in a text, and what the words of its clause make of it."""
+
+    value: Decimal
+    counts: str  # the known unit after it, or ""
+    label: str  # the word it comes after, as in "hall 5"; one before a like number holds for both ("6m x 6m")
+    pointed: bool  # "the 36 sqm": one that is there already
+    thing: tuple[str, ...]  # the words after it and its unit, as in "2 rows"
+    clause: frozenset[str]  # every other word of its clause, each without the "s" of a plural
+    may_be_hour: bool
+    ordinal: bool = False  # "5th"
+    compound: bool = False  # "a 2-hour door": one word with what follows, which it does not count
+    measures: bool = False  # how big or how strong a thing is, not how many: "18mm plywood", "2.1m high", "13A socket"
+    across: Decimal | None = None  # the other side of "600 x 900"
+    side: bool = False  # how high, wide, long or deep, in metres: "2.4m high", "the height is 2.4m"
+    located: bool = False  # where a thing is: "hung at 4.5m", "on the 5th floor"
+    named: bool = False  # it comes right after its label: "hall 2", and not "hall quantity 2"
+    follows: bool = False  # no other number stands between its label and it
+
+    @staticmethod
+    def all_in(text: Any) -> list["ReviseNumber"]:
+        cleaned = REVISE_WORD_END_RE.sub("", REVISE_SIDE_LETTER_RE.sub(r"\1 \2", clean_multiline(text).lower()))
+        cut_short = {match.end(1) for match in REVISE_CUT_SHORT_RE.finditer(cleaned)}
+        ends = [0, *(end for match in REVISE_CLAUSE_END_RE.finditer(cleaned) if match.start() not in cut_short for end in match.span()), len(cleaned)]
+        spans = [(Decimal(match.group().replace(",", "")), *match.span()) for match in REVISE_LINE_NUMBER_RE.finditer(cleaned)]
+        spans = sorted(spans + revise_worded_number_spans(cleaned), key=lambda span: span[1])
+        clear = list(cleaned)
+        for _value, start, end in spans:
+            clear[start:end] = " " * (end - start)
+        clear = "".join(clear)
+        across = {}
+        for match in REVISE_SIDES_RE.finditer(cleaned):
+            first, second = (next(span for span in spans if span[1] <= at < span[2]) for at in (match.start(), match.end()))
+            across |= {first[1]: second[0], second[1]: first[0]}
+        found = []
+        for value, start, end in spans:
+            opens, closes = max(at for at in ends if at <= start), min(at for at in ends if at >= end)
+            ordinal = re.match(r"(?:st|nd|rd|th)\b", cleaned[end:])
+            counts, unit_end = ("", ordinal.end()) if ordinal else revise_unit_at(cleaned[end:closes])
+            before, after = REVISE_WORD_RE.findall(clear[opens:start]), REVISE_WORD_RE.findall(clear[end + unit_end:closes])
+            told = before[:-1] if before[-1:] in (["no"], ["number"]) else before  # "booth no. 12"
+            labels = [at for at, word in enumerate(told) if not revise_word_is_little(word) and word != "x" and (
+                # A lot or a unit has a number too: "unit 12", "lot no. 9".
+                word in {"lot", "unit"} or not revise_unit_at(word)[0])]
+            label = told[labels[-1]] if labels else ""
+            so_far = cleaned[:start]
+            # "13A" keeps its letter, whatever word that would be on its own.
+            joined = not (ordinal or counts) and re.match(r"(?!x\b)[a-z]{1,2}\b", cleaned[end:closes])
+            thing = (*after[:bool(joined)], *itertools.takewhile(lambda word: not revise_word_is_little(word) and word != "x", after[bool(joined):]))
+            side = counts == "length:metre" and any(map(revise_word_names_a_side, (label, *thing[:1])))
+            found.append(ReviseNumber(
+                value, counts, label, bool(before) and before[-1] in {"the", "this", "these", "those"}, thing,
+                frozenset(revise_word_key(word) for word in (*before, *after)
+                          if word != "x" and not revise_word_is_little(word) and not revise_unit_at(word)[0]),
+                not counts and bool(REVISE_HOUR_BEFORE_RE.search(so_far) or REVISE_HOUR_AFTER_RE.match(cleaned[end:])),
+                ordinal=bool(ordinal), compound=not counts and bool(re.match(r"-[^\W\d_]", cleaned[end:])),
+                measures=side or bool(thing and REVISE_SMALL_LENGTH_RE.fullmatch(thing[0]) or joined and len(thing) > 1),
+                side=side, across=across.get(start),
+                located=revise_word_key(label) not in REVISE_ASKING_WORDS and bool(
+                    re.search(rf"\b(?:{PLACE_RELATIONS})\s+(?:the\s+)?$" if ordinal else r"\bat\s*$", so_far)),
+                named=bool(labels) and labels[-1] == len(told) - 1,
+                follows=bool(label) and clear[clear.rfind(label, opens, start):start] == cleaned[clear.rfind(label, opens, start):start]))
+        return ReviseNumber.with_the_name_of_their_list(found, [cleaned[one[2]:two[1]].strip() for one, two in itertools.pairwise(spans)])
+
+    @staticmethod
+    def with_the_name_of_their_list(numbers: list["ReviseNumber"], between: list[str]) -> list["ReviseNumber"]:
+        """ "Halls 5, 6 and 7": each number of a list has the name in front of the first."""
+        found, joined, name = list(numbers), [], None
+        for number, words in zip(numbers[1:], between):
+            joined.append(bool(REVISE_LIST_RE.fullmatch(words)) and not (number.counts or number.label))
+        for at, number in enumerate(numbers):
+            if at and joined[at - 1] and name:
+                # A comma alone joins only where the list goes on to its "and".
+                last = next(end for end in range(at, len(numbers)) if end == len(numbers) - 1 or not joined[end])
+                if any(words != "," for words in between[at - 1:last]) and (not number.thing or revise_word_key(name.label) != name.label):
+                    found[at] = replace(number, label=name.label, named=name.named)
+                    continue
+            name = number if number.label else None
+        return found
 
 
 # A time of day: hours and minutes with a colon, or an hour with am, pm or o'clock.
 REVISE_CLOCK_RE = re.compile(
     r"(?<![\w.,:])(?P<hour>\d{1,2}|" + "|".join(word for word, value in REVISE_NUMBER_WORDS.items() if 1 <= value <= 12)
     + r")(?:(?P<mark>[:.])(?P<minute>[0-5]\d))?(?P<said>\s*(?:(?P<half>[ap])\.?m\b\.?|o['\u2019]?clock\b))?(?![\d:])", re.IGNORECASE)
-# A saved line holds 22:00 as "22 00" (`clean_customer_quote_line_text`).
-REVISE_SAVED_CLOCK_RE = re.compile(r"(?<![\w.,:])(\d{1,2}) ([0-5]\d)(?![\w.,:])")
 # How many sentences the wording is to be split into. No other count of words or places is taken for wording: staff may
 # ask for that size ("put in 5 acrylic words", "add a 4th panel").
 REVISE_SENTENCES_RE = re.compile(
@@ -25394,6 +25539,107 @@ def revise_size_request(message: str, times: set[int], sentences: float) -> str:
     return REVISE_SENTENCES_RE.sub(cut, revise_without_times(message, times))
 
 
+def revise_own_things(text: str) -> set[str]:
+    """What the words of a note may count: its plurals, each without its "s"."""
+    return {revise_word_key(word) for word in REVISE_WORD_RE.findall(text) if re.search("[^s]s$", word)}
+
+
+def revise_size_is_a_place(messages: list[str], wanted: Decimal, others: set[Decimal], old_text: str) -> bool:
+    """Whether `wanted` is only the number of a place in what staff typed, where one of `others` reads more like the size:
+    the 2 of "make it 10 for hall 2"."""
+    own_things = revise_own_things(old_text)
+
+    def like_a_size(number: ReviseNumber) -> int:
+        label = revise_word_key(number.label)
+        counts_the_note = number.follows and label != number.label and label in own_things or not own_things.isdisjoint(map(revise_word_key, number.thing))
+        if number.measures or number.across is not None or number.located and number.counts:
+            return 0
+        # A word in another script is not read, so it settles nothing.
+        if number.follows and label in REVISE_ASKING_WORDS or counts_the_note or not label.isascii():
+            return 3
+        if number.ordinal:
+            return 0
+        # "Revision 3" and "rooms 3 and 5" are names; "the screens 6" may be a count.
+        if number.named and not number.counts and (label == number.label or named_so[number.label] > 1):
+            return 1
+        return 2 if not number.counts and number.thing else 3
+
+    numbers = [number for message in messages for number in ReviseNumber.all_in(message)]
+    named_so = Counter(number.label for number in numbers if number.named)
+    return max((like_a_size(number) for number in numbers if number.value == wanted), default=2) < max(
+        (like_a_size(number) for number in numbers if number.value in others), default=0)
+
+
+def revise_words_leave_a_size_out(
+    typed: list[ReviseNumber], old_text: str, new_text: str, *, sized: bool, time_changed: bool,
+) -> bool:
+    """Whether new words that set no size leave out a size staff typed in Re. A number is wording, and no size, where it
+    stands in the new words, or stood in the old ones, as staff wrote it. "Level 2" is no answer to "make it 2", nor is
+    "(10 pcs)" to "make it 10 pcs": any doubt is a size left out."""
+    old, new = ReviseNumber.all_in(old_text), ReviseNumber.all_in(new_text)
+    old_words = set(REVISE_WORD_RE.findall(old_text))
+    own_things = revise_own_things(old_text)
+    known = {*old_words, *map(revise_word_key, old_words)}
+    new_hours = {minute // 60 % 12 for minute, _start, _end in revise_clock_times(new_text)}
+    values = {number.value for number in typed}
+    replaced = [was for was in old if was.value in values and was not in new]  # "change level 2 to 3"
+
+    def own(words: Iterable[str]) -> bool:
+        return not own_things.isdisjoint(map(revise_word_key, words))
+
+    def same_thing(asked: ReviseNumber, place: ReviseNumber) -> bool:
+        return bool(asked.thing and place.thing) and revise_same_word(asked.thing[0], place.thing[0])
+
+    def in_its_place(was: ReviseNumber, place: ReviseNumber) -> bool:
+        return was.value != place.value and (was.label, was.thing[:1]) == (place.label, place.thing[:1])
+
+    def is_wording(asked: ReviseNumber) -> bool:
+        before, after = ([place for place in places if place.value == asked.value] for places in (old, new))
+        if before:
+            if asked.pointed or any(revise_same_word(place.label, asked.label) or same_thing(asked, place) for place in before):
+                return True
+            if len(after) < len(before) and any(place.counts == asked.counts != "" for place in before):
+                return True  # "drop 36 sqm"
+            if any(in_its_place(was, place) for was in replaced if was.value == asked.value for place in new if place.value in values):
+                return True  # "swap 36 for 42"
+        elif not sized:
+            return bool(after)
+        bare = not (asked.counts or asked.thing)
+        if (time_changed and bare or asked.may_be_hour) and asked.value % 12 in new_hours:
+            return True
+        return any(stands_as(asked, place) for place in after)
+
+    def stands_as(asked: ReviseNumber, place: ReviseNumber) -> bool:
+        if any(in_its_place(was, place) for was in replaced):
+            return True
+        if revise_same_word(place.label, asked.label) and (
+                place.label not in old_words or any(revise_same_word(was.label, place.label) for was in old)
+                or not (revise_word_key(place.label) != place.label or asked.counts)):
+            return True
+        if own(asked.thing):
+            return False
+        if same_thing(asked, place) and (place.compound or place.ordinal and asked.ordinal or place.counts == asked.counts and (
+                asked.measures or place.measures and len(asked.thing) > 1)):
+            return True
+        if place.across == asked.across is not None:
+            return True
+        # "The height is 2.4m" as "2.4m high", "hang it at 4.5m" as "hung at 4.5m".
+        if place.counts == asked.counts != "" and (asked.side and place.side or asked.located and (place.located or place.side)):
+            return True
+        said_as = place.label or "".join(place.thing[:1])
+        another_way = bool(asked.thing) and not (asked.counts or place.counts) and (
+            said_as not in {"", "am", "pm"} and revise_word_key(said_as) not in known)
+        if asked.ordinal and asked.located and place.label and another_way:
+            return True  # "On the 5th floor" as "level 5".
+        if own(place.thing):
+            return False
+        if same_thing(asked, place) or not own(place.clause) and (place.clause & asked.clause) - known:
+            return True
+        return another_way
+
+    return not all(map(is_wording, typed))
+
+
 def revise_note_size(
     payload: dict[str, Any], current_line: dict[str, Any], replacement_line: dict[str, Any], quantity: Decimal | None, unit: str,
 ) -> tuple[Decimal | None, str]:
@@ -25415,28 +25661,21 @@ def revise_note_size(
     # from 22:00" is not met by "from 10 pm", nor "make it 10" by a time that the note had and keeps. One that is not on
     # the line may be a size typed that way ("10:50").
     times = {time[0] for message in said for time in revise_clock_times(message)}
-    timed_lines = [REVISE_SAVED_CLOCK_RE.sub(r"\1:\2", text) for text in (old_text, new_text)]
-    old_times, new_times = ({time[0] for time in revise_clock_times(text)} for text in timed_lines)
+    old_times, new_times = ({time[0] for time in revise_clock_times(text)} for text in (old_text, new_text))
     shown = times & (old_times | new_times) | old_times & new_times
-    old_words, new_words = (revise_without_times(text, shown) for text in timed_lines)
+    old_words, new_words = (revise_without_times(text, shown) for text in (old_text, new_text))
     # So is a split into sentences that the new words show. On a note about sentences a count of them is what it bills.
     any_split, split = (0, 0) if "sentence" in old_text else (math.inf, revise_sentence_count(new_text))
     messages, unmet = ([revise_size_request(message, *no_size) for message in said] for no_size in ((times, any_split), (shown, split)))
-    typed_numbers, asked = ({number for message in texts for number in (*revise_line_numbers(message), *revise_worded_numbers(message))}
-                            for texts in (said, unmet))
+    asked = {number for message in unmet for number in (*revise_line_numbers(message), *revise_worded_numbers(message))}
     old_sizes, new_sizes = revise_sizes_in(old_words), revise_sizes_in(new_words)
     tag = replacement_line.get("tag")
 
     def keep_size() -> tuple[None, str]:
-        """The reply changes words or the tag only. A number staff gave that is nowhere on the line then is a size the
-        reply left out, and so is a new size at the start of a sized note's words. A line staff exclude bills nothing."""
-        def held(*texts: str) -> set[Decimal | None]:
-            sizes = {number for text in texts for number, _unit in revise_sizes_in(text)}
-            return sizes.union({current_quantity}, *map(revise_worded_numbers, texts))
-
-        # Beside a time or a split any other number may be the size, and its like may stand on the line already ("two
-        # rows"): the reply then shows every number as staff typed it.
-        left_out = asked - held(old_words, new_words) or asked - {current_quantity} and typed_numbers - held(old_text, new_text)
+        """The reply changes words or the tag only. A number staff gave that is no wording there is a size the reply left
+        out, and so is a new size at the start of a sized note's words. A line staff exclude bills nothing."""
+        numbers = [number for message in unmet for number in ReviseNumber.all_in(message) if number.value != current_quantity]
+        left_out = revise_words_leave_a_size_out(numbers, old_words, new_words, sized=sized, time_changed=bool(old_times - new_times))
         own_size, new_size = leading_quantity_prefix(old_text), leading_quantity_prefix(new_text)
         resized = sized and own_size and new_size and any(own_size[key] != new_size[key] for key in ("quantity", "unit"))
         if (left_out or resized) and (tag is None or normalize_basis_tag(tag) != "Exclude"):
@@ -25468,7 +25707,9 @@ def revise_note_size(
             return keep_size()
     elif not in_new_words and (named or "" in typed):
         own_size = leading_quantity_prefix(old_text)
-        if sized or new_text in {old_text, own_size["text"] if own_size else old_text}:
+        missing = asked - {current_quantity, wanted, *revise_line_numbers(new_words), *revise_worded_numbers(new_words)}
+        if (sized or new_text in {old_text, own_size["text"] if own_size else old_text}) and not revise_size_is_a_place(
+                messages, wanted, missing, old_text):
             return wanted, unit
     revise_line_refused("note_size_unconfirmed")
 
@@ -25478,8 +25719,9 @@ def revise_line_stated_texts(payload: dict[str, Any], current_line: dict[str, An
     return [clean_multiline(current_line.get("text")), *revise_operator_messages(payload), known_details_text(payload)]
 
 
-def revise_line_stated_numbers(payload: dict[str, Any], current_line: dict[str, Any]) -> set[Decimal]:
-    stated = {number for text in revise_line_stated_texts(payload, current_line) for number in revise_line_numbers(text)}
+def revise_line_stated_numbers(payload: dict[str, Any], current_line: dict[str, Any], texts: list[str]) -> set[Decimal]:
+    """The numbers in these texts, with the line's own size and the booth's."""
+    stated = {number for text in texts for number in revise_line_numbers(text)}
     current_quantity = revise_line_quantity_number(current_line.get("quantity"))
     if current_quantity is not None:
         stated.add(current_quantity)
@@ -25497,14 +25739,16 @@ def revise_line_numbers_are_stated(
     replacement: dict[str, Any],
 ) -> bool:
     """Every number the reply proposes was stated by someone, or is an area from two stated sizes. A stated time of day may
-    be written another way."""
-    stated = revise_line_stated_numbers(payload, current_line)
-    times = {time[0] for text in revise_line_stated_texts(payload, current_line) for time in revise_clock_times(text)}
+    be written another way, and its hour and minutes are no size: "open from 22:00" never makes a line 22 nos."""
+    texts = revise_line_stated_texts(payload, current_line)
+    stated = revise_line_stated_numbers(payload, current_line, texts)
+    times = {time[0] for text in texts for time in revise_clock_times(text)}
     text_numbers = revise_line_numbers(revise_without_times(replacement.get("text"), times))
     if any(number not in stated for number in text_numbers):
         return False
     quantity = revise_line_quantity_number(replacement.get("quantity"))
-    if quantity is None or quantity in stated:
+    if quantity is None or quantity in revise_line_stated_numbers(
+            payload, current_line, [revise_without_times(text, times) for text in texts]):
         return True
     if normalize_pricing_unit(replacement.get("unit")) != "sqm":
         return False
@@ -29357,7 +29601,7 @@ def same_words_but_their_size(first: Any, second: Any, unit: str) -> bool:
     takes out once staff type it, in a row before or after its line ("6 nos bar stool" at 6 nos; app.js `sameWordsButTheirSize`)."""
     def forms(text: Any) -> list[str]:
         cut = (normalized_line_text_quantity_parts(text, *size)["text"] for size in ((None, ""), (leading_number(text), unit)))
-        return [canonical_pricing_authority_text(clean_customer_quote_line_text(words)) for words in (text, *cut)]
+        return [pricing_authority_words(clean_customer_quote_line_text(words)) for words in (text, *cut)]
 
     first_forms, second_forms = forms(first), forms(second)
     return first_forms[0] in second_forms or second_forms[0] in first_forms
@@ -29589,7 +29833,7 @@ def project_deferred_pricing(
 
         def receipt(owner_scope: str, owner_session_id: str, signed_digest: str = digest,
                     signed_size: tuple[float | None, str] = size, words: str = context["description"]) -> str:
-            signed_context = {**context, "description": words, "unit": signed_size[1]}
+            signed_context = {**context, "description": pricing_authority_words(words), "unit": signed_size[1]}
             binding = [owner_scope, owner_session_id, reference["source"], reference["id"], signed_digest, signed_context, signed_size[0], basis_identity]
             claims = json.dumps(binding, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
             return hmac.new(key, PRICING_DEFERRAL_RECEIPT_PREFIX + claims.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -29856,6 +30100,7 @@ def revise_line_sections(
     text = replacement_line.get("text")
     if not isinstance(text, str) or len(text) > REVISE_LINE_TEXT_MAX_CHARS:
         revise_line_refused("text_too_long")
+    replacement_line = {**replacement_line, "text": (text := basis_text_of_one_line(text))}
     # One coherent quantity and unit, from the field or a quantity written at the start of the text. On a note, and
     # where the line's own words already start with that size, the text holds wording only.
     note = current_line.get("note") is True

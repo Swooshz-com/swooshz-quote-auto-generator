@@ -21495,6 +21495,9 @@ eval(extractFunction("normalizeUnit"));
 eval(extractFunction("cleanCustomerQuoteLineText"));
 eval(extractFunction("pricingReferenceLineText"));
 eval(extractFunction("bracketedCatalogReferenceParts"));
+const PRICING_AUTHORITY_WHITESPACE_RE = /[\u0009-\u000D\u001C-\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/gu;
+eval(extractFunction("canonicalPricingAuthorityText"));
+eval(extractFunction("pricingAuthorityWords"));
 eval(extractFunction("outputCatalogDescription"));
 function outputCellDisplayValue(row, field) {
   if (field === "amount") return row.amount === "" || row.amount === undefined || row.amount === null ? "???" : String(row.amount);
@@ -26408,7 +26411,7 @@ eval([
   "dedupeOutputRows",
   "outputRowBasisMatchRank",
   "basisLineRowText",
-  "canonicalPricingAuthorityText", "canonicalPricingAuthorityUnit", "pricingAuthorityContext", "buildPricingAuthority", "pricingReferenceCatalogItem", "pricingAuthorityPrice", "pricingAuthorityContextMatches", "pricingAuthorityVersionIsValid", "normalizePricingAuthority", "normalizeOutputPricingAuthority",
+  "canonicalPricingAuthorityText", "pricingAuthorityWords", "canonicalPricingAuthorityUnit", "pricingAuthorityContext", "buildPricingAuthority", "pricingReferenceCatalogItem", "pricingAuthorityPrice", "pricingAuthorityContextMatches", "pricingAuthorityVersionIsValid", "normalizePricingAuthority", "normalizeOutputPricingAuthority",
   "outputRowFromBasisEntry",
   "outputRowsAlignedToBasis",
   "includedBasisOutputRows",
@@ -32486,6 +32489,7 @@ eval([
   "analysisPricingReference",
   "basisAnalysisReferenceIsCurrent",
   "canonicalPricingAuthorityText",
+  "pricingAuthorityWords",
   "originalBasisLineForPricing",
   "sameWordsButTheirSize",
   "basisUnmatchedOffer", "basisRowSizeIsForLater", "outputPricingIsDeferred",
@@ -34018,8 +34022,11 @@ function escapeHtml(value = "") {
 function normalizeCategoryTitle(value = "") {
   return String(value || "").trim();
 }
+const PRICING_AUTHORITY_WHITESPACE_RE = /[\u0009-\u000D\u001C-\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/gu;
 eval([
   "normalizeUnit",
+  "canonicalPricingAuthorityText",
+  "pricingAuthorityWords",
   "cleanCustomerQuoteLineText",
   "pricingReferenceLineText",
   "bracketedCatalogReferenceParts",
@@ -34216,6 +34223,7 @@ function extractFunction(name) {
   throw new Error(`Unclosed function ${name}`);
 }
 
+const PRICING_AUTHORITY_WHITESPACE_RE = /[\u0009-\u000D\u001C-\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]+/gu;
 const state = {};
 function escapeHtml(value = "") {
   return String(value).replace(/[&<>"']/g, (char) => ({
@@ -34244,6 +34252,8 @@ eval([
   "startsWithQuantityUnit",
   "stripLeadingQuantityCountFromLineText",
   "normalizedLineTextQuantityParts",
+  "canonicalPricingAuthorityText",
+  "pricingAuthorityWords",
   "normalizeLineItem",
   "numberOrNull",
   "pricingAuthorityNumber",
@@ -48418,6 +48428,7 @@ eval([
   "cleanCustomerQuoteLineText",
   "bracketedCatalogReferenceParts",
   "canonicalPricingAuthorityText",
+  "pricingAuthorityWords",
   "canonicalPricingAuthorityUnit",
   "pricingAuthorityVersionIsValid",
   "pricingAuthorityContext",
@@ -48626,6 +48637,7 @@ eval([
   "cleanCustomerQuoteLineText",
   "bracketedCatalogReferenceParts",
   "canonicalPricingAuthorityText",
+  "pricingAuthorityWords",
   "canonicalPricingAuthorityUnit",
   "pricingAuthorityVersionIsValid",
   "pricingAuthorityContext",
