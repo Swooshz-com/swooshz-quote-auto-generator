@@ -2,6 +2,7 @@
 // there afterwards, or they are told, and nobody reads of another tab's change when there was none. Someone else's change is
 // still found. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import fs from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 import { SavedChanges } from "./lib/saved-changes.mjs";
@@ -1195,9 +1196,290 @@ async function typingOn() {
   same((await run.api(page, "DELETE", "/api/quote-sessions/" + quoteId)).status, 200, "the quote was not deleted");
   await refresh(gone);
   check((await dialog(gone)).startsWith('Not saved: You were typing "A darker tile, please" in quote Ref'), "a Re message half typed on a deleted quote", await dialog(gone));
+  await close(gone);
+
+  // The same with a long link, which has no place to break: the message and its Close button stay on the screen, on a phone
+  // too (row 108).
+  const link = "https://example.test/" + "synthetic".repeat(32).slice(0, 279);
+  const linked = await newTab(page);
+  await changes.modify(linked, copyId, "basis");
+  await openRe(linked, "tile");
+  await linked.locator("#basisChatPrompt").fill(link);
+  same((await run.api(page, "DELETE", "/api/quote-sessions/" + copyId)).status, 200, "the copy was not deleted");
+  await refresh(linked);
+  check((await dialog(linked)).includes(link), "a long link half typed on a deleted quote", await dialog(linked));
+  for (const width of [1440, 375]) {
+    await linked.setViewportSize({ width, height: 800 });
+    const outside = await linked.evaluate(() => ["excelGeneratingTitle", "excelGeneratingMessage", "excelGeneratingCloseButton"].filter((id) => {
+      const text = document.createRange();
+      text.selectNodeContents(document.getElementById(id));
+      const { left, right } = text.getBoundingClientRect();
+      return left < 0 || right > innerWidth || !right;
+    }));
+    same(outside, [], `what lies off the screen at ${width} px`);
+  }
+  await linked.locator("#excelGeneratingCloseButton").click({ timeout: 5000 }).catch(() => check(false, "Close cannot be pressed on a phone"));
 }
 
-const parts = { nothingNew, typingOn, refreshing, typing, closing, backAndForward, someoneElseSaves, closedAndSaved, deleted, later, offlineAndHidden, confirming, excel, copies };
+const openRe = (page, id) => page.locator(`#basisReviewSurface li[data-basis-key="${id}"] .basis-line-tool`).click();
+const WORDS = "A darker tile, please";
+// What the Re box shows, and the line it is for.
+const reBox = (page) => page.evaluate(() => (elements.basisChatOverlay.hidden ? "closed" : [elements.basisChatPrompt.value, selectedBasisLine()?.id || "no line"]));
+
+// "Quote not saved" opens while staff type in Re. Reopen and Save as a new quote put the words back on their line, found by
+// the line itself and not by its place, or staff are told when it is gone; nothing is sent until they press Send (row 102).
+async function reAfterARefusal() {
+  const { page, quoteId } = await start();
+  const asked = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs") asked.push(request.postDataJSON());
+  });
+  await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "sqm synthetic carpet tile - darker", tag: null, quantity: null, unit: null }));
+  // Someone else saves first, and the refusal of this page's save arrives while staff type.
+  const refusedWhileTyping = async (id, theirs, mine) => {
+    await someoneElse(id, theirs);
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const hold = async (route) => { if (route.request().method() === "POST") await held; return route.fallback(); };
+    await page.route(SAVE_ROUTE, hold);
+    await untag(page, mine);
+    await openRe(page, "tile");
+    await page.locator("#basisChatPrompt").fill(WORDS);
+    release();
+    await page.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 15000 });
+    check((await dialog(page)).includes(CHANGED_ELSEWHERE), "the save was not refused, so this checks nothing", await dialog(page));
+    await page.unroute(SAVE_ROUTE, hold);
+  };
+  // The saved quote comes back without this line, as when someone else's analysis left it out.
+  const answersWithout = (id, line) => page.route("**/api/quote-sessions/" + id, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const answer = await route.fetch();
+    const body = await answer.json();
+    body.quote_session.draft_state.quoteBasisSections.forEach((section) => { section.lines = section.lines.filter((each) => each.id !== line); });
+    return route.fulfill({ response: answer, json: body });
+  });
+  const reopen = async () => {
+    await page.locator("#reopenQuoteButton").click();
+    await page.waitForFunction(() => !appIsBusy() && state.pricingDraftVersion !== false, null, { timeout: 30000 });
+    await page.waitForTimeout(300);
+  };
+  const send = async (what) => {
+    const before = asked.length;
+    same(before, 0, "a message went out before Send: " + what);
+    await page.locator("#basisChatSendButton").click();
+    await page.waitForFunction(() => !elements.basisChatProposalActions.hidden || state.basisChat.completionNotice, null, { timeout: 60000 }).catch(() => {});
+    const quote = await page.evaluate(() => state.quoteSessionId);
+    same(asked.splice(0).map(({ payload, ...rest }) => (payload || rest)).map(({ basis_chat: chat, session_id: session }) => [chat?.question, chat?.line_index, session || quote]),
+      [[WORDS, await page.evaluate(() => state.basisChat.lineIndex), quote]], "what Send sent: " + what);
+    same(await page.evaluate(() => !elements.basisChatApplyButton.disabled && !elements.basisChatProposalActions.hidden), true, "the reply: " + what);
+    await page.locator("#basisChatCloseButton").click();
+  };
+
+  // Its line stands one place further up in the saved quote.
+  await refusedWhileTyping(quoteId, "carpet", "deck");
+  await answersWithout(quoteId, "vinyl");
+  await reopen();
+  same([await dialog(page), await reBox(page), await page.evaluate(() => [state.activeSidePanel, state.basisChat.lineIndex])], ["", [WORDS, "tile"], ["basis", LINES.indexOf("tile") - 1]], "Reopen while typing in Re");
+  await send("after Reopen");
+  await page.unroute("**/api/quote-sessions/" + quoteId);
+
+  // Its line is gone.
+  await changes.toDashboard(page);
+  await changes.modify(page, quoteId, "basis");
+  await refusedWhileTyping(quoteId, "vinyl", "deck");
+  await answersWithout(quoteId, "tile");
+  await reopen();
+  same([await dialog(page), await reBox(page)], [`Not saved: You were typing "${WORDS}" when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.`, "closed"], "Reopen without the line");
+  if (await dialog(page)) await close(page);
+  await page.unroute("**/api/quote-sessions/" + quoteId);
+  // A box staff close opens empty, as before.
+  await openRe(page, "edge");
+  await page.locator("#basisChatPrompt").fill("Not this one");
+  await page.locator("#basisChatCloseButton").click();
+  await openRe(page, "edge");
+  same(await reBox(page), ["", "edge"], "a box closed with its x");
+  await page.locator("#basisChatCloseButton").click();
+
+  await changes.toDashboard(page);
+  await changes.modify(page, quoteId, "basis");
+  await refusedWhileTyping(quoteId, "edge", "deck");
+  await page.locator("#saveAsNewQuoteButton").click();
+  await page.waitForFunction((id) => state.quoteSessionId !== id && !appIsBusy() && !elements.excelGeneratingModal.hidden, quoteId, { timeout: 60000 });
+  await page.waitForTimeout(300);
+  check((await dialog(page)).startsWith("Saved as a new quote"), "Save as a new quote while typing in Re", await dialog(page));
+  same(await page.evaluate(() => {
+    const { x, y, width, height } = elements.excelGeneratingCloseButton.getBoundingClientRect();
+    return [document.elementFromPoint(x + width / 2, y + height / 2)?.id, document.activeElement?.id];
+  }), ["excelGeneratingCloseButton", "excelGeneratingCloseButton"], "the message is not in front of the Re box");
+  await close(page);
+  same(await reBox(page), [WORDS, "tile"], "the words in the new quote");
+  await send("in the new quote");
+}
+
+// A tab closed with only a Re message half typed: Logout in another tab asks, and Modify quote brings the words back (row 103).
+async function closedWithAReMessage() {
+  const { page, quoteId } = await start();
+  const typesAndCloses = async (each) => {
+    await openRe(each, "tile");
+    await each.locator("#basisChatPrompt").fill(WORDS);
+    await closeTabKeeping(each);
+  };
+  await typesAndCloses(page);
+  const logout = new LogoutPage(tab);
+  const asked = await logout.press();
+  check(logout.asks(asked, "Work in another tab is not saved and may be lost.",
+    "Finish or save it in that tab first. If that tab is closed, press Modify quote on its quote in the Dashboard."), "Logout with a closed tab's Re message", asked);
+  if (asked.signedOut) return;
+  await logout.cancel();
+  await changes.modify(tab, quoteId, "basis");
+  await settled(tab);
+  same([await dialog(tab), await reBox(tab)], ["", [WORDS, "tile"]], "Modify with a closed tab's Re message");
+
+  // The quote was saved since: its newer version opens, and the words are still said.
+  await tab.locator("#basisChatPrompt").fill("");
+  await typesAndCloses(tab);
+  await someoneElse(quoteId, "deck");
+  await changes.modify(tab, quoteId, "basis").catch(() => {});
+  await heard(tab).then((said) => same(said, `Not saved: You were typing "${WORDS}" when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.`, "Modify of a quote saved since"),
+    () => check(false, "Modify of a quote saved since says nothing of the Re message"));
+  same((await tags(tab)).deck, "Exclude", "the newer version");
+
+  // Closed with its x, the box holds nothing: nobody is asked.
+  await openRe(tab, "tile");
+  await tab.locator("#basisChatPrompt").fill(WORDS);
+  await tab.locator("#basisChatCloseButton").click();
+  await closeTabKeeping(tab);
+  const out = await new LogoutPage(tab).press();
+  check(out.signedOut, "Logout names a Re message staff closed", out);
+}
+
+// The server never answers: each wait ends after a minute, says so and loses nothing, and a save goes on behind it (row 66).
+// The page's own clock is moved on, so nobody waits that minute here.
+async function noAnswer() {
+  const { page, quoteId } = await start();
+  await page.context().clock.install();
+  await refresh(page);
+  const covered = (what) => page.waitForFunction((title) => !elements.dashboardLoadingModal.hidden && (!title || elements.dashboardLoadingTitle.textContent === title), what, { timeout: 15000 });
+  const uncovered = () => page.waitForFunction(() => elements.dashboardLoadingModal.hidden && !appIsBusy(), null, { timeout: 8000 }).then(() => true, () => false);
+  const silent = [];
+  const never = (route) => { silent.push(route.request().url()); };
+  const only = (method, handler) => (route) => (route.request().method() === method ? handler(route) : route.fallback());
+  // Nothing answers this address, for as long as during() takes.
+  const unanswered = async (url, method, during, handler = never) => {
+    const each = only(method, handler);
+    await page.route(url, each);
+    await during();
+    await page.unroute(url, each);
+  };
+  // Most of the minute changes nothing; the rest of it ends the wait.
+  const waitsAMinute = async (what) => {
+    await page.waitForTimeout(700);
+    await page.clock.fastForward(50000);
+    await page.waitForTimeout(300);
+    same(await page.evaluate(() => elements.dashboardLoadingModal.hidden), false, what + " ended too early");
+    await page.clock.fastForward(11000);
+    const ended = await uncovered();
+    check(ended, what + " does not end");
+    return ended;
+  };
+  const panel = () => page.evaluate(() => state.quoteSessionRestoreError);
+  const INTERRUPTED = "The connection was interrupted. Check your internet connection, then try again.";
+  const opening = "**/api/quote-sessions/" + quoteId;
+  await changes.toDashboard(page);
+  for (const [action, title] of [["modify-session", "Opening quote"], ["duplicate-session", "Duplicating quote"]]) {
+    await unanswered(opening, "GET", async () => {
+      await page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).first().click();
+      await page.locator(`#dashboardSelectedSessionPanel [data-dashboard-panel-action="${action}"]`).click();
+      await covered(title);
+      if (!await waitsAMinute(title)) return;
+      check((await panel()).startsWith(INTERRUPTED) && (await page.locator("#dashboardSelectedSessionPanel").innerText()).includes(INTERRUPTED), "what is said: " + title, await panel());
+      same(await page.evaluate(() => state.activeAppView), "dashboard", "where the page is: " + title);
+    });
+    if (wrong.length) await refresh(page);
+  }
+
+  // A large answer still arriving after the minute is read whole.
+  let sendRest;
+  const restWaits = new Promise((resolve) => { sendRest = resolve; });
+  const slow = http.createServer(async (request, response) => {
+    const answer = await fetch(run.server.baseUrl + request.url, { headers: { cookie: request.headers.cookie || "", accept: "application/json" } });
+    const body = Buffer.from(await answer.arrayBuffer());
+    response.writeHead(answer.status, { "Content-Type": "application/json", "Content-Length": body.length });
+    response.write(body.subarray(0, 200));
+    await restWaits;
+    response.end(body.subarray(200));
+  });
+  await new Promise((resolve) => { slow.listen(0, "127.0.0.1", resolve); });
+  try {
+    await unanswered(opening, "GET", async () => {
+      const begun = page.waitForResponse((response) => response.url().endsWith(quoteId) && response.request().method() === "GET", { timeout: 15000 });
+      await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]').click();
+      same((await begun).status(), 200, "the slow answer");
+      await page.waitForTimeout(700);
+      await page.clock.fastForward(61000);
+      await page.waitForTimeout(500);
+      sendRest();
+      check(await uncovered(), "a slow answer does not open the quote");
+      same(await page.evaluate(() => [state.activeAppView, state.quoteSessionId, state.quoteSessionRestoreError]), ["quote", quoteId, ""], "an answer still arriving after the minute");
+    }, (route) => route.continue({ url: `http://127.0.0.1:${slow.address().port}${new URL(route.request().url()).pathname}` }));
+  } finally {
+    sendRest();
+    slow.close();
+  }
+  if (await page.evaluate(() => state.activeAppView) !== "quote") await changes.modify(page, quoteId, "basis");
+  await run.openPanel(page, "basis");
+  await changes.idle(page);
+
+  // Back to Dashboard during a save: the quote stays, says so, and the save still lands once the server goes on.
+  let release;
+  const goesOn = new Promise((resolve) => { release = resolve; });
+  await unanswered(SAVE_ROUTE, "POST", async () => {
+    await untag(page, "deck");
+    await page.locator("#backToDashboardButton").click();
+    await covered("Opening dashboard");
+    if (await waitsAMinute("Back to Dashboard")) {
+      check((await dialog(page)).startsWith("Quote not saved: The connection was interrupted, so this page cannot tell whether your last change was saved. Please try again."), "Back during a save without an answer", await dialog(page));
+      same([await page.evaluate(() => state.activeAppView), (await tags(page)).deck, (await saved(quoteId)).deck[0]], ["quote", "Exclude", "Include"], "the change after Back");
+      await close(page);
+    }
+    release();
+    await reaches(quoteId, "deck", "Exclude", "a save that was waited for no longer did not arrive");
+  }, async (route) => { await goesOn; return route.continue(); });
+  await changes.idle(page);
+  await changes.toDashboard(page);
+  same(await dialog(page), "", "Back once the save has arrived");
+  await changes.modify(page, quoteId, "basis");
+
+  // The page's own start. What this browser keeps of the quote is not touched.
+  const kept = () => page.evaluate(() => { const { savedAt: _when, ...copy } = JSON.parse(localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY))); return JSON.stringify(copy); });
+  const starts = async () => { await page.reload({ waitUntil: "commit" }); await page.waitForFunction(() => typeof state !== "undefined" && typeof elements !== "undefined" && state.isBooting, null, { timeout: 15000 }); };
+  await untag(page, "tile");
+  await changes.idle(page);
+  const before = await kept();
+  await unanswered("**/api/profiles", "GET", async () => {
+    await starts();
+    await page.waitForTimeout(1500);
+    for (let limits = 0; limits < 2; limits += 1) {
+      await page.clock.fastForward(61000);
+      await page.waitForTimeout(700);
+    }
+    const said = await page.evaluate(() => [elements.dashboardLoadingTitle.textContent, elements.dashboardLoadingMessage.textContent]);
+    same(said, ["Workspace unavailable", "Pricing references could not be loaded. Refresh this page to try again. Your saved quote has not been changed. Code: PRICING_REFERENCE_UNAVAILABLE."], "a start without the pricing references");
+    same(await kept(), before, "the browser's copy after such a start");
+  });
+  await unanswered("**/api/session", "GET", async () => {
+    await starts();
+    await waitsAMinute("a start without an answer who is signed in");
+    const said = await page.evaluate(() => (stepMessagePopup.isOpen() ? stepMessagePopup.text : ""));
+    check(said.startsWith(INTERRUPTED), "what is said of a start without an answer", said);
+    same(await kept(), before, "the browser's copy after a start without an answer");
+  });
+  await refresh(page);
+  same([await page.evaluate(() => state.quoteSessionId), (await tags(page)).tile], [quoteId, "Exclude"], "the quote after the server answers again");
+  check(silent.length >= 4, "the silent server was not asked, so this checks nothing", silent);
+}
+
+const parts = { nothingNew, typingOn, reAfterARefusal, closedWithAReMessage, noAnswer, refreshing, typing, closing, backAndForward, someoneElseSaves, closedAndSaved, deleted, later, offlineAndHidden, confirming, excel, copies };
 const part = process.argv[2] || "refreshing";
 try {
   assert(parts[part], "unknown part", part);
