@@ -509,7 +509,7 @@ class CopyLiveObjectsTests(unittest.TestCase):
         many = [
             db_row(f"workspaces/{WORKSPACE}/quote/{QUOTE_A}/booth/obj-{i:05d}.bin", PAYLOAD_1) for i in range(2001)
         ]
-        big = 600 * 1024 * 1024
+        big = copy_script.MAX_BYTES // 2 + 1
         cases = {
             "no rows": [],
             "two workspaces": [DEFAULT_ROWS[0], db_row(KEY_2, PAYLOAD_2, workspace="ws-other-planted")],
@@ -518,7 +518,7 @@ class CopyLiveObjectsTests(unittest.TestCase):
             "one key, two contents": [db_row(KEY_1, PAYLOAD_1), db_row(KEY_1, PAYLOAD_2)],
             "owner type the walk does not read": [db_row(KEY_1, PAYLOAD_1, owner_type="pricing_reference")],
             "more than 2000 objects": many,
-            "more than 1 GiB": [
+            "more bytes than 50 full quotes hold": [
                 db_row(KEY_1, b"", size=big, checksum="c" * 64),
                 db_row(KEY_2, b"", size=big, checksum="d" * 64),
             ],
@@ -531,14 +531,30 @@ class CopyLiveObjectsTests(unittest.TestCase):
                 self.assertEqual(self.source.calls, [], label)
                 self.assertEqual(self.dest.calls, [], label)
 
-    def test_limits_are_inclusive_at_2000_objects_and_1_gib(self) -> None:
+    def test_fifty_quotes_that_each_hold_the_largest_upload_are_copied(self) -> None:
+        # A quote may hold 128 MiB of uploads, one 3D file for example, and its Excel and PDF beside them.
+        from webapp import server as webapp
+
+        self.assertGreater(copy_script.QUOTE_BYTES, webapp.MAX_DRAFT_SOURCE_BYTES)
+        rows = [
+            db_row(f"workspaces/{WORKSPACE}/quote/quote-{number:024x}/{name}", b"", size=size, checksum="c" * 64)
+            for number in range(copy_script.MAX_QUOTES)
+            for name, size in (("booth.blend", webapp.MAX_DRAFT_SOURCE_BYTES), ("quotation.xlsx", 8 * 1024 * 1024), ("quotation.pdf", 8 * 1024 * 1024))
+        ]
+        self.assertEqual(len(copy_script.plan_objects(rows)), 150)
+
+    def test_the_refusal_names_the_limit_it_holds_to(self) -> None:
+        with self.assertRaisesRegex(copy_script.Refusal, f"more than {copy_script.MAX_BYTES // 1024**2} MiB"):
+            copy_script.plan_objects([db_row(KEY_1, b"", size=copy_script.MAX_BYTES + 1, checksum="c" * 64)])
+
+    def test_limits_are_inclusive(self) -> None:
         rows = [
             db_row(f"workspaces/{WORKSPACE}/quote/{QUOTE_A}/booth/obj-{i:05d}.bin", PAYLOAD_1) for i in range(2000)
         ]
         self.assertEqual(len(copy_script.plan_objects(rows)), 2000)
-        half = 512 * 1024 * 1024
+        half = copy_script.MAX_BYTES // 2
         pair = [db_row(KEY_1, b"", size=half, checksum="c" * 64), db_row(KEY_2, b"", size=half, checksum="d" * 64)]
-        self.assertEqual(sum(obj.size for obj in copy_script.plan_objects(pair)), 1024**3)
+        self.assertEqual(sum(obj.size for obj in copy_script.plan_objects(pair)), copy_script.MAX_BYTES)
 
     def test_report_and_output_hold_no_keys_names_ids_urls_or_secrets(self) -> None:
         report_path = Path(self.dir) / "report.json"
