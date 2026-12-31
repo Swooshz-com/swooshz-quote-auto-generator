@@ -2,6 +2,7 @@
 // nothing listens, so a request the guard never sees (a page can send one as it closes) goes nowhere. Each request
 // that is seen is put to the guard, sent from here, and its answer handed to the page.
 import { createHash } from "node:crypto";
+import { answerOf, jsonOf } from "./live-run-answer.mjs";
 import { RefusedWrite } from "./live-run-guard.mjs";
 import { StepView } from "./live-run-view.mjs";
 
@@ -13,10 +14,6 @@ const READS = new Set(["GET", "HEAD"]);
 
 export class CutOffError extends Error {}
 
-const jsonOf = async (response) => response.json().catch(() => null);
-// The app's 404 has a text in "error", or the status "not_found". What stands in front of it may answer in JSON of its own.
-const saysNotThere = (body) => typeof body?.error === "string" || body?.status === "not_found";
-
 // Reads what the guard and clean-up need to know, as the person signed in to one browser.
 export class SeatReader {
   #get;
@@ -26,15 +23,8 @@ export class SeatReader {
     this.#get = get;
   }
 
-  async #json(path, { missing = false } = {}) {
-    const response = await this.#get(this.baseUrl + path, { maxRedirects: 0, timeout: 60000 });
-    const asked = missing && response.status() === 404;
-    const body = response.status() === 200 || asked ? await jsonOf(response) : null;
-    // Only the app's own 404 says that something is not there.
-    const notThere = asked && saysNotThere(body);
-    if (!body || (asked && !notThere)) throw new Error(`the app answered ${response.status()} to a read the run needs`);
-    return notThere ? null : body;
-  }
+  // item: the part of the answer that may be gone, which null then says.
+  async #json(path, item) { return answerOf(await this.#get(this.baseUrl + path, { maxRedirects: 0, timeout: 60000 }), item); }
 
   async signedIn() {
     const session = await this.#json("/api/session");
@@ -44,7 +34,7 @@ export class SeatReader {
   }
 
   async jobStatus(id) {
-    return (await this.#json(`/api/jobs/${id}`, { missing: true }))?.status ?? "missing";
+    return (await this.#json(`/api/jobs/${id}`, "status"))?.status ?? "missing";
   }
 
   async #all(kind) {
@@ -66,14 +56,14 @@ export class SeatReader {
       const found = (await this.#all(kind)).find((item) => item.id === id) ?? null;
       return found && kind === "price_list" ? this.#priceListVersion(found) : found;
     }
-    const quote = (await this.#json(`/api/quote-sessions/${id}`, { missing: true }))?.quote_session;
+    const quote = (await this.#json(`/api/quote-sessions/${id}`, "quote_session"))?.quote_session;
     return quote ? { id, viewOnly: quote.view_only === true, aiTotal: quote.ai_spend?.total, remove: `/api/quote-sessions/${id}` } : null;
   }
 
   // A price list's delete names the version it was read at. A server from before that, as after a rollback, gives none
   // and asks for none.
   async #priceListVersion(item) {
-    const detail = await this.#json(item.remove, { missing: true });
+    const detail = await this.#json(item.remove, "pricing_reference");
     if (!detail) return null;
     return detail.save_revision ? { ...item, remove: `${item.remove}&save_revision=${encodeURIComponent(detail.save_revision)}` } : item;
   }
