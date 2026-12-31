@@ -291,16 +291,9 @@ async function made(checks) {
   // list changed. After the steps it names, the next press makes a new one (#429 row 14).
   await flow.typePrice(CARPET, "16.5");
   await flow.idle();
-  const hold = path.join(run.runRoot, "hold-excel");
-  await fs.writeFile(hold, "");
-  const given = pressExcel(page);
-  for (const until = Date.now() + 60000; !(await fs.readFile(hold, "utf8")).includes("waiting");) {
-    assert(Date.now() < until, "the run did not make its file");
-    await page.waitForTimeout(50);
-  }
-  await checks.changeReference();
-  await fs.rm(hold);
-  last = await given;
+  const given = page.waitForEvent("download", { timeout: 240000 });
+  await checks.whileMaking("#sideDownloadButton", () => checks.changeReference());
+  last = await fs.readFile(await (await given).path());
   await flow.idle();
   const { exports: { xlsx } } = await checks.quote(id);
   checks.expect([xlsx.verified, xlsx.sha256], [true, createHash("sha256").update(last).digest("hex")],

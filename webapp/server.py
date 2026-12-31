@@ -28539,6 +28539,8 @@ class PricingSelectionDraft(QuoteDraftPrecondition):
 
 # Where a page is, how it shows the rows and what it says of them (outputErrors), not what its quote says.
 QUOTE_DRAFT_PAGE_FIELDS = frozenset({"savedAt", "activeAppView", "activeSidePanel", "workflowStage", "outputSortMode", "outputErrors"})
+# The page's links to the files that a run gave it. A change of staff's that ends a file shows in another field as well.
+QUOTE_DRAFT_FILE_LINKS = frozenset({"downloadFile", "pdfFile", "downloadFileRevision", "pdfFileRevision"})
 # How a page, an earlier release's too, writes a field that holds nothing; one it leaves out is None here.
 QUOTE_DRAFT_EMPTY_VALUES = ("", None, [], {})
 QUOTE_DRAFT_ROW_LISTS = frozenset({"lineItems", "outputRows", "originalOutputRows", "pricingMatches", "rows", "confirmedRows"})
@@ -28570,15 +28572,17 @@ def quote_rows_by_place(rows: list[Any]) -> list[Any]:
     return sorted(rows, key=place)
 
 
-def quote_draft_as_staff_left_it(draft: Any, saved: Any, *, in_review: bool) -> bool:
+def quote_draft_as_staff_left_it(draft: Any, saved: Any, *, in_review: bool, links_count: bool = True) -> bool:
     """Whether a page's draft says what the saved one says, apart from what a page works out by itself: where it is, how it
     writes an empty field and, in a pricing review, the review and the prices that the review ends. Every other field
-    counts, also one added later: a field wrongly left out here is a change by staff that would be lost."""
+    counts, also one added later: a field wrongly left out here is a change by staff that would be lost. links_count:
+    whether the page's links to its files count too."""
     if not isinstance(draft, dict) or not isinstance(saved, dict):
         return draft == saved
     # A page writes pricingMatches as a copy of the rows on Output, or leaves it empty when there are any.
     copies = {"pricingMatches"} if draft.get("outputRows") and saved.get("outputRows") else set()
-    for key in (draft.keys() | saved.keys()) - QUOTE_DRAFT_PAGE_FIELDS - copies:
+    links = frozenset() if links_count else QUOTE_DRAFT_FILE_LINKS
+    for key in (draft.keys() | saved.keys()) - QUOTE_DRAFT_PAGE_FIELDS - copies - links:
         value, kept = draft.get(key), saved.get(key)
         if value in QUOTE_DRAFT_EMPTY_VALUES and kept in QUOTE_DRAFT_EMPTY_VALUES:
             same = True
@@ -28615,7 +28619,10 @@ def save_would_only_take_away(existing: dict[str, Any], payload: dict[str, Any],
         # this once no page from before that update (30 December 2026's release is the last one without it) can be open:
         # row 110 of #209.
         saved = draft_with_lines_of(draft, saved)
-    if not quote_draft_as_staff_left_it(draft, saved, in_review=in_review):
+    # When the price list or the company profile went while a run made its files, the page has their links and the stored
+    # draft has none: its save of them was refused, or is this one. An ordinary save after a run is there to add them.
+    names_the_profile = quote_session_profile_summary(payload, patch)["id"] == (existing.get("quote_company_profile") or {}).get("id")
+    if not quote_draft_as_staff_left_it(draft, saved, in_review=in_review, links_count=names_the_profile and not in_review):
         return False
     # The names the Dashboard lists are saved beside the draft, cut to a length and then trimmed.
     listed = existing.get("customer_summary") or {}

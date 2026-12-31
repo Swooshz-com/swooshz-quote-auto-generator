@@ -6,6 +6,7 @@ stays as it is. In file, SQLite and PostgreSQL storage. The page's own journeys:
 """
 import contextlib
 import copy
+import itertools
 import sqlite3
 import unittest
 from unittest import mock
@@ -15,6 +16,10 @@ from tests import test_quote_line_decisions as lines
 from tests import test_runtime_privilege_contract as runtime
 
 s = admission.s
+# The page's own links to its files: none before the first run, then the one that a run gave it.
+NO_LINKS = {"downloadFile": None, "pdfFile": None, "downloadFileRevision": -1, "pdfFileRevision": -1}
+EXCEL_LINK = {"downloadFile": {"name": "quotation.xlsx", "url": "/api/quote-sessions/synthetic/download/xlsx?v=synthetic", "output_revision": 0}, "downloadFileRevision": 0}
+PDF_LINK = {"pdfFile": {"name": "quotation.pdf", "url": "/api/quote-sessions/synthetic/view/pdf?v=synthetic", "output_revision": 0}, "pdfFileRevision": 0}
 TOTALS = {"currency": "SGD", "tax_label": "GST", "tax_rate": 0.09, "subtotal": 100.0, "tax_amount": 9.0, "grand_total": 109.0}
 
 
@@ -47,7 +52,7 @@ class FinishedQuoteKeptTest(unittest.TestCase):
             {**row, "source_basis_line_id": "door", "description": "Synthetic door", "unit": "nos", "amount": 0,
              "price_mode": "Included", "pricing_authority": {"variant": "included"}},
         ]
-        draft.update({"pricingMatches": [], "clarificationFileSignature": ""})
+        draft.update({"pricingMatches": [], "clarificationFileSignature": "", **NO_LINKS})
         if sorted_by_an_earlier_page:
             # The release before this one saved the rows in the order Sort by showed them in: here the last place first.
             rows = [{**row, "basis_order": 100001 + index, "source_basis_line_id": f"line-{index}"} for index, row in enumerate(draft["outputRows"])]
@@ -72,6 +77,11 @@ class FinishedQuoteKeptTest(unittest.TestCase):
         session = {**copy.deepcopy(flow.payload["quote_session"]), "draft_state": copy.deepcopy(draft), "commercials": dict(TOTALS), **patch}
         return s.save_quote_session_from_browser({"quote_session": session, "expected_draft_version": flow.draft_version()}, flow.storage)
 
+    def reviewed_after_a_run(self, flow):
+        """The same after a run during which the price list changed: it gave the page its files, and the page's save of
+        their links was refused for the review, so the stored draft has none (#167 row 12)."""
+        return {**self.reviewed(flow), **EXCEL_LINK, **PDF_LINK}
+
     def reviewed(self, flow):
         """The draft as a page has it once it learned of the review: no catalogue price, no amount."""
         draft = copy.deepcopy(flow.payload["quote_session"]["draft_state"])
@@ -91,7 +101,10 @@ class FinishedQuoteKeptTest(unittest.TestCase):
                 gone_profile = {"quote_company_profile": {"id": "", "display_name": "Another company"}}
                 for how, draft, patch in (
                     ("a pricing review", self.reviewed(flow), {}),
+                    ("a pricing review after a run", self.reviewed_after_a_run(flow), {}),
+                    ("a pricing review after a run for an Excel", {**self.reviewed(flow), **EXCEL_LINK}, {}),
                     ("a company profile that is gone", {**sent, "workflowStage": "generating"}, gone_profile),
+                    ("a company profile that is gone after a run", {**sent, **EXCEL_LINK, **PDF_LINK}, gone_profile),
                     ("only a sort", {**sent, "outputSortMode": "name"}, {}),
                 ):
                     with self.subTest(how=how):
@@ -198,18 +211,19 @@ class FinishedQuoteKeptTest(unittest.TestCase):
             with self.subTest(mode=mode), flow.case(mode):
                 saved = self.finished(flow)
                 self.assertTrue(saved["draft_state"]["quoteDetails"]["project"]["title"])
-                for start in (self.reviewed, lambda flow: copy.deepcopy(flow.payload["quote_session"]["draft_state"])):
+                for start in (self.reviewed, self.reviewed_after_a_run, lambda flow: copy.deepcopy(flow.payload["quote_session"]["draft_state"])):
                     for change in (reworded, recounted, priced, unpriced, deleted, reordered, customer, customer_cleared):
                         draft = start(flow)
                         change(draft)
-                        with self.subTest(change=change.__name__, in_review=start == self.reviewed):
+                        with self.subTest(change=change.__name__, start=start.__name__):
                             self.assertTrue(self.reaches_storage(flow, draft), "what staff changed would be dropped")
-                draft = self.reviewed(flow)
+                draft = self.reviewed_after_a_run(flow)
                 customer(draft)
                 answer = self.save(flow, draft)
                 self.assertNotEqual(answer["draft_version"], saved["draft_version"], "what staff changed was dropped")
                 self.assertEqual(flow.metadata()["draft_state"]["quoteDetails"]["project_number"], "SQ-CHANGED")
                 self.assertIsNone(answer["commercials"]["grand_total"], "a price in review still counts")
+                self.assertIsNone(flow.published_xlsx(), "a file that the quote no longer says is still offered")
 
     def test_a_typed_price_or_wording_in_any_row_list_is_saved(self):
         flow = self.flow()
@@ -245,9 +259,24 @@ class FinishedQuoteKeptTest(unittest.TestCase):
                 for key in sorted((set(same) | {"analysisFindings", "boothDimensions", "knownDetailsSize", "clarificationFileSignature", "syntheticLaterField"}) - own):
                     before = same.get(key)
                     changes = ["synthetic"] if not before else [None] if not isinstance(before, (list, dict)) else [type(before)()]
-                    for value in changes:
-                        with self.subTest(key=key, value=value, in_review=in_review):
-                            self.assertFalse(s.quote_draft_as_staff_left_it({**same, key: value}, same, in_review=in_review), "a change of this field would be lost")
+                    # The links to the files are the page's own in a save that can only take them away.
+                    for value, links_count in itertools.product(changes, (True, False)):
+                        with self.subTest(key=key, value=value, in_review=in_review, links_count=links_count):
+                            left = s.quote_draft_as_staff_left_it({**same, key: value}, same, in_review=in_review, links_count=links_count)
+                            self.assertEqual(left, key in NO_LINKS and not links_count, "a change of this field would be lost")
+
+    def test_the_links_of_a_run_are_saved(self):
+        """A page that can go on saves the links to the files a run gave it; only a save that takes away leaves them out."""
+        flow = self.flow()
+        with flow.case(self.modes[0]):
+            self.finished(flow)
+            draft = flow.payload["quote_session"]["draft_state"]
+            profile = flow.metadata()["quote_company_profile"]
+            self.assertTrue(profile["id"])
+            for links in (EXCEL_LINK, PDF_LINK):
+                with self.subTest(links=sorted(links)):
+                    self.assertTrue(self.reaches_storage(flow, {**draft, **links}, quote_company_profile=profile))
+                    self.assertFalse(self.reaches_storage(flow, {**draft, **links}, quote_company_profile={"id": "", "display_name": "Another company"}))
 
     file_record = {"session_file_key": "synthetic-file", "file_role": "reference", "name": "plan.png", "type": "image/png",
                    "data_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}
