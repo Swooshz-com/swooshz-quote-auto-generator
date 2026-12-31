@@ -170,12 +170,15 @@ DENIALS = "no|not|never|nowhere|without|neither|nor|except|excluding|excluded|re
 SPATIAL_RELATIONS = r"in front of|next to|at|around|near|beside|behind"
 # These can also join two parts of one thing ("print on board"), so they only ever keep an item, never refuse one.
 PLACE_RELATIONS = rf"{SPATIAL_RELATIONS}|over|above|on"
-# The prepositions of English that say how what follows stands to what comes before: words of the language, never of a trade or a
-# thing. The rare ones that are not here ("amid", "despite") tie nothing, nor does "off", a part of what things are called ("one off").
-# The first are too common to tell two names apart; the others do ("Labour after office hours"), so a name keeps them.
-RELATIONS_NO_NAME_KEEPS = rf"{PLACE_RELATIONS}|of|for|to|from|with|without|in|into|inside|onto|under|below|between|along|across|against|by|per|through"
+# The common prepositions of English, which say how what follows stands to what comes before: words of the language, never of a trade
+# or a thing. They tell no two names apart.
 RELATIONS = re.compile(
-    rf"\b(?:{RELATIONS_NO_NAME_KEEPS}|towards?|within|outside|upon|atop|underneath|beneath|alongside|opposite|beyond|via|throughout|before|during|after)\b",
+    rf"\b(?:{PLACE_RELATIONS}|of|for|to|from|with|without|in|into|inside|onto|under|below|between|along|across|against|by|per|through)\b", re.IGNORECASE)
+# These too, but a name may be told apart or described by one ("Labour after office hours", "LED outside wall light"). So a name keeps
+# them, and they only ever make a line wait. Not here: "amid", "despite" and the like, which tie nothing, and "off", a part of what
+# things are called ("one off").
+RELATIONS_AND_RARER = re.compile(
+    rf"{RELATIONS.pattern}|\b(?:towards?|within|outside|upon|atop|underneath|beneath|alongside|opposite|beyond|via|throughout|before|during|after)\b",
     re.IGNORECASE)
 # What rules out or joins in a wording.
 NEGATION_OR_COORDINATION = re.compile(
@@ -908,7 +911,7 @@ def other_object_is_only_the_place(line_text: Any, item: dict[str, Any], evidenc
 
 def name_words(value: Any) -> frozenset[str]:
     """The words of a wording that can tell two things apart: no unit, common relation word or filler. A size keeps its unit ("3m")."""
-    text = re.sub(rf"\b(?:{RELATIONS_NO_NAME_KEEPS})\b", " ", clean_customer_quote_line_text(value), flags=re.IGNORECASE)
+    text = RELATIONS.sub(" ", clean_customer_quote_line_text(value))
     return frozenset(catalog_inference_tokens(text) | set(re.findall(r"(?<![\w.])\d+(?:\.\d+)?[a-z]*", text.casefold())))
 
 
@@ -925,14 +928,18 @@ def without_a_quantity_in_front(value: Any) -> str:
     return text[size.end():] if counted else text
 
 
-def is_about(value: Any) -> list[frozenset[str]]:
+def is_about(value: Any, relations: re.Pattern[str] = RELATIONS) -> list[frozenset[str]]:
     """What a wording is about and, after it, each thing named behind a relation word, each as its words: "Skirting for carpet tile"
     is about skirting. A quantity or a relation word in front is about nothing. A hyphenated word ("clip-on") holds no relation."""
     text = re.sub(r"(?<=\w)-(?=\w)", "", without_a_quantity_in_front(value))
-    parts = [without_sizes(name_words(part)) for part in RELATIONS.split(text)]
+    parts = [without_sizes(name_words(part)) for part in relations.split(text)]
     while parts and not parts[0]:
         parts.pop(0)
     return parts
+
+
+def is_about_by_rarer_words_too(value: Any) -> list[frozenset[str]]:
+    return is_about(value, RELATIONS_AND_RARER)
 
 
 def subject_of(value: Any, evidence: CatalogEvidence) -> frozenset[str]:
@@ -946,12 +953,14 @@ def item_words(item: dict[str, Any], evidence: CatalogEvidence) -> frozenset[str
 def line_is_about_something_else(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
     """Whether a line names this item only behind a relation word, for a thing whose words it does not share: "Labour for removal of
     carpet tile" for "Carpet tile" (#446 row 63). A colour, material or shape is no thing and makes no two things one, but it is
-    what an item is that nothing else names, such as "Laminate finish"."""
+    what an item is that nothing else names, such as "Laminate finish". A rarer relation word may tie two things ("Cover beneath
+    bar stool") or describe one ("White outside cover for bar stool"), so either reading is enough (#446 row 76)."""
     bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
-    parts = evidence.read(is_about, bracketed[1] if bracketed else line_text)
+    text = bracketed[1] if bracketed else line_text
     words, attributes = item_words(item, evidence), frozenset().union(*CATALOG_DISTINGUISHING_ATTRIBUTE_GROUPS)
     own = words - attributes or words
-    return bool(parts) and bool(parts[0] - attributes) and not parts[0] & own and any(part & own for part in parts[1:])
+    return any(parts and parts[0] - attributes and not parts[0] & own and any(part & own for part in parts[1:])
+               for parts in (evidence.read(is_about, text), evidence.read(is_about_by_rarer_words_too, text)))
 
 
 def says_some_of(more: frozenset[str], said: frozenset[str]) -> bool:

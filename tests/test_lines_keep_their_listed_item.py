@@ -362,6 +362,22 @@ class ListedLinesTest(unittest.TestCase):
                 self.assertEqual({line_id: (item, offered) for line_id, (item, _words, _unit, offered) in self.as_drafted(path(lines)).items()},
                                  {line_id: ("", offered) for line_id, offered in offers.items()})
 
+    def test_a_word_of_relation_in_front_of_the_thing_does_not_hide_what_a_name_or_a_line_is_about(self):
+        self.list_items(listed("light", "Wall light", "nos", 40, object_families=["wall_light"]), listed("light-out", "LED outside wall light", "nos", 95, object_families=["weatherproof_light"]),
+                        listed("day", "Labour", "nos", 180, object_families=["labour"]), listed("late", "Weekend after hours labour", "nos", 270, object_families=["night_work"]),
+                        listed("clean", "Booth cleaning", "lot", 60, object_families=["booth_cleaning"]), listed("clean-show", "Daily during show booth cleaning", "lot", 90, object_families=["event_cleaning"]),
+                        listed("stool", "Bar stool", "nos", 23, object_families=["bar_stool"]))
+        lines = {"wall": ("Wall light, outside, by entrance", "light", 4, "nos"), "night": ("Labour after hours", "day", 3, "nos"),
+                 "show": ("Booth cleaning during show", "clean", 2, "lot"), "cover": ("White outside cover for bar stool", "stool", 5, "nos")}
+        offers = {"wall": ["light", "light-out"], "night": ["day", "late"], "show": ["clean", "clean-show"], "cover": ["stool"]}
+        drafted, api = self.staff_draft(lines), self.api_draft(lines)
+        for path, draft in (("staff", drafted), ("api", api)):
+            with self.subTest(path):
+                self.assertEqual({line_id: (item, offered) for line_id, (item, _words, _unit, offered) in self.as_drafted(draft).items()},
+                                 {line_id: ("", offered) for line_id, offered in offers.items()})
+        with self.subTest("excel"):
+            self.assertIsNone(self.excel(drafted))  # No line goes out before staff pick.
+
     def test_work_on_a_listed_item_or_a_thing_for_it_waits_for_staff(self):
         self.list_items(TILE)
         lines = {"work": ("Removal of synthetic carpet tile, night", "tile", 40, "sqm"),
@@ -811,6 +827,22 @@ class LeftOpenTest(unittest.TestCase):
                 (GLASS, "wood", ["wood", "glass"]), (f"{WOOD}, {GLASS}", "wood", []), ("White", "wood", [])):
             with self.subTest(words=words, item=item_id):
                 self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup[item_id], evidence), items)
+
+    def test_a_line_waits_wherever_a_word_of_relation_stands_in_a_name_or_a_line(self):
+        words = "toward towards within outside upon atop underneath beneath alongside opposite beyond via throughout before during after".split()
+        names = ("{0} hall wall light", "LED {0} hall wall light", "LED {0} wall light", "Wall light {0} hall", "Wall light, {0} hall", "Wall light ({0} hall)", "Wall light {0}-hall")
+        lines = ("Wall light {0} hall", "Wall light, {0} entrance", "[ Wall light ] - {0} hall", "Wall light ({0} entrance)", "Wall light, white, {0} hall")
+        beside = ("White {0} cover for wall light", "Cover {0} wall light", "Cover for {0} hall wall light", "[ Wall light ] - White {0} cover for wall light")
+        for word in words:
+            for name in (*names, None):  # Without a longer item, the lines are about something else than the light.
+                items = [listed("light", "Wall light", "nos", 40, object_families=["wall_light"])]
+                if name:
+                    items.append(listed("longer", name.format(word), "nos", 95, object_families=["other_light"]))
+                lookup = s.pricing_catalog_runtime_lookup({"items": items})
+                evidence = quote_engine.CatalogEvidence(list(lookup.values()))
+                for line in lines if name else beside:
+                    with self.subTest(name=name and name.format(word), line=line.format(word)):
+                        self.assertEqual(quote_engine.items_a_line_may_mean(line.format(word), lookup["light"], evidence), [item["id"] for item in items])
 
 
 if __name__ == "__main__":
