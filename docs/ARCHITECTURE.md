@@ -479,6 +479,57 @@ the CSRF header. It resolves the exact run, reads and hashes the stored files
 again when the run lists any, and writes audit events. Each minute allows 12
 detail reads, 30 status changes and 6 evidence reads.
 
+## Reading uploaded PDFs
+
+The server never opens an uploaded PDF itself. PDFium cannot be stopped inside a page, so
+`webapp/pdf_pages.py` runs it as a program of its own that the server ends at a time limit.
+Three owners hold the state:
+
+- `PdfUser` (`FOR_A_REQUEST`, `FOR_AN_ANALYSIS`): the places, memory and time of one kind of work.
+- `PdfWork`: one request's or one draft's time left, page counts and counting program. A staff
+  request makes one in `read_json`; a draft has one in `DraftImageCopies`.
+- `PdfProgram`: one running program and the place it takes, given back together by `end()`.
+
+| | Save, size check, API upload | Analysis (staff and API) |
+| --- | --- | --- |
+| Places | 2 | 2, for counting and drawing together |
+| Memory of one program (Linux) | 192 MiB | 384 MiB |
+| Time for all its PDFs | 5 seconds, waiting for a place included | 180 seconds, waiting not included |
+| Time for one PDF or page | what is left of the 5 seconds | 10 seconds to count, 60 to draw a page |
+| Programs | one counts all its PDFs | one counts all its PDFs, then one draws each |
+
+The four programs take at most 1,152 of the container's 2,048 MiB. The programs of an analysis
+run at lower priority than the server.
+
+What each does with each kind of PDF (`test_what_each_kind_of_work_does_with_each_kind_of_pdf`
+in `tests/test_pdf_reference_limits.py` runs every cell):
+
+| PDF | Save | Size check of a large request | API upload | Analysis |
+| --- | --- | --- | --- | --- |
+| Ordinary | passes | passes | passes | drawn |
+| Over the page limit | refused, 413 | refused, 413 | `DESIGN_REQUIRED` | `pdf_page_limit` |
+| Damaged | passes | refused as unreadable | `DESIGN_REQUIRED` | refused as unreadable |
+| Slow to count | passes | passes | passes | `pdf_time_limit` |
+| Slow to draw | passes | passes | passes | `pdf_time_limit` |
+| Crashes the program or needs too much memory | passes | passes | passes | to count: refused as unreadable; to draw: `pdf_page_render` |
+| The program cannot start | passes, logged | passes, logged | passes, logged | fails as the server's fault |
+
+A PDF that passes a save or an upload without its count is checked in full by the analysis,
+before any AI call. An API job ends as `DESIGN_REQUIRED` at the first `pdf_time_limit`; when the
+program cannot start, the job is tried again later. Staff read that a PDF takes too long and can
+upload its pages as pictures.
+
+A program ends when its work is done, at its time limit, and when its input closes. The input
+closes when the server is gone, however it ended, so no program outlives it. The program gets only
+the settings Python needs to start, no key and no database address, and what it says about an error
+is thrown away.
+
+Known limits: an analysis holds its place while its files are checked, and again for each whole
+PDF it draws. While two analyses with crafted or very long PDFs run, a third one with a PDF waits
+without a message, for up to 180 seconds of PDF work of the one that ends first plus the time the
+server takes to write its pages. Saves, uploads and analyses without a PDF do not wait. Windows,
+used for development only, has no memory limit or lower priority for the program.
+
 ## Draft files, publication and generation records
 
 In object artifact mode a draft's reference files are stored objects, and the

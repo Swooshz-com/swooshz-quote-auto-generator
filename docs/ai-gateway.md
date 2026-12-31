@@ -212,6 +212,9 @@ when that fits 1 MiB. Every larger image becomes a JPEG. So text hidden in the d
 uploaded image file, its tables included, never reaches the AI. Two files are not covered:
 the original PDF of a small set goes along as uploaded, and a pricing reference's own
 pictures go as stored (local storage mode only; with database storage they are never sent).
+An analysis stops before any AI call when one of its PDFs takes over 10 seconds to count, one PDF
+page over 60 seconds to draw, or its PDFs over 180 seconds in all
+([how PDFs are read](ARCHITECTURE.md#reading-uploaded-pdfs)).
 Stored reference artifacts and database artifacts admit up to 48 MiB each.
 The object adapter adds no smaller application byte ceiling; installed object
 storage and ingress limits still require verification before rollout.

@@ -84,6 +84,14 @@ def synthetic_distinct_pages_pdf(pages):
 GENERIC_REFERENCED_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening."
 
 
+def ai_copy_or_nothing(raw):
+    """The copy of an uploaded picture that the AI gets, or "" when the picture is refused."""
+    try:
+        return webapp.ai_image_data_url_from_bytes(raw)
+    except webapp.ReferenceImageError:
+        return ""
+
+
 def highly_compressible_rgb_png(width, height):
     if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
         raise ValueError("PNG dimensions must be positive integers.")
@@ -12724,11 +12732,11 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             webapp.decode_reference_data_url_bytes(entry, webapp.MAX_IMAGE_BYTES)
 
     def test_prompt_image_decoder_rejects_malformed_supported_format(self):
-        self.assertEqual(webapp.compressed_prompt_image_data_url(b"\xff\xd8\xffnot-a-jpeg"), "")
+        self.assertEqual(ai_copy_or_nothing(b"\xff\xd8\xffnot-a-jpeg"), "")
 
     def test_prompt_image_decoder_rejects_unsupported_format_without_pillow(self):
         with mock.patch("PIL.Image.open") as image_open:
-            result = webapp.compressed_prompt_image_data_url(b"%!PS-Adobe-3.0 EPSF-3.0")
+            result = ai_copy_or_nothing(b"%!PS-Adobe-3.0 EPSF-3.0")
 
         self.assertEqual(result, "")
         image_open.assert_not_called()
@@ -12752,7 +12760,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             return WarnedImage()
 
         with mock.patch("PIL.Image.open", side_effect=warned_open):
-            result = webapp.compressed_prompt_image_data_url(SANITIZED_LOGO_PNG_BYTES)
+            result = ai_copy_or_nothing(SANITIZED_LOGO_PNG_BYTES)
 
         self.assertEqual(result, "")
 
@@ -12791,7 +12799,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 side_effect=AssertionError("over-limit input reached encoding"),
             ) as image_save,
         ):
-            result = webapp.compressed_prompt_image_data_url(raw)
+            result = ai_copy_or_nothing(raw)
 
         self.assertEqual(result, "")
         image_load.assert_not_called()
@@ -12807,10 +12815,10 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         # Wide, tall and 4K-plus images are admitted and reach the AI shrunk.
         for width, height in ((4097, 1), (1, 4097), (4000, 4000)):
             with self.subTest(size=(width, height)):
-                data_url = webapp.compressed_prompt_image_data_url(highly_compressible_rgb_png(width, height))
+                data_url = ai_copy_or_nothing(highly_compressible_rgb_png(width, height))
                 self.assertTrue(data_url.startswith("data:image/jpeg;base64,"))
         with mock.patch.object(webapp, "MAX_SOURCE_LOSSLESS_PIXELS", 100):
-            data_url = webapp.compressed_prompt_image_data_url(highly_compressible_rgb_png(10, 10))
+            data_url = ai_copy_or_nothing(highly_compressible_rgb_png(10, 10))
         self.assertTrue(data_url.startswith("data:image/png;base64,"))
 
     def test_prompt_image_decoder_rejects_each_application_boundary_overage(self):
@@ -12825,7 +12833,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                         "load",
                         side_effect=AssertionError("rejected image reached pixel loading"),
                     ) as image_load:
-                        result = webapp.compressed_prompt_image_data_url(raw)
+                        result = ai_copy_or_nothing(raw)
                     self.assertEqual(result, "")
                     image_load.assert_not_called()
 
@@ -12847,7 +12855,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             with self.subTest(size=size):
                 image = HeaderOnlyImage(size)
                 with mock.patch("PIL.Image.open", return_value=image):
-                    result = webapp.compressed_prompt_image_data_url(SANITIZED_LOGO_PNG_BYTES)
+                    result = ai_copy_or_nothing(SANITIZED_LOGO_PNG_BYTES)
                 self.assertEqual(result, "")
                 image.load.assert_not_called()
 
@@ -12869,7 +12877,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             with self.subTest(actual_format=actual_format):
                 image = HeaderOnlyImage(actual_format)
                 with mock.patch("PIL.Image.open", return_value=image) as image_open:
-                    result = webapp.compressed_prompt_image_data_url(SANITIZED_LOGO_PNG_BYTES)
+                    result = ai_copy_or_nothing(SANITIZED_LOGO_PNG_BYTES)
                 self.assertEqual(result, "")
                 image_open.assert_called_once()
                 self.assertEqual(
@@ -12883,7 +12891,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         original_open = Image.open
         with mock.patch("PIL.Image.open", wraps=original_open) as image_open:
-            result = webapp.compressed_prompt_image_data_url(SANITIZED_LOGO_PNG_BYTES)
+            result = ai_copy_or_nothing(highly_compressible_rgb_png(4, 3))
 
         self.assertTrue(result.startswith("data:image/png;base64,"))
         self.assertEqual(
@@ -12897,7 +12905,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         source = io.BytesIO()
         Image.new("RGBA", (4, 3), (10, 20, 30, 128)).save(source, format="PNG")
 
-        data_url = webapp.compressed_prompt_image_data_url(source.getvalue())
+        data_url = ai_copy_or_nothing(source.getvalue())
         encoded = data_url.partition(",")[2]
         with Image.open(io.BytesIO(base64.b64decode(encoded, validate=True))) as decoded:
             decoded.load()
@@ -12914,7 +12922,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         source = io.BytesIO()
         Image.new("RGB", (4, 3), (10, 20, 30)).save(source, format="JPEG")
 
-        data_url = webapp.compressed_prompt_image_data_url(source.getvalue())
+        data_url = ai_copy_or_nothing(source.getvalue())
 
         self.assertTrue(data_url.startswith("data:image/jpeg;base64,"))
 
@@ -12926,7 +12934,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         source = io.BytesIO()
         Image.new("RGBA", (4, 3), (10, 20, 30, 128)).save(source, format="WEBP")
 
-        data_url = webapp.compressed_prompt_image_data_url(source.getvalue())
+        data_url = ai_copy_or_nothing(source.getvalue())
 
         self.assertTrue(data_url.startswith("data:image/jpeg;base64,"))
 
@@ -12949,145 +12957,6 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(decoded_size, (8, 6))
         self.assertEqual(decoded_format, "JPEG")
         self.assertEqual(decoded_mode, "RGB")
-
-    def test_persist_pdf_page_debug_images_writes_review_copies_under_tmp(self):
-        pages = [{
-            "name": "deck-page-1.jpg",
-            "page": 1,
-            "renderer": "test",
-            "data_url": "data:image/jpeg;base64,ZmFrZS1wYWdl",
-        }]
-
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.dict(os.environ, {"QUOTE_TMP_ROOT": tmp}):
-                saved = webapp.persist_pdf_page_debug_images(pages, "Client Deck.pdf", "abcdef1234567890")
-
-            output_path = Path(saved[0]["path"])
-            self.assertTrue(output_path.exists())
-            self.assertEqual(output_path.read_bytes(), b"fake-page")
-            self.assertIn(Path(tmp) / "pdf-pages" / "Client-Deck-abcdef123456", output_path.parents)
-            self.assertTrue(output_path.name.startswith("page-001-test"))
-
-    def test_persist_pdf_page_debug_images_clears_stale_page_files(self):
-        pages = [{
-            "name": "deck-page-2.jpg",
-            "page": 2,
-            "renderer": "test",
-            "data_url": "data:image/jpeg;base64,bmV3LXBhZ2U=",
-        }]
-
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.dict(os.environ, {"QUOTE_TMP_ROOT": tmp}):
-                output_dir = Path(tmp) / "pdf-pages" / "Client-Deck-abcdef123456"
-                output_dir.mkdir(parents=True)
-                stale_path = output_dir / "page-001-old.jpg"
-                stale_path.write_bytes(b"old-page")
-
-                saved = webapp.persist_pdf_page_debug_images(pages, "Client Deck.pdf", "abcdef1234567890")
-
-            self.assertFalse(stale_path.exists())
-            self.assertEqual(Path(saved[0]["path"]).name, "page-002-test.jpg")
-
-    def test_select_embedded_pdf_page_images_prefers_page_specific_images(self):
-        candidates = [
-            [
-                {"page": 1, "digest": "shared", "score": 900, "data_url": "data:image/jpeg;base64,c2hhcmVk"},
-            ],
-            [
-                {"page": 2, "digest": "shared", "score": 900, "data_url": "data:image/jpeg;base64,c2hhcmVk"},
-                {"page": 2, "digest": "page-2", "score": 800, "data_url": "data:image/jpeg;base64,cGFnZTI="},
-            ],
-            [
-                {"page": 3, "digest": "shared", "score": 900, "data_url": "data:image/jpeg;base64,c2hhcmVk"},
-                {"page": 3, "digest": "page-3", "score": 700, "data_url": "data:image/jpeg;base64,cGFnZTM="},
-            ],
-        ]
-
-        selected = webapp.select_embedded_pdf_page_images(candidates, 3)
-
-        self.assertEqual(
-            [image["data_url"] for image in selected],
-            [
-                "data:image/jpeg;base64,c2hhcmVk",
-                "data:image/jpeg;base64,cGFnZTI=",
-                "data:image/jpeg;base64,cGFnZTM=",
-            ],
-        )
-
-    def test_pdfium_renderer_renders_full_pdf_pages_when_dependency_is_available(self):
-        class FakeBitmap:
-            def __init__(self):
-                self.closed = False
-
-            def to_pil(self):
-                from PIL import Image
-
-                return Image.new("RGB", (40, 20), (255, 255, 255))
-
-            def close(self):
-                self.closed = True
-
-        class FakePage:
-            def __init__(self, index):
-                self.index = index
-                self.closed = False
-
-            def get_size(self):
-                return (800, 600)
-
-            def render(self, scale=1, rotation=0):
-                self.scale = scale
-                self.rotation = rotation
-                return FakeBitmap()
-
-            def close(self):
-                self.closed = True
-
-        class FakeDocument:
-            def __init__(self, source):
-                self.source = source
-                self.pages = [FakePage(0), FakePage(1), FakePage(2)]
-                self.closed = False
-
-            def __len__(self):
-                return len(self.pages)
-
-            def __getitem__(self, index):
-                return self.pages[index]
-
-            def close(self):
-                self.closed = True
-
-        fake_module = types.SimpleNamespace(PdfDocument=FakeDocument)
-        with mock.patch.dict(sys.modules, {"pypdfium2": fake_module}):
-            images = webapp.render_pdf_pages_with_pdfium(b"%PDF-1.7\n%%EOF", "deck.pdf", 2)
-
-        self.assertEqual([image["page"] for image in images], [1, 2])
-        self.assertEqual({image["renderer"] for image in images}, {"pdfium"})
-        self.assertTrue(all(image["data_url"].startswith("data:image/jpeg;base64,") for image in images))
-
-    def test_pdf_reference_page_images_uses_pdfium_for_synthetic_pdf_when_installed(self):
-        try:
-            import pypdfium2  # noqa: F401
-        except Exception:
-            self.skipTest("pypdfium2 is not installed in this runtime.")
-
-        entry = {
-            "name": "synthetic-deck.pdf",
-            "type": "application/pdf",
-            "data_url": "data:application/pdf;base64,"
-            + base64.b64encode(synthetic_distinct_pages_pdf(3)).decode("ascii"),
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.dict(os.environ, {"QUOTE_TMP_ROOT": tmp}):
-                images = webapp.pdf_reference_page_images(entry, max_pages=3)
-
-            paths = [Path(image["path"]) for image in images]
-            digests = {hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
-
-        self.assertEqual([image["page"] for image in images], [1, 2, 3])
-        self.assertEqual({image["renderer"] for image in images}, {"pdfium"})
-        self.assertEqual(len(digests), 3)
 
     def test_payload_to_brief_does_not_backfill_profile_logo(self):
         payload = valid_payload()
@@ -13814,13 +13683,10 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
                 "data_url": synthetic_image("JPEG"),
             },
         ]
-        rendered_pages = [
-            {"name": "synthetic-deck-page-1.jpg", "page": 1, "data_url": synthetic_image("JPEG", color="red")},
-            {"name": "synthetic-deck-page-2.jpg", "page": 2, "data_url": synthetic_image("JPEG", color="blue")},
-        ]
+        rendered_pages = [synthetic_image("JPEG", color="red"), synthetic_image("JPEG", color="blue")]
 
         with (
-            mock.patch.object(webapp, "render_pdf_pages_with_pdfium", return_value=rendered_pages) as render_pages,
+            mock.patch.object(webapp, "pdf_page_copies", return_value=rendered_pages) as render_pages,
             mock.patch.object(webapp.urllib.request, "urlopen", return_value=response) as urlopen,
         ):
             webapp.request_openai_quote_basis(payload, "sk-test-redacted")
@@ -13839,8 +13705,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             ],
         )
         self.assertIn("Rendered PDF page images follow", json.dumps(content))
-        self.assertEqual(render_pages.call_args.args[2], webapp.MAX_DRAFT_PDF_PAGES)
-        self.assertTrue(render_pages.call_args.kwargs["complete"])
+        self.assertEqual(render_pages.call_args.args[1], webapp.MAX_DRAFT_PDF_PAGES)
 
     def test_ai_requests_send_pdf_and_rendered_page_even_when_type_is_stale(self):
         response = FixtureHttpResponse(responses_envelope(SYNTHETIC_DRAFT_CONFIG["OPENROUTER_DRAFT_MODEL"], json.dumps({'quote_basis': {}, 'line_items': []})))
@@ -30378,6 +30243,8 @@ async function act() {
                 writer.return_value.create_or_update_quote_session.assert_called_once()
 
     def test_quote_save_refuses_pdfs_over_the_page_limit_and_says_so(self):
+        from tests.test_pdf_reference_limits import more_request_time
+
         message = "PDF references can have up to 96 pages in total across PDFs."
 
         def files(*pages, **extra):
@@ -30385,7 +30252,7 @@ async function act() {
                      "data_url": synthetic_pdf(count), **extra} for n, count in enumerate(pages)]
 
         damaged = {**files(97)[0], "data_url": "data:application/pdf;base64,JVBERi0xLjQK"}
-        with LocalRunnerServer() as runner:
+        with more_request_time(), LocalRunnerServer() as runner:
             session = self.http_json(runner, "GET", "/api/session")["body"]
             headers = {"Origin": runner.base_url, session["csrf_header"]: session["csrf_token"]}
             with mock.patch.object(webapp, "quote_session_storage_for_auth_session") as writer:
@@ -30397,6 +30264,7 @@ async function act() {
                     for label, draft_files, admitted in (
                         ("one at the limit", files(96), True), ("two at the limit", files(48, 48), True),
                         ("one over", files(97), False), ("two over together", files(60, 60), False),
+                        ("eight over together", files(*[13] * 8), False),
                     ):
                         with self.subTest(case=label, request_bytes=request_bytes), mock.patch.object(
                             webapp, "MAX_REQUEST_BYTES", request_bytes
@@ -30409,15 +30277,19 @@ async function act() {
                             if not admitted:
                                 self.assertEqual(result["body"], {"status": "blocked", "errors": [message], "limit_message": message,
                                                                   "error_code": "UPLOAD_LIMIT_EXCEEDED"})
+                                job = self.http_json(runner, "POST", "/api/jobs", headers=headers,
+                                                     body={"type": "generate", "payload": {"draft_files": draft_files}})
+                                self.assertEqual((job["status"], job["body"]["limit_message"]), (413, message))
                 # One file listed twice is stored once, and a PDF the server cannot count is kept as before
                 # (the analysis checks it).
                 for draft_files in (files(60) * 2, [damaged]):
                     self.assertEqual(self.http_json(runner, "POST", "/api/quote-sessions", body={"draft_files": draft_files},
                                                     headers=headers)["status"], 200)
 
-    def test_quote_save_waits_only_briefly_for_a_page_being_drawn(self):
-        from tests.test_pdf_reference_limits import page_being_drawn
+    def test_quote_save_counts_its_pdfs_while_another_quote_is_stuck_and_waits_only_briefly_for_its_own(self):
+        from tests.test_pdf_reference_limits import InBackground, more_request_time, pdf_reference, programs_started, slow_to_count_pdf
 
+        slow = pdf_reference(slow_to_count_pdf())
         body = {"draft_files": [{"name": f"synthetic-{n}.pdf", "session_file_key": f"fixture-{n}", "file_role": "reference",
                                  "data_url": synthetic_pdf(60)} for n in range(4)]}
         with LocalRunnerServer() as runner:
@@ -30428,17 +30300,25 @@ async function act() {
                 writer.return_value.quote_session_file_checksums.return_value = frozenset()
                 # 2048 bytes also sends the PDFs down the large-request path, which counts them first.
                 for request_bytes in (webapp.MAX_REQUEST_BYTES, 2048):
-                    with self.subTest(request_bytes=request_bytes), mock.patch.object(webapp, "MAX_REQUEST_BYTES", request_bytes):
-                        with page_being_drawn():
-                            try:
-                                # The four PDFs share one wait, and the analysis counts them later.
-                                status = self.http_json(runner, "POST", "/api/quote-sessions", body=body, headers=headers, timeout=5)["status"]
-                            except TimeoutError:
-                                status = "no answer"
-                        self.assertEqual(status, 200)
-                        self.assertEqual(self.http_json(runner, "POST", "/api/quote-sessions", body=body, headers=headers)["status"], 413)
+                    with (self.subTest(request_bytes=request_bytes), mock.patch.object(webapp, "MAX_REQUEST_BYTES", request_bytes),
+                          mock.patch.object(webapp.pdf_pages, "COUNT_SECONDS", 150), programs_started() as started):
+                        analysis = InBackground(lambda: webapp.validate_draft_references({"images": [slow]}))
+                        time.sleep(1)
+                        with more_request_time():
+                            refused = self.http_json(runner, "POST", "/api/quote-sessions", body=body, headers=headers, timeout=60)
+                        self.assertEqual(refused["status"], 413)
+                        self.assertTrue(analysis.running(), "the other quote's PDF was done before the save was")
+                        self.assertEqual(len(started), 2)  # the size check and the save count the four PDFs in one program
+                        # A save that brings such a PDF itself gives up on it after 5 seconds, and the analysis checks it.
+                        own = {"draft_files": [{**slow, "session_file_key": "fixture-slow", "file_role": "reference"}]}
+                        self.assertEqual(self.http_json(runner, "POST", "/api/quote-sessions", body=own, headers=headers, timeout=15)["status"], 200)
+                        started[0].kill()
+                        with self.assertRaises(webapp.OpenAIAnalysisError):
+                            analysis.result(60)
 
     def test_quote_already_over_the_page_limit_still_saves(self):
+        from tests.test_pdf_reference_limits import more_request_time
+
         self.reset_rate_limit_state()
         self.addCleanup(self.reset_rate_limit_state)
 
@@ -30449,7 +30329,7 @@ async function act() {
         picture = SANITIZED_LOGO_DATA_URL
         photo, logo = file("photo.png", picture), file("logo.png", picture, "quote_company_logo")
         added = file("added.pdf", synthetic_pdf(1))
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"QUOTE_DATA_ROOT": tmp}), LocalRunnerServer() as runner:
+        with more_request_time(), tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"QUOTE_DATA_ROOT": tmp}), LocalRunnerServer() as runner:
             session = self.http_json(runner, "GET", "/api/session")["body"]
             headers = {"Origin": runner.base_url, session["csrf_header"]: session["csrf_token"]}
 

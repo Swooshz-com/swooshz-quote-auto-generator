@@ -102,6 +102,7 @@ class FeatureCores:
     draft: Callable[..., Any]            # draft_quote_core(payload, auth_session, *, before_analysis, raise_provider_unavailable, for_api_quote)
     validate_designs: Callable[[dict[str, Any]], Any]  # raises design_error for unusable media
     design_error: type
+    design_over_limit: Callable[[Exception], bool]  # whether a design_error is about a limit a design file is over
     design_copies: Callable[[], ContextManager[Any]]  # one draft's AI copies (DraftImageCopies.scope)
     price: Callable[..., Any]            # price_line_items(payload, auth_session)
     generation_defaults: Callable[..., dict[str, Any]]
@@ -134,6 +135,7 @@ class FeatureCores:
             draft=server.draft_quote_core,
             validate_designs=server.validate_draft_references,
             design_error=server.OpenAIAnalysisError,
+            design_over_limit=server.is_draft_limit,
             design_copies=server.DraftImageCopies.scope,
             price=server.price_line_items,
             generation_defaults=server.generation_payload_with_profile_defaults,
@@ -348,11 +350,16 @@ class FeatureSteps:
             return _needs("DESIGN_REQUIRED")
         # Bound for the whole analysis (None for staff, so no outer binding leaks in): the gateway
         # reserves each send on it once every guard has passed.
-        with self._cores.bind_spend(spend):
-            drafted = self._cores.draft(payload, self._workspace_view(request),
-                                        before_analysis=before_analysis,
-                                        raise_provider_unavailable=True,
-                                        for_api_quote=request.auth_mode == "service")
+        try:
+            with self._cores.bind_spend(spend):
+                drafted = self._cores.draft(payload, self._workspace_view(request),
+                                            before_analysis=before_analysis,
+                                            raise_provider_unavailable=True,
+                                            for_api_quote=request.auth_mode == "service")
+        except self._cores.design_error as exc:
+            if self._cores.design_over_limit(exc):
+                return _needs("DESIGN_REQUIRED")  # a page took too long to draw: no later try goes better
+            raise
         if drafted.refusal:
             code = DRAFT_REFUSALS.get(drafted.refusal)
             if code is None:

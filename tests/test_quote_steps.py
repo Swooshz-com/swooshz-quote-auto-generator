@@ -682,6 +682,31 @@ class StepsCases:
             self.assertEqual(outcome(world, rid), ("needs_input", "DESIGN_REQUIRED"))
             self.assertEqual(world.renders, 0)
 
+    def test_a_pdf_that_takes_too_long_ends_the_job_at_the_first_try(self):
+        # Trying again cannot help, so the caller is told to change the file, not to come back later (#384).
+        from tests.test_pdf_reference_limits import ENDLESS_PAGE, programs_started, slow_to_count_pdf
+
+        with self.world() as world:
+            for name, design, programs in (("slow to draw", ENDLESS_PAGE, 2), ("slow to count", slow_to_count_pdf(), 1)):
+                with (self.subTest(pdf=name), sup.real_provider_path(world, timed_out) as opener, programs_started() as started,
+                      mock.patch.object(s.pdf_pages, "COUNT_SECONDS", 3), mock.patch.object(s.pdf_pages, "PAGE_SECONDS", 3)):
+                    rid = world.create(world.straight(), design=design).request_id
+                    world.runner.run_once()
+                    self.assertEqual((outcome(world, rid), len(started), opener.sends, world.attempts(rid)),
+                                     (("needs_input", "DESIGN_REQUIRED"), programs, 0, []))
+                    world.now += qs.LEASE_SECONDS
+                    self.assertFalse(world.runner.run_once())
+
+    def test_a_server_that_cannot_read_pdfs_leaves_the_job_for_a_later_try(self):
+        with self.world() as world, sup.real_provider_path(world, timed_out) as opener:
+            rid = world.create(world.straight(), design=sup.synthetic_pdf(2)).request_id
+            with mock.patch.object(s.pdf_pages.subprocess, "Popen", side_effect=OSError("synthetic")):
+                world.runner.run_once()
+            self.assertEqual((outcome(world, rid)[1], opener.sends), (None, 0))
+            world.now += qs.LEASE_SECONDS
+            world.runner.run_once()
+            self.assertEqual(opener.sends, 1)
+
     def test_pricing_reference_and_quote_detail_refusals_come_before_the_paid_call(self):
         with self.world() as world:
             reference = world.authority.pricing_reference_id

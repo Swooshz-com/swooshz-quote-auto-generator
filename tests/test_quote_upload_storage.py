@@ -18,7 +18,7 @@ from urllib3.response import HTTPResponse
 from tests import quote_steps_support as support, test_quote_service as fixture
 from tests.quote_api_route_support import RouteCalls
 from tests.test_model_intake import booth_glb_document, full_package, glb, package, png
-from tests.test_pdf_reference_limits import padded_pdf
+from tests.test_pdf_reference_limits import more_request_time, padded_pdf
 from tests.test_s3_client_retry_config import isolated_aws_environment, server_backend, synthetic_env
 from webapp import postgres_migrations as migrations, quote_api_readiness, quote_service as qs, server
 from webapp.object_storage import S3CompatibleObjectStorageBackend
@@ -269,7 +269,7 @@ class UploadCases:
              "DESIGN_REQUIRED", {"MAX_DRAFT_SOURCE_BYTES": 1024}),
         )
         for index, (raw, code, overrides) in enumerate(cases):
-            with self.subTest(case=index), mock.patch.multiple(server, **overrides) if overrides else nullcontext():
+            with self.subTest(case=index), more_request_time(), mock.patch.multiple(server, **overrides) if overrides else nullcontext():
                 self.assert_error(code, self.create, raw=raw)
         self.assert_error("DESIGN_REQUIRED", self.create,
                           raw=create_body([("front.png", "image/png", png() + b"\0" * (12 * 1024 * 1024))]))
