@@ -90,7 +90,10 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   fs.writeFileSync(path.join(app.run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "Project management fee and site coordination", tag: null, quantity: null, unit: null }));
   const printed = [];
   const usedFiles = watchFiles(t);
-  const code = await drive(settings, (line) => printed.push(line));
+  const started = performance.now();
+  const timed = [];
+  const note = (line) => timed.push(`${((performance.now() - started) / 1000).toFixed(1)} s  ${line}`);
+  const code = await drive(settings, (line) => { printed.push(line); note(line); }, { wait: (ms) => { note(`waits ${ms} ms`); return new Promise((resolve) => setTimeout(resolve, ms)); } });
   const used = usedFiles();
   const { out, result, row } = outputOf(settings);
   assert.equal(code, 1, "a run with a failed line is not a pass");
@@ -136,4 +139,5 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   assert.deepEqual([result.clean_up.ok, result.clean_up.left, result.clean_up.missing_by_this_run, result.clean_up.still_there], [true, [], [], []]);
   assert.deepEqual(await app.everything(), before, "something staff had is not as it was");
   assertNothingPrivate(out, settings, printed);
+  for (const line of timed) t.diagnostic(line);
 });
