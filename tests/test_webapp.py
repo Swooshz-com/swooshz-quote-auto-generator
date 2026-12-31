@@ -24435,6 +24435,7 @@ async function applyQuoteSessionSnapshot(snapshot) {
 }
 function rememberRestoredQuoteSessionBaseline(sessionId) { rememberedBaseline = sessionId; }
 function showQuoteFlow() { shownQuoteFlow = true; }
+function saySavedQuoteLostFiles() {}
 
 eval([
   "safeQuoteSessionId",
@@ -24573,6 +24574,7 @@ async function applyQuoteSessionSnapshot(snapshot) {
 }
 function rememberRestoredQuoteSessionBaseline() {}
 function showQuoteFlow() {}
+function saySavedQuoteLostFiles() {}
 
 eval([
   "safeQuoteSessionId",
@@ -25390,7 +25392,7 @@ eval([
   "acknowledgePricingReviewInDraft",
   "recoveryWorkIsOpen",
   "buildRecoverySnapshot",
-  "saveSessionState",
+  "saveSessionState", "keepSessionFiles",
 ].map(extractFunction).join("\n"));
 
 saveSessionState();
@@ -29671,7 +29673,7 @@ const basisChatBrowserSnapshot = () => null;
 // Retain production validation and null handling rather than an identity adapter.
 required.push("normalizeActiveJob", "activeJobMaxAgeMs");
 if (scenario.originalBoundary) required.push("clearActiveJob", "activeJobBrowserSnapshot");
-if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "quoteWorkflowStage", "exchangeRatesByKey", "buildSessionSnapshot");
+if (scenario.originalBoundary || scenario.path === "duplicate") required.push("saveSessionState", "keepSessionFiles", "quoteWorkflowStage", "exchangeRatesByKey", "buildSessionSnapshot");
 if (scenario.path === "duplicate") required.push(
   "quoteSessionSnapshotForRestoration",
   "applyQuoteSessionSnapshot", "renderQuoteStepContents", "forgetQuoteErrors", "activeJobBrowserSnapshot", "mergeDashboardDraftImagesWithAvailablePayloads",
