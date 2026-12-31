@@ -467,7 +467,8 @@ async function pictured(checks) {
   await flow.excel();
   checks.expect(byName("generate"), named, "the Excel while the pictures are on their way");
   await flow.revise("vinyl", "Make it thicker", { text: "sqm synthetic vinyl floor finish, thicker", tag: null, quantity: 8, unit: "sqm" });
-  checks.expect(byName("basis_chat"), named, "a Re while the pictures are on their way");
+  // A Re names its pictures only, here or not (#429).
+  checks.expect(sent.filter((body) => body.type === "basis_chat").map((body) => body.payload.images.map((image) => Object.keys(image))), [Array(4).fill(["name", "type"])], "a Re while the pictures are on their way");
   await flow.analyseAgain(DRAFT);
   checks.expect(byName("draft"), named, "an analysis while the pictures are on their way");
   checks.expect(sent.filter((body) => "draft_files" in body).length, 0, "a save while the pictures are on their way sends a file list");

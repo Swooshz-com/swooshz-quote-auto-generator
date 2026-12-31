@@ -646,8 +646,11 @@ async function lifecycleCases() {
       setTimeout: (fn) => fn(),
     };
     c.handleGenerate = async () => { throw Error("fresh PDF must not regenerate"); };
+    c.generationLoadingModalOptions = () => ({});
+    // What the server says of the PDF has its own browser test (scripts/playwright-current-files.mjs); here it is as made now.
+    c.askForFileAsMadeNow = async () => ({ answered: true, asMadeNow: true });
     const event = { preventDefault() {} };
-    const freshClick = c.handleViewPdf(event);
+    await c.handleViewPdf(event);
     assert.equal(elements.excelGeneratingTitle.textContent, "PDF ready");
     assert.equal(elements.excelGeneratingMessage.textContent, "Your PDF is ready. Click Open PDF to view it in a new tab.");
     assert.equal(elements.excelGeneratingActionButton.textContent, "Open PDF");
@@ -655,7 +658,6 @@ async function lifecycleCases() {
     assert(!elements.excelGeneratingModal.hidden && elements.excelGeneratingSpinner.hidden);
     assert.equal(state.restorableOverlay, "pdf_ready");
     assert.equal(openedUrls.length, 0, "Saved reuse shows the site's ready screen without opening a tab");
-    await freshClick;
     c.downloadFileIsFresh = () => true;
     state.downloadFile = { url: "/api/synthetic.xlsx" };
     for (const viewPdf of [false, true, false, true, false, true]) {
@@ -674,7 +676,6 @@ async function lifecycleCases() {
     assert.deepEqual(openedUrls, [state.pdfFile.url], "Open PDF opens synchronously within its button click");
     assert(elements.excelGeneratingModal.hidden);
     openedUrls.length = 0;
-    c.generationLoadingModalOptions = () => ({});
     state.pdfFileRevision = 4;
 
     // All unsuccessful paths stop loading without opening a tab or offering stale files.
