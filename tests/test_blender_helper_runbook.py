@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
@@ -97,6 +98,31 @@ class LiveComposeCheckTests(unittest.TestCase):
                 code, said = self.check(text)
                 self.assertEqual(code, 1)
                 self.assertIn(words, said)
+
+    def test_a_file_that_cannot_be_read_is_told_with_its_line_and_the_reason(self) -> None:
+        right = with_helper_lines(LIVE_COMPOSE)
+        where = {line.strip(): number for number, line in enumerate(right.splitlines(), 1)}
+        address, name = f'ipv4_address: "{LIVE.app}"', f'name: "{LIVE.network}"'
+        for label, text, line, reason in (
+            ("a wrong indent", right.replace("      blender-helper:\n", "       blender-helper:\n", 1).replace(f"        {address}", f"      {address}"),
+             where[address], "unexpected indentation"),
+            ("a missing space", right.replace("ipv4_address: ", "ipv4_address:"), where[address], "expected 'key: value'"),
+            ("a tab", right.replace("    image", "\timage"), 4, "tab indentation"),
+            ("lines in one row", right.replace("  quote-internal:", "  quote-internal: {}"), 3, "unsupported YAML value"),
+            ("an open quote", right.replace(name, name[:-1]), where[name], "unterminated double-quoted string"),
+            ("a bad escape", right.replace(name, name.replace("sqag", "\\q")), where[name], "double-quoted string that cannot be read"),
+            ("the same name twice", right + "services:\n", len(right.splitlines()) + 1, "duplicate key 'services'"),
+            ("a first line too far in", " a: 1\n" + right, 3, "less indented than the first line"),
+            ("a mark at the front", "\ufeff" + right, 1, "expected 'key: value'"),
+            ("Windows line ends", right.replace("    image", "\timage").replace("\n", "\r\n"), 4, "tab indentation"),
+            ("not text", right.encode() + b"\xff\n", len(right.splitlines()) + 1, "not UTF-8 text"),
+        ):
+            with self.subTest(label):
+                code, said = self.check(text)
+                self.assertEqual(code, 1)
+                self.assertIn(f"live's compose file cannot be read: line {line}: {reason}", json.loads(said)["errors"][0])
+        (error,) = json.loads(self.check(None)[1])["errors"]
+        self.assertRegex(error, r"cannot be read: (?!line)\w+ \w+")  # the system's own reason, such as "No such file"
 
     def test_the_runbook_asks_it_before_the_push_and_looks_at_the_server_before_the_deploy(self) -> None:
         step = between("**8.3 Switch live**", "**8.4 Pass B")

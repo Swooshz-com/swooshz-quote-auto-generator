@@ -69,7 +69,10 @@ SYNTHETIC_EMAIL_RE = re.compile(r"^[a-z0-9._-]+@example\.com$")
 
 
 class MiniYamlError(Exception):
-    pass
+    """Text the reader below does not take. Its words name the line, as an editor counts them, and the reason."""
+
+    def __init__(self, line: int, reason: str) -> None:
+        super().__init__(f"line {line}: {reason}")
 
 
 class HelperInstance(NamedTuple):
@@ -110,20 +113,23 @@ def _strip_comment(line: str) -> str:
     return line.rstrip()
 
 
-def _scalar(text: str) -> Any:
+def _scalar(text: str, line: int) -> Any:
     text = text.strip()
     if text.startswith('"'):
         if not text.endswith('"') or len(text) < 2:
-            raise MiniYamlError("unterminated double-quoted string")
-        return json.loads(text)
+            raise MiniYamlError(line, "unterminated double-quoted string")
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as exc:  # its own place is one in this value, not in the file
+            raise MiniYamlError(line, f"double-quoted string that cannot be read: {exc.msg}") from None
     if text.startswith("'"):
         if not text.endswith("'") or len(text) < 2:
-            raise MiniYamlError("unterminated single-quoted string")
+            raise MiniYamlError(line, "unterminated single-quoted string")
         return text[1:-1].replace("''", "'")
     if text in {"", "~", "null"}:
         return None
     if text[0] in "{[&*|>!%@`":
-        raise MiniYamlError(f"unsupported YAML value: {text[:30]!r}")
+        raise MiniYamlError(line, f"unsupported YAML value: {text[:30]!r}")
     return text
 
 
@@ -135,17 +141,17 @@ def parse_mini_yaml(text: str) -> Any:
     is refused so the checker never guesses.
     """
 
-    lines: list[tuple[int, str]] = []
-    for raw in text.splitlines():
+    lines: list[tuple[int, str, int]] = []
+    for number, raw in enumerate(text.splitlines(), 1):
         if "\t" in raw[: len(raw) - len(raw.lstrip())]:
-            raise MiniYamlError("tab indentation is not supported")
+            raise MiniYamlError(number, "tab indentation is not supported")
         stripped = _strip_comment(raw)
         if not stripped.strip():
             continue
         content = stripped.strip()
         if content[0] in "{[&*|>!" or content.startswith("- {") or content.startswith("- ["):
-            raise MiniYamlError(f"unsupported YAML construct: {content[:30]!r}")
-        lines.append((len(stripped) - len(stripped.lstrip(" ")), content))
+            raise MiniYamlError(number, f"unsupported YAML construct: {content[:30]!r}")
+        lines.append((len(stripped) - len(stripped.lstrip(" ")), content, number))
 
     def parse_block(index: int, indent: int) -> tuple[Any, int]:
         if index >= len(lines):
@@ -153,26 +159,26 @@ def parse_mini_yaml(text: str) -> Any:
         is_list = lines[index][1].startswith("- ") or lines[index][1] == "-"
         result: Any = [] if is_list else {}
         while index < len(lines):
-            line_indent, content = lines[index]
+            line_indent, content, number = lines[index]
             if line_indent < indent:
                 break
             if line_indent > indent:
-                raise MiniYamlError(f"unexpected indentation at {content[:30]!r}")
+                raise MiniYamlError(number, f"unexpected indentation at {content[:30]!r}")
             if is_list:
                 if not content.startswith("- "):
-                    raise MiniYamlError(f"expected a list item at {content[:30]!r}")
+                    raise MiniYamlError(number, f"expected a list item at {content[:30]!r}")
                 item = content[2:].strip()
                 if re.match(r"^[A-Za-z0-9_.-]+:(\s|$)", item) and not item.startswith(("'", '"')):
-                    raise MiniYamlError("lists of mappings are not supported")
-                result.append(_scalar(item))
+                    raise MiniYamlError(number, "lists of mappings are not supported")
+                result.append(_scalar(item, number))
                 index += 1
                 continue
             match = re.match(r'^("(?:[^"\\]|\\.)*"|[A-Za-z0-9_.-]+):(?:\s+(.*))?$', content)
             if not match:
-                raise MiniYamlError(f"expected 'key: value' at {content[:30]!r}")
-            key = _scalar(match.group(1))
+                raise MiniYamlError(number, f"expected 'key: value' at {content[:30]!r}")
+            key = _scalar(match.group(1), number)
             if key in result:
-                raise MiniYamlError(f"duplicate key {key!r}")
+                raise MiniYamlError(number, f"duplicate key {key!r}")
             rest = match.group(2)
             index += 1
             if rest is None or rest == "":
@@ -183,14 +189,14 @@ def parse_mini_yaml(text: str) -> Any:
                 else:
                     result[key] = None
             else:
-                result[key] = _scalar(rest)
+                result[key] = _scalar(rest, number)
         return result, index
 
     if not lines:
         return {}
     parsed, end = parse_block(0, lines[0][0])
     if end != len(lines):
-        raise MiniYamlError("could not parse the whole file")
+        raise MiniYamlError(lines[end][2], "less indented than the first line")
     return parsed
 
 
@@ -323,8 +329,13 @@ def check_live_compose(path: Path) -> list[str]:
     helper = read_helper_instances(ROOT / HELPER_INSTANCES)["live"]
     try:
         compose = parse_mini_yaml(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError, MiniYamlError) as exc:
-        return [f"live's compose file cannot be read: {type(exc).__name__}"]
+    # The file holds no secret, so its line can be shown: at night a bare "cannot be read" is taken for a wrong path.
+    except UnicodeDecodeError as exc:
+        return [f"live's compose file cannot be read: line {exc.object.count(b'\n', 0, exc.start) + 1}: not UTF-8 text"]
+    except OSError as exc:
+        return [f"live's compose file cannot be read: {exc.strerror or type(exc).__name__}"]
+    except MiniYamlError as exc:
+        return [f"live's compose file cannot be read: {exc}"]
     services = compose.get("services") if isinstance(compose, dict) else None
     app = services.get(helper.service) if isinstance(services, dict) else None
     if not isinstance(app, dict):
