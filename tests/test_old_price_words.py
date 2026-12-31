@@ -30,6 +30,15 @@ LISTED = [PLATFORM, GLASS, item("wood", "sqm 木板", "sqm"), item("wooden", "sq
           item("garden-arch", "nos. garden arch", families=["arch"]), item("screen", "nos. LED screen on stand", families=["mobile_stand"])]
 
 
+# The app's search stops after a second, on purpose. A test that expects the words is not about that, so it gives the search
+# more than any computer needs; test_the_time_is_one_limit_for_all_lines_and_no_word_is_guessed_after_it keeps the second.
+ENOUGH_SECONDS = 600
+
+
+def search_time(seconds):
+    return mock.patch.object(webapp, "CLASHING_WORDS_MAX_SECONDS", seconds)
+
+
 class OldPriceWordsTest(unittest.TestCase):
     def words(self, text, selected):
         evidence = CatalogEvidence(LISTED)
@@ -84,7 +93,9 @@ class OldPriceWordsTest(unittest.TestCase):
         refusals = [{"source_basis_line_id": row_id, "status": "refused", "reason": "unit_review_required" if row_id == "other-reason" else "contradiction"}
                     for row_id in lines]
         selections = [{"source_basis_line_id": row_id, "catalog_item_id": selected["id"]} for row_id, (selected, _text, _description) in lines.items()]
-        self.assertEqual(webapp.refused_reinclusion_words(refusals, selections, draft, {entry["id"]: entry for entry in LISTED}), {
+        with search_time(ENOUGH_SECONDS):
+            named = webapp.refused_reinclusion_words(refusals, selections, draft, {entry["id"]: entry for entry in LISTED})
+        self.assertEqual(named, {
             "by-line": {"item": PLATFORM["description"], "words": ["wooden"]},
             "by-row": {"item": STOOL["description"], "words": ["black"]},
         })
@@ -98,7 +109,7 @@ class OldPriceWordsTest(unittest.TestCase):
             return clock[0]
 
         with mock.patch.object(webapp.time, "monotonic", tick):
-            named = refused_words({row_id: (STOOL, text) for row_id, text in lines.items()}, LISTED)
+            named = refused_words({row_id: (STOOL, text) for row_id, text in lines.items()}, LISTED, seconds=webapp.CLASHING_WORDS_MAX_SECONDS)
         self.assertEqual(list(named), list(lines)[:len(named)])
         self.assertGreater(len(named), 0)
         self.assertLess(len(named), 100)
@@ -132,14 +143,34 @@ def read_by_the_server(names):
     return webapp.pricing_catalog_runtime_lookup({"items": [item(key, name, webapp.normalize_pricing_unit(webapp.infer_unit_prefix(name))) for key, name in names.items()]})
 
 
-def refused_words(lines, items):
+def refused_words(lines, items, seconds=ENOUGH_SECONDS):
     """What the refused Confirm answers for these lines, by id, each with its item and text."""
     draft = {"lineItems": [{"source_basis_line_id": row_id, "description": selected["description"]} for row_id, (selected, _text) in lines.items()],
              "quoteBasisSections": [{"id": "synthetic", "lines": [{"id": row_id, "text": text} for row_id, (_item, text) in lines.items()]}]}
-    return webapp.refused_reinclusion_words(
-        [{"source_basis_line_id": row_id, "status": "refused", "reason": "contradiction"} for row_id in lines],
-        [{"source_basis_line_id": row_id, "catalog_item_id": selected["id"]} for row_id, (selected, _text) in lines.items()],
-        draft, {entry["id"]: entry for entry in items})
+    with search_time(seconds):
+        return webapp.refused_reinclusion_words(
+            [{"source_basis_line_id": row_id, "status": "refused", "reason": "contradiction"} for row_id in lines],
+            [{"source_basis_line_id": row_id, "catalog_item_id": selected["id"]} for row_id, (selected, _text) in lines.items()],
+            draft, {entry["id"]: entry for entry in items})
+
+
+class SlowComputerTest(unittest.TestCase):
+    """The words are the same on a computer that takes a second for each question the search asks."""
+
+    def setUp(self):
+        clock = iter(range(1_000_000))
+        patched = mock.patch.object(webapp.time, "monotonic", lambda: float(next(clock)))
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_the_words_of_each_line_are_found(self):
+        OldPriceWordsTest("test_each_refused_line_gets_its_own_item_and_words").debug()
+
+    def test_exactly_the_words_at_fault_are_found(self):
+        for name in ("test_the_answer_names_exactly_the_words_at_fault", "test_the_word_is_named_where_the_lines_own_words_clash_too",
+                     "test_a_link_word_in_another_items_name_is_not_named", "test_the_lists_own_reading_of_its_names"):
+            with self.subTest(name):
+                WordsAtFaultTest(name).debug()
 
 
 class WordsAtFaultTest(unittest.TestCase):
@@ -247,8 +278,7 @@ class WordsAtFaultTest(unittest.TestCase):
             text = f"[ {selected['description']} ] - {detail}"
             if catalog_line_contradicts_item(text, selected, catalog_items=evidence):
                 lines[f"line-{number}"], details[f"line-{number}"] = (selected, text), detail
-        with mock.patch.object(webapp, "CLASHING_WORDS_MAX_SECONDS", 600, create=True):
-            named = refused_words(lines, self.LINKING_LOOKUP.values())
+        named = refused_words(lines, self.LINKING_LOOKUP.values())
         for row_id, found in ((row_id, entry["words"]) for row_id, entry in named.items()):
             selected, text = lines[row_id]
             own = evidence.row(selected).inference_tokens

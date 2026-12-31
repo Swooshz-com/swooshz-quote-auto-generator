@@ -21,6 +21,7 @@ from unittest import mock
 
 from tests import test_ai_basis_chat_stress as chat
 from tests import test_quote_line_decisions as lines
+from tests import test_quote_template_storage as templates
 from tests import test_webapp as existing
 from tests.gateway_test_support import install_mock_responses_transport, json_response, revise_line_reply
 from tests.test_pricing_reference_storage import REFERENCE_ID, pricing_reference
@@ -31,6 +32,7 @@ REFERENCE_ROUTE = "/api/settings/pricing-references"
 IMPORT_ROUTE = REFERENCE_ROUTE + "/import-preview"
 TEMPLATE_ROUTE = f"{REFERENCE_ROUTE}/{REFERENCE_ID}/quote-template"
 PROFILE_ROUTE = "/api/settings/profiles"
+QUOTE_TEMPLATES_ROUTE = "/api/settings/quote-templates"
 IMPORTED_ROW = {
     "section": "Synthetic structures", "description": "Synthetic panel", "unit_hint": "sqm", "internal_cost": 50,
     "markup_multiplier": 1.7, "remarks": [], "aliases": [], "category_order": 1, "item_order": 1,
@@ -361,27 +363,32 @@ class ActivityRecordRefusalTest(unittest.TestCase):
     # A save the database takes back at its commit, and a start that is refused.
 
     @contextlib.contextmanager
-    def failing_commit(self, table):
-        """The database itself refuses the first commit after a write to the table."""
-        connect, wrote, refused = s.sqlite_storage_connection, [], []
+    def failing_commit(self, table, *, stored=False):
+        """The database itself refuses the first commit after a write to the table. With `stored` it takes that commit
+        and is lost right after it: the open connection does nothing more and no new one is made."""
+        connect, wrote, commits = s.sqlite_storage_connection, [], []
 
         def decide(action, name, *_names):
+            if commits and stored:
+                return sqlite3.SQLITE_DENY
             if action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE) and name == table:
                 wrote.append(name)
-            if action == sqlite3.SQLITE_TRANSACTION and name == "COMMIT" and wrote and not refused:
-                refused.append(name)
-                return sqlite3.SQLITE_DENY
+            if action == sqlite3.SQLITE_TRANSACTION and name == "COMMIT" and wrote and not commits:
+                commits.append(name)
+                return sqlite3.SQLITE_OK if stored else sqlite3.SQLITE_DENY
             return sqlite3.SQLITE_OK
 
         @contextlib.contextmanager
         def watched(url):
+            if commits and stored:
+                raise sqlite3.OperationalError(PRIVATE)
             with connect(url) as connection:
                 connection.set_authorizer(decide)
                 yield connection
 
         with mock.patch.object(s, "sqlite_storage_connection", watched):
             yield
-        self.assertEqual(refused, ["COMMIT"])
+        self.assertEqual(commits, ["COMMIT"])
 
     def assert_logged_as(self, save, error_reference):
         """The line in the log file for this reference names the save and the kind of fault."""
@@ -393,14 +400,17 @@ class ActivityRecordRefusalTest(unittest.TestCase):
         self.assertIn(save, [place.split(":")[1] for place in entry["failure_site"]])
 
     def settings_saves(self):
-        """Saves of profiles and pricing references by name: the table, the method the log names, and a request made
-        from what is stored now."""
+        """Saves of profiles, pricing references and quote templates by name: the table, the method the log names, and a
+        request made from what is stored now."""
         call = self.backend.call
         profile = {"id": "synthetic-profile", "display_name": "Synthetic profile", "company": {"name": "Synthetic company"}}
         self.assertEqual(call("POST", REFERENCE_ROUTE, {**pricing_reference(10), "source": "company"})[0], 200)
         status, body = call("POST", PROFILE_ROUTE, {**profile, "operation": "create"})
         self.assertEqual(status, 200, body)
         self.profile_id = profile["id"] = body["profile"]["id"]
+        status, body = call("POST", QUOTE_TEMPLATES_ROUTE, {"definition": templates.definition("Synthetic template")})
+        self.assertEqual(status, 200, body)
+        self.template_id = body["template"]["id"]
 
         def change_profile(**change):
             [[stored]] = self.sql(f"select payload_json from sqag_profiles where profile_id = '{profile['id']}'")
@@ -411,6 +421,11 @@ class ActivityRecordRefusalTest(unittest.TestCase):
             return REFERENCE_ROUTE, {**pricing_reference(20), "source": "company", "update_existing": True,
                                      "editing_reference_id": REFERENCE_ID, "save_revision": opened["save_revision"]}
 
+        def changed_template():
+            [[save_number]] = self.sql(f"select save_number from sqag_quote_templates where template_id = '{self.template_id}'")
+            return f"{QUOTE_TEMPLATES_ROUTE}/{self.template_id}", {
+                "definition": templates.definition(f"Synthetic change {save_number}"), "save_number": save_number}
+
         return {
             "profile": ("sqag_profiles", "_write_profile", lambda: change_profile(operation="update", display_name="Synthetic new name")),
             "profile access": ("sqag_profiles", "change_profile_access", lambda: change_profile(operation="access", access={
@@ -418,11 +433,16 @@ class ActivityRecordRefusalTest(unittest.TestCase):
             "pricing reference": ("sqag_pricing_references", "save_pricing_reference", reference),
             "template choice": ("sqag_pricing_references", "set_pricing_reference_quote_template", lambda: (
                 TEMPLATE_ROUTE, {"source": "company", "quote_template_id": "standard"})),
+            "new template": ("sqag_quote_templates", "create", lambda: (
+                QUOTE_TEMPLATES_ROUTE, {"definition": templates.definition("Synthetic new template")})),
+            "changed template": ("sqag_quote_templates", "update", changed_template),
+            "default template": ("sqag_quote_templates", "set_default", lambda: (
+                QUOTE_TEMPLATES_ROUTE + "/default", {"template_id": self.template_id})),
         }
 
-    def test_a_profile_or_pricing_reference_save_that_fails_at_its_commit_is_answered_and_not_stored(self):
-        """The saves of profiles and pricing references say so in the same words (#306, row 73), and the log says which
-        save it was. Two of them store in their own way for each place the files can be kept."""
+    def test_a_profile_pricing_reference_or_template_save_that_fails_at_its_commit_is_answered_and_not_stored(self):
+        """The saves of profiles, pricing references and quote templates say so in the same words (#306, rows 73 and
+        76), and the log says which save it was. Two of them store in their own way for each place the files can be kept."""
         for files, saves in (("object", None), ("database", ("profile", "pricing reference"))):
             with self.app() as backend, mock.patch.dict(os.environ, {"SQAG_ARTIFACT_STORAGE_MODE": files}):
                 requests = self.settings_saves()
@@ -442,6 +462,26 @@ class ActivityRecordRefusalTest(unittest.TestCase):
                         status, answer = backend.call("POST", route, body)
                         self.assertEqual((status, answer["status"]), (200, "saved"), answer)
 
+    def test_a_template_stored_just_before_the_database_is_lost_is_answered_saved(self):
+        """Nothing is read between the commit and the answer (#306, row 75)."""
+        with self.app() as backend:
+            requests = self.settings_saves()
+            for save, is_default in (("new template", False), ("changed template", False), ("changed template", True)):
+                with self.subTest(save=save, is_default=is_default):
+                    if is_default:
+                        self.assertEqual(backend.call("POST", *requests["default template"][2]())[0], 200)
+                    table, _method, request = requests[save]
+                    route, body = request()
+                    with self.failing_commit(table, stored=True):
+                        status, answer = backend.call("POST", route, body)
+                    self.assertEqual((status, answer["status"]), (200, "saved"), answer)
+                    self.assertIs(answer["template"]["is_default"], is_default)
+                    # Once the database is back, the list has it once, exactly as answered.
+                    listed = [{key: template[key] for key in answer["template"]}
+                              for template in backend.call("GET", QUOTE_TEMPLATES_ROUTE)[1]["templates"]
+                              if template["name"] == body["definition"]["name"]]
+                    self.assertEqual(listed, [answer["template"]])
+
     def test_a_profile_save_that_fails_at_its_commit_without_a_file_store_is_the_same_refusal(self):
         """The storage itself: a hosted app without a file store refuses a settings save before it gets here."""
         with self.app() as backend, mock.patch.dict(os.environ, {"SQAG_ARTIFACT_STORAGE_MODE": "local"}):
@@ -453,11 +493,25 @@ class ActivityRecordRefusalTest(unittest.TestCase):
 
     def test_a_fault_in_our_own_code_is_not_called_a_storage_fault(self):
         with self.app() as backend:
-            self.settings_saves()
+            requests = self.settings_saves()
             with mock.patch.object(s.DatabaseSqagStorage, "_execute_upsert_payload", side_effect=KeyError(PRIVATE)), \
                     self.assertRaises(KeyError):
                 backend.fixture.storage.change_profile_access(
                     self.profile_id, {"version": 1, "owner_user_id": None, "visibility": "shared"}, revision=1)
+            for save in ("new template", "changed template", "default template"):
+                with self.subTest(save=save):
+                    table, _method, request = requests[save]
+                    route, body = request()
+                    stored = self.sql(f"select * from {table}")
+                    self.log.reset_mock()
+                    with mock.patch.object(s.QuoteTemplateStore, "_lock_workspace", side_effect=RuntimeError(PRIVATE)):
+                        status, answer = backend.call("POST", route, body)
+                    self.assertEqual((status, answer["status"]), (500, "failed"), answer)
+                    [entry] = self.logged("server_error")
+                    self.assertEqual((entry["reason"], entry["error_type"], entry["error_reference"]),
+                                     ("quote_template_request_failed", "RuntimeError", answer["error_reference"]))
+                    self.assertNotIn(PRIVATE, json.dumps([answer, entry]))
+                    self.assertEqual(self.sql(f"select * from {table}"), stored)
 
     def start_an_hour_later(self):
         """What main() of a deployed app does, and its words on screen. Nothing listens."""

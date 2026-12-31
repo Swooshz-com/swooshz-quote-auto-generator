@@ -278,7 +278,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Quote could not be saved. Please try again before generating the quote.` | 1 | Its code is added where it is shown |
 | `Quote templates are not available on this server.` | 1 | Information; nothing failed |
 | `Quote templates could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
-| `Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis.` | 1 | Why a button is off, or what to do next; nothing was tried |
+| `Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Reference price could not be confirmed. ...` | 1 | Its code is added where it is shown |
 | `Reference price could not be confirmed. Reopen the saved quote before trying again.` | 1 | Its code is added where it is shown |
 | `Reference price could not be confirmed. Review this row before exporting.` | 1 | Its code is added where it is shown |

@@ -2068,6 +2068,7 @@ const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
 const STEP_BLOCKED_TITLE = "This step is blocked.";
 const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
 const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
+const REFERENCE_FILES_GONE_REASON = "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis.";
 const NO_COMPANY_PROFILE_REASON = "Choose a company profile under Current Profile before starting analysis.";
 // The server knows no such analysis, and this page never heard that it had started: the sign-in ended first or the start
 // never got there, or, rarely, the server started again since and forgot it.
@@ -9474,13 +9475,19 @@ async function startNewQuote() {
 
 // The new quote on this page came from another tab (openClosedTabCopy), which staff did not ask for by name. An empty one is
 // promised only when no other one waits: an open tab keeps its own.
-async function sayNewQuoteWasLeft() {
+async function sayNewQuoteWasLeft(filesGone) {
   const step = state.activeSidePanel;
   let another = false;
   for (const { tabId } of browserTabRecovery.otherTabCopies(newQuoteCopyHasWork)) another = another || await browserTabRecovery.find(tabId) !== "open";
   if (state.activeSidePanel !== step || stepMessagePopup.isOpen()) return;
   renderMessages([`This new quote was left in another tab. ${another ? "Another new quote left the same way opens at the next New Quote."
-    : "To start an empty one, press Dashboard, then New Quote."}`], "warn", { source: "left_new_quote" });
+    : "To start an empty one, press Dashboard, then New Quote."}`, ...filesGone], "warn", { source: "left_new_quote" });
+}
+
+// What a quote on no server says when it opens again without a file it names: the page shows a picture before the browser
+// has it in its store, and one that shuts in between has it nowhere (#390).
+function filesGoneFromNewQuote() {
+  return !state.quoteSessionDraftSaveStarted && state.images.some((image) => !referenceFileHasPayload(image)) ? [REFERENCE_FILES_GONE_REASON] : [];
 }
 
 function resetCurrentQuoteDraftState() {
@@ -19342,7 +19349,7 @@ function startAnalysisBlockReason({ starting = false } = {}) {
   if (state.isGenerating) return "Quotation generation is already running.";
   if (state.isPreparingOutput) return "Output is being prepared.";
   if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_ANALYSIS_REASON;
-  if (!hasReferenceFilesForAnalysis()) return "Reference files from this saved quote are unavailable in this browser. Upload the reference images again before starting analysis.";
+  if (!hasReferenceFilesForAnalysis()) return REFERENCE_FILES_GONE_REASON;
   return customerDetailsBlockReason("Complete Customer details before starting analysis")
     || quoteCompanyDetailsBlockReason("Complete Quote Company details before starting analysis")
     // The server refuses an analysis without one.
@@ -29160,7 +29167,9 @@ async function boot() {
   sayEntryNotKept();
   quoteSaveConflict.noteSize();
   if (newSignIn) saveWorkspaceViewState();
-  if (takenFrom && !state.quoteSessionDraftSaveStarted) await sayNewQuoteWasLeft();
+  const filesGone = filesGoneFromNewQuote();
+  if (takenFrom && !state.quoteSessionDraftSaveStarted) await sayNewQuoteWasLeft(filesGone);
+  else if (filesGone.length && !stepMessagePopup.isOpen()) renderMessages(filesGone, "warn", { source: "left_new_quote" });
 }
 
 // --- quote template model: start ---

@@ -29,6 +29,13 @@ def main() -> int:
     # --storage sqlite keeps quotes with their owners in a database; --storage database is live's own modes on the
     # disposable PostgreSQL service (tests/disposable_database_mode.py); the default is files.
     storage, sys.argv[1:] = parse_storage(sys.argv[1:])
+    # --canonical-catalogue <file> rewrites a synthetic catalogue as the app keeps one, before anything is served from it.
+    if '--canonical-catalogue' in sys.argv:
+        index = sys.argv.index('--canonical-catalogue')
+        catalogue = Path(sys.argv[index + 1])
+        del sys.argv[index:index + 2]
+        catalogue.write_text(json.dumps(webapp.pricing_reference_catalog_payload(
+            json.loads(catalogue.read_text(encoding='utf-8'))), indent=2), encoding='utf-8')
     postgres = None
     if storage == 'database':
         from tests.disposable_database_mode import bootstrap_settings
@@ -165,8 +172,12 @@ def serve(storage: str) -> int:
                 time.sleep(0.05)
         return made
     webapp.subprocess = types.SimpleNamespace(**{**vars(webapp.subprocess), 'run': held_run})
+    # A refused Confirm looks for the words at fault until it has them, so a slow computer finds them too. While this file is
+    # beside the scenario its time is up at once.
+    words_time_is_up = scenario_path.parent / 'words-time-is-up'
     class OwnerUatHandler(HarnessHandler):
         def do_POST(self):
+            webapp.CLASHING_WORDS_MAX_SECONDS = -1 if words_time_is_up.exists() else 600
             webapp.MAX_DRAFT_PDF_PAGES = sys.maxsize if before_page_limit.exists() else page_limit
             vars(webapp).update(amounts)
             for flag, earlier in earlier_amounts.items():

@@ -5,7 +5,7 @@
 // delete buttons show the app's teal outline when Tab reaches them, never for the mouse. Synthetic data, no paid AI.
 // Run some cases: node scripts/playwright-screen-standards.mjs --only=keys
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
-import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
+import { QuoteFlow, cannedDraft, openImportTab, same } from "./lib/quote-flow-steps.mjs";
 
 const run = new SyntheticQuoteRun("screen-standards");
 const only = process.argv.find((arg) => arg.startsWith("--only="))?.slice(7).split(",");
@@ -204,7 +204,7 @@ const cases = {
     await page.locator("#pricingReferenceTableCloseButton").click();
 
     // An empty file is refused in a message over the window: its X is the stop after the window's last control.
-    await page.locator("#pricingReferenceImportTab").click();
+    await openImportTab(page);
     await page.locator("#pricingReferenceFile").setInputFiles({ name: "empty.csv", mimeType: "text/csv", buffer: Buffer.from("") });
     await page.locator("#stepMessagePopup.is-error").waitFor({ state: "visible", timeout: 10000 });
     await page.locator("#pricingReferenceCloseButton").focus();

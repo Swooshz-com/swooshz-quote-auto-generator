@@ -1,10 +1,12 @@
 """What sending every change on a saved quote must not cost, in the real UI (#209 row 30). Synthetic data, no paid AI."""
 import unittest
 
-from tests.test_saved_changes_browser import part
+from tests.browser_parts_support import BrowserParts, part
 
 
-class SavedChangesLimitsBrowserTest(unittest.TestCase):
+class SavedChangesLimitsBrowserTest(BrowserParts, unittest.TestCase):
+    script = 'playwright-saved-changes.mjs'
+
     test_a_refused_save_loses_nothing_and_is_said_at_most_once = part('refusals')
     test_a_quote_nobody_changed_sends_nothing = part('quiet')
     test_nothing_is_sent_while_confirm_or_re_runs = part('busy')
