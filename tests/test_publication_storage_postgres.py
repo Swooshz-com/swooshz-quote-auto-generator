@@ -7,6 +7,7 @@ import threading
 import unittest
 from unittest import mock
 
+from tests import test_quote_page_saves as page_saves
 from tests import test_runtime_privilege_contract as runtime
 from tests.publication_storage_support import PublicationStorageCases
 from tests.publication_storage_support import s
@@ -25,6 +26,14 @@ class PublicationStoragePostgresTest(PublicationStorageCases, unittest.TestCase)
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         self.database_url = runtime.safe_postgres_url("sqag_runtime", fixture.database_name)
+
+    def test_a_save_that_lands_as_the_quote_is_read_is_told_with_the_quote_it_made(self):
+        # tests/test_quote_page_saves.py asks the same of local files and SQLite.
+        with self.case("memory"):
+            backend = page_saves.lines.DatabaseBackend(self)
+            backend.fixture = self
+            told, newer = page_saves.QuotePageSavesTest().told_as_a_save_lands(backend, "quote-own-meanwhile", page_saves.PAGE)
+            self.assertEqual(told, {"arrived": newer, "wrote_last": newer}, "told of another quote than the one sent")
 
     def test_concurrent_publication_save_and_delete_use_real_database_locks(self):
         for adapter in ("memory", "s3"):
