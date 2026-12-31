@@ -12,6 +12,10 @@ Fails when:
 - the compose file holds anything but the one app service (no storage or
   other third-party container), publishes a host port, mounts a volume or
   host path, or loads an env file;
+- an app does not join the network of its own Blender helper, at the address
+  deploy/blender-helper/instances.txt gives it, or joins any other network;
+- a test helper, its network or its key is not in the map, or the map does not
+  say that it needs the owner's own OK;
 - storage is not the map's rehearsal-only bucket, or the bucket has no
   clear step;
 - the production guard does not list live's default-branch endpoint, its
@@ -28,7 +32,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,11 +62,37 @@ LITERAL_SOURCES = {"compose", "compose_synthetic"}
 AI_KEY_ENV = "OPENROUTER_API_KEY"
 AI_KEY_WORDS = "the saved key the owner's OK for this release names"
 KEPT_KINDS = {"credential_store_entry", "r2_bucket"}
+HELPER_INSTANCES = "deploy/blender-helper/instances.txt"
+HELPER_NETWORK_KEY = "blender-helper"  # what both compose files call the network inside the file
+HELPER_APPROVAL = "The owner's own OK for this run. The standing OK for the rehearsal's resources does not cover it (INT-SQAG-202612310007)."
 SYNTHETIC_EMAIL_RE = re.compile(r"^[a-z0-9._-]+@example\.com$")
 
 
 class MiniYamlError(Exception):
     pass
+
+
+class HelperInstance(NamedTuple):
+    """One Blender helper a server may run: a line of deploy/blender-helper/instances.txt."""
+
+    name: str
+    subnet: str
+    closed: str
+    helper: str
+    app: str
+    service: str
+
+    @property
+    def network(self) -> str:
+        return f"sqag-blender-helper-{self.name}"  # as scripts/blender_helper_host.sh names it
+
+
+def read_helper_instances(path: Path) -> dict[str, HelperInstance]:
+    """Each helper by its name. A line of another shape is an error, never left out."""
+    rows = [line.split() for line in path.read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")]
+    if any(len(row) != len(HelperInstance._fields) for row in rows):
+        raise ValueError(f"a line of {path.name} does not have {len(HelperInstance._fields)} words")
+    return {row[0]: HelperInstance(*row) for row in rows}
 
 
 def _strip_comment(line: str) -> str:
@@ -259,6 +289,49 @@ def check_resources(data: dict[str, Any]) -> list[str]:
     return errors
 
 
+def check_helper_resources(data: dict[str, Any], helpers: list[HelperInstance]) -> list[str]:
+    """The map names each test helper, its network and its key, and that none of them comes under the standing OK."""
+    errors = []
+    resources = [r for r in data.get("resources") or [] if isinstance(r, dict)]
+    listed = {(r.get("kind"), r.get("name")) for r in resources}
+    for helper in helpers:
+        for kind, name in (
+            ("blender_helper", helper.network),
+            ("docker_network", helper.network),
+            ("generated_secrets", f"SQAG_BLENDER_HELPER_URL and SQAG_BLENDER_HELPER_SIGNING_KEY on {helper.service}"),
+        ):
+            if (kind, name) not in listed:
+                errors.append(f"resources must list the {kind} {name!r}")
+    for resource in resources:
+        if "blender" in str(resource.get("name") or "").lower() and resource.get("approval") != HELPER_APPROVAL:
+            errors.append(f"resource {resource.get('id')} approval must read {HELPER_APPROVAL!r}")
+    return errors
+
+
+def check_helper_network(label: str, compose: dict[str, Any], app: dict[str, Any], helper: HelperInstance) -> list[str]:
+    """The app joins its own helper's network, made outside the compose file, at its own address, and no other."""
+    errors = []
+    if app.get("networks") != {HELPER_NETWORK_KEY: {"ipv4_address": helper.app}}:
+        errors.append(f"{label} service {helper.service} must join one network, {helper.network}, with the ipv4_address {helper.app} and nothing else")
+    if compose.get("networks") != {HELPER_NETWORK_KEY: {"external": "true", "name": helper.network}}:
+        errors.append(f"{label} must name one network, {helper.network}, with external: true and nothing else")
+    return errors
+
+
+def check_live_compose(path: Path) -> list[str]:
+    """Live's own compose file, which is on the branch deployment/internal, has the network lines of live's helper."""
+    helper = read_helper_instances(ROOT / HELPER_INSTANCES)["live"]
+    try:
+        compose = parse_mini_yaml(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, MiniYamlError) as exc:
+        return [f"live's compose file cannot be read: {type(exc).__name__}"]
+    services = compose.get("services") if isinstance(compose, dict) else None
+    app = services.get(helper.service) if isinstance(services, dict) else None
+    if not isinstance(app, dict):
+        return [f"live's compose file has no service {helper.service}"]
+    return check_helper_network("live", compose, app, helper)
+
+
 BRANCH_CREATE_STEPS = (
     ("public.sqag_schema_migrations", "copy live's migration ledger rows into the branch"),
     ("GRANT sqag_migrator TO neondb_owner", "grant sqag_migrator to neondb_owner on the branch"),
@@ -395,7 +468,7 @@ def check_env_sources(data: dict[str, Any], settings: dict[str, Any], app_env: d
     return errors
 
 
-def check_compose(data: dict[str, Any], compose: dict[str, Any], compose_text: str) -> tuple[list[str], dict[str, Any]]:
+def check_compose(data: dict[str, Any], compose: dict[str, Any], compose_text: str, helpers: dict[str, HelperInstance]) -> tuple[list[str], dict[str, Any]]:
     errors: list[str] = []
     services = compose.get("services") if isinstance(compose, dict) else None
     if not isinstance(services, dict):
@@ -411,10 +484,12 @@ def check_compose(data: dict[str, Any], compose: dict[str, Any], compose_text: s
             errors.append(f"compose file refers to live name {name}")
     app = services.get(app_name) if isinstance(services.get(app_name), dict) else {}
     for forbidden in (
-        "ports", "env_file", "privileged", "cap_add", "devices", "pid", "ipc", "network_mode", "networks", "volumes", "build",
+        "ports", "env_file", "privileged", "cap_add", "devices", "pid", "ipc", "network_mode", "volumes", "build",
     ):
         if forbidden in app:
             errors.append(f"service {app_name} must not set {forbidden}")
+    if app_name in helpers:
+        errors += check_helper_network("compose", compose, app, helpers[app_name])
     image = str(app.get("image") or "")
     match = INTERPOLATION_RE.match(image)
     if not match or match.group(1) != "REHEARSAL_IMAGE_ID":
@@ -465,10 +540,11 @@ LIVE_COPY_RUN_NAMES = (
 )
 
 
-def check_live_copy(data: dict[str, Any], base: Path, compose: dict[str, Any]) -> list[str]:
+def check_live_copy(data: dict[str, Any], base: Path, compose: dict[str, Any], helpers: dict[str, HelperInstance]) -> list[str]:
     """Pass A's app (the candidate on a copy of live data) keeps the rehearsal
     app's exact shape: the same service settings and env, except the four
-    identity names a copy of live data needs, which are run values only."""
+    identity names a copy of live data needs, which are run values only, and
+    the network, which is that of its own Blender helper."""
     live_copy = data.get("live_copy")
     if not isinstance(live_copy, dict):
         return ["live_copy must describe Pass A's app (compose, app_service, run_names, run_values)"]
@@ -506,8 +582,11 @@ def check_live_copy(data: dict[str, Any], base: Path, compose: dict[str, Any]) -
     if set(copy_compose) != set(compose):
         errors.append("live_copy compose must have the same top-level keys as the rehearsal compose")
     app = services[name] if isinstance(services[name], dict) else {}
-    if {k: v for k, v in app.items() if k != "environment"} != {k: v for k, v in rehearsal.items() if k != "environment"}:
+    own = ("environment", "networks")
+    if {k: v for k, v in app.items() if k not in own} != {k: v for k, v in rehearsal.items() if k not in own}:
         errors.append("live_copy service settings must equal the rehearsal service's (image input, pull policy, limits, health check)")
+    if name in helpers:
+        errors += check_helper_network("live_copy compose", copy_compose, app, helpers[name])
     env = app.get("environment") if isinstance(app.get("environment"), dict) else {}
     base_env = rehearsal.get("environment") if isinstance(rehearsal.get("environment"), dict) else {}
     if set(env) != set(base_env) | set(LIVE_COPY_RUN_NAMES):
@@ -586,10 +665,18 @@ def run_checks(map_path: Path) -> list[str]:
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return errors + [f"settings file unreadable: {type(exc).__name__}"]
-    compose_errors, app_env = check_compose(data, compose, compose_text)
+    try:
+        helpers = {helper.service: helper for helper in read_helper_instances(base / HELPER_INSTANCES).values()}
+    except (OSError, ValueError) as exc:
+        return errors + [f"{HELPER_INSTANCES} unreadable: {type(exc).__name__}"]
+    live_copy = data.get("live_copy") if isinstance(data.get("live_copy"), dict) else {}
+    test_apps = [str(section["app_service"]) for section in (data, live_copy) if section.get("app_service")]
+    errors += [f"{HELPER_INSTANCES} has no helper for {name}" for name in test_apps if name not in helpers]
+    errors += check_helper_resources(data, [helpers[name] for name in test_apps if name in helpers])
+    compose_errors, app_env = check_compose(data, compose, compose_text, helpers)
     errors += compose_errors
     errors += check_env_sources(data, settings, app_env)
-    errors += check_live_copy(data, base, compose)
+    errors += check_live_copy(data, base, compose, helpers)
     errors += check_production_guard(data, base)
     return errors
 
@@ -597,8 +684,9 @@ def run_checks(map_path: Path) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check the rehearsal resource map and compose file offline.")
     parser.add_argument("--map", type=Path, default=DEFAULT_MAP)
+    parser.add_argument("--live-compose", type=Path, help="check only the 3D helper's network lines in live's own compose file")
     args = parser.parse_args(argv)
-    errors = run_checks(args.map)
+    errors = check_live_compose(args.live_compose) if args.live_compose else run_checks(args.map)
     print(json.dumps({"status": "fail" if errors else "ok", "errors": errors}, indent=None))
     return 1 if errors else 0
 

@@ -9,7 +9,8 @@
   "live_names": [
     "quote-internal",
     "deployment/internal",
-    "deploy/internal/compose.yaml"
+    "deploy/internal/compose.yaml",
+    "sqag-blender-helper-live"
   ],
   "storage": {
     "provider": "cloudflare_r2",
@@ -31,12 +32,66 @@
       "delete": "Clear the bucket first (storage.clear_setup, then storage.clear_command), then delete the quote-rehearsal service in Coolify with its containers."
     },
     {
+      "id": "blender-helper",
+      "kind": "blender_helper",
+      "name": "sqag-blender-helper-rehearsal",
+      "lifetime": "per_run",
+      "approval": "The owner's own OK for this run. The standing OK for the rehearsal's resources does not cover it (INT-SQAG-202612310007).",
+      "created_by": "Operator on the laptop with scripts/set_blender_helper_key.py --app rehearsal, in step 3, after the service was created in Coolify and before its first deploy: it runs scripts/blender_helper_host.sh start on the server, from the helper's build folder. The image is the one build-helper made there, by its id. The name is that of the Docker Compose project; it is not a Coolify resource.",
+      "delete": "In step 9, after the quote-rehearsal service: bash /root/sqag-helper-build-<helper commit>/scripts/blender_helper_host.sh stop --instance rehearsal --remove. It deletes the helper and its network, and refuses while the app is still on that network."
+    },
+    {
+      "id": "blender-helper-network",
+      "kind": "docker_network",
+      "name": "sqag-blender-helper-rehearsal",
+      "lifetime": "per_run",
+      "approval": "The owner's own OK for this run. The standing OK for the rehearsal's resources does not cover it (INT-SQAG-202612310007).",
+      "created_by": "Made by the same start, before the helper: closed to the internet, to the server and to everyone but the helper and quote-rehearsal, at the addresses of deploy/blender-helper/instances.txt.",
+      "delete": "Deleted by the same stop --remove, after the app."
+    },
+    {
+      "id": "blender-helper-key",
+      "kind": "generated_secrets",
+      "name": "SQAG_BLENDER_HELPER_URL and SQAG_BLENDER_HELPER_SIGNING_KEY on quote-rehearsal",
+      "lifetime": "per_run",
+      "approval": "The owner's own OK for this run. The standing OK for the rehearsal's resources does not cover it (INT-SQAG-202612310007).",
+      "created_by": "The same run of scripts/set_blender_helper_key.py makes the key in memory, gives it to the helper and writes both settings to quote-rehearsal in Coolify. Never typed, shown or kept anywhere else.",
+      "delete": "Removed with the quote-rehearsal service and its helper."
+    },
+    {
       "id": "coolify-copy-service",
       "kind": "coolify_service",
       "name": "quote-rehearsal-copy",
       "lifetime": "per_run",
       "created_by": "Operator on the laptop, in Coolify, in step 8: a Docker Compose service on the same server and project as live, compose pasted from deploy/rehearsal/compose-live-copy.yaml, image the candidate. Variables as the rehearsal service, except the live_copy run values. Every change is applied with POST /api/v1/deploy?uuid=<service uuid>; a restart does not re-render the compose.",
       "delete": "Kept up after Pass A for the agent's and then the owner's UAT on the copy (doc step 8), at most 24 hours unless the owner extends it. Delete it in Coolify with its containers in step 9, after the live deploy or when the owner abandons the candidate. Its files stay in the rehearsal bucket until step 9 empties it."
+    },
+    {
+      "id": "copy-blender-helper",
+      "kind": "blender_helper",
+      "name": "sqag-blender-helper-rehearsal-copy",
+      "lifetime": "per_run",
+      "approval": "The owner's own OK for this run. The standing OK for the rehearsal's resources does not cover it (INT-SQAG-202612310007).",
+      "created_by": "Operator on the laptop with scripts/set_blender_helper_key.py --app rehearsal-copy, in step 8.1, after the service was created in Coolify and before its first deploy, with the first helper stopped: it runs scripts/blender_helper_host.sh start on the server, from the helper's build folder. The image is the one build-helper made there, by its id. The name is that of the Docker Compose project; it is not a Coolify resource.",
+      "delete": "In step 9, after the quote-rehearsal-copy service: bash /root/sqag-helper-build-<helper commit>/scripts/blender_helper_host.sh stop --instance rehearsal-copy --remove. It deletes the helper and its network, and refuses while the app is still on that network."
+    },
+    {
+      "id": "copy-blender-helper-network",
+      "kind": "docker_network",
+      "name": "sqag-blender-helper-rehearsal-copy",
+      "lifetime": "per_run",
+      "approval": "The owner's own OK for this run. The standing OK for the rehearsal's resources does not cover it (INT-SQAG-202612310007).",
+      "created_by": "Made by the same start, before the helper: closed to the internet, to the server and to everyone but the helper and quote-rehearsal-copy, at the addresses of deploy/blender-helper/instances.txt.",
+      "delete": "Deleted by the same stop --remove, after the app."
+    },
+    {
+      "id": "copy-blender-helper-key",
+      "kind": "generated_secrets",
+      "name": "SQAG_BLENDER_HELPER_URL and SQAG_BLENDER_HELPER_SIGNING_KEY on quote-rehearsal-copy",
+      "lifetime": "per_run",
+      "approval": "The owner's own OK for this run. The standing OK for the rehearsal's resources does not cover it (INT-SQAG-202612310007).",
+      "created_by": "The same run of scripts/set_blender_helper_key.py makes the key in memory, gives it to the helper and writes both settings to quote-rehearsal-copy in Coolify. Never typed, shown or kept anywhere else.",
+      "delete": "Removed with the quote-rehearsal-copy service and its helper."
     },
     {
       "id": "r2-bucket",
@@ -176,7 +231,8 @@
       "OPENROUTER_REQUIRE_PARAMETERS",
       "OPENROUTER_ALLOW_FALLBACKS",
       "OPENROUTER_DATA_COLLECTION",
-      "OPENROUTER_ZDR"
+      "OPENROUTER_ZDR",
+      "SQAG_BLENDER_HELPER_URL"
     ],
     "compose": [
       "SQAG_TRACKING_HMAC_KEY_VERSION",
@@ -202,7 +258,8 @@
       "SESSION_SECRET",
       "SQAG_TRACKING_HMAC_KEY",
       "SQAG_INTERNAL_LOGIN_PASSWORD",
-      "SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD"
+      "SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD",
+      "SQAG_BLENDER_HELPER_SIGNING_KEY"
     ],
     "neon_branch": [
       "SQAG_DATABASE_URL"
@@ -226,7 +283,8 @@
     "SESSION_SECRET": "At least 48 random characters.",
     "SQAG_TRACKING_HMAC_KEY": "At least 48 random characters.",
     "SQAG_INTERNAL_LOGIN_PASSWORD": "24 random characters, different from the admin password.",
-    "SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD": "24 random characters, different from the staff password."
+    "SQAG_INTERNAL_ADMIN_LOGIN_PASSWORD": "24 random characters, different from the staff password.",
+    "SQAG_BLENDER_HELPER_SIGNING_KEY": "Made by scripts/set_blender_helper_key.py for one app and its helper, never by hand: both sides must hold the same one."
   },
   "image_retention": "Keep the current live image, the previous live image and the candidate. Removing any other image or old container is a separate owner-approved server action.",
   "workspace_id": "sqag-rehearsal",

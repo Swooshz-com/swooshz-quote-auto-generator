@@ -447,7 +447,9 @@ def next_step(record: Mapping[str, Any]) -> str:
                 f"go on from that one. Else correct this and run it again, or go back by hand: {BY_HAND}.")
     begin = record["under_way"] or next(iter(record["not_done"]), None)
     where = f"{BY_HAND}, beginning with '{begin}'" if begin else BY_HAND
-    return f"Live may still run the new version. Do not run this again. Go back by hand at once: {where}."
+    lines = (" When that deployment's log names the 3D helper's network or address, take the 3D helper's network lines out first, "
+             "as the point before it says.") if begin == DEPLOY_FINISHED else ""
+    return f"Live may still run the new version. Do not run this again. Go back by hand at once: {where}.{lines}"
 
 
 def is_own_record(record: Any) -> bool:

@@ -43,7 +43,12 @@ TARGETS_SCHEMA = "sqag-live-walk-targets/v1"
 QUOTE_ID = re.compile(r"quote-[0-9a-f]{24}")
 MAX_QUOTES = 50
 MAX_OBJECTS = 2000
-MAX_BYTES = 1024**3
+# A quote holds up to 128 MiB of uploads (webapp/server.py MAX_DRAFT_SOURCE_BYTES; one 3D file can fill it), and the
+# rest here is for its Excel, PDF and company layout. No quote is left out of the copy, because Pass A walks the same
+# list. At the limit, about 7.8 GiB: the laptop needs no disk and holds one file at a time in memory, the rehearsal
+# bucket holds it until step 9 empties it, and the copy takes about 25 minutes at 100 Mbit/s down and up.
+QUOTE_BYTES = 160 * 1024**2
+MAX_BYTES = MAX_QUOTES * QUOTE_BYTES
 DB_URL_ENV = "SQAG_LIVE_COPY_DATABASE_URL"
 SRC_ENDPOINT = "SWOOSHZ_SQAG_LIVE_R2_READONLY_ENDPOINT_URL"
 SRC_KEY_ID = "SWOOSHZ_SQAG_LIVE_R2_READONLY_ACCESS_KEY_ID"
@@ -190,7 +195,7 @@ def plan_objects(rows: list[tuple]) -> list[StoredObject]:
     if len(objects) > MAX_OBJECTS:
         raise Refusal("more than 2000 objects")
     if sum(obj.size for obj in objects) > MAX_BYTES:
-        raise Refusal("objects total more than 1 GiB")
+        raise Refusal(f"objects total more than {MAX_BYTES // 1024**2} MiB")
     return objects
 
 
