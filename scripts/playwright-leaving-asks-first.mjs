@@ -325,8 +325,20 @@ const cameraPhoto = async (page, seed) => {
 const putToSleep = async (page) => {
   const session = await page.context().newCDPSession(page);
   await session.send("Debugger.enable");
-  await session.send("Debugger.pause");
-  return async () => { await session.send("Debugger.resume"); await session.send("Debugger.disable"); };
+  const paused = new Promise((resolve) => { session.once("Debugger.paused", resolve); });
+  // It stops once its writes to the browser's file store are done: a write left half-way holds the store from every other
+  // window, up to a minute.
+  const asleep = page.evaluate(async () => {
+    const db = await openSessionFileDb();
+    await new Promise((resolve) => {
+      db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite").oncomplete = () => {
+        debugger;
+        resolve();
+      };
+    });
+  });
+  await paused;
+  return async () => { await session.send("Debugger.resume"); await asleep; await session.send("Debugger.disable"); };
 };
 
 // A window that cannot answer just then is open all the same: New Quote in another window starts an empty quote, and the
