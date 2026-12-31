@@ -2800,7 +2800,7 @@ async function withReferenceFileRead(read) {
 
 async function addImagesFromFiles(files) {
   const added = await withBrowserRecoveryFileOperation(() => readImagesFromFiles(files));
-  if (added) await persistSessionFiles(sessionFileRecordsFromImages(state.images)).catch(() => {});
+  if (added) await keepSessionFiles().catch(() => {});
 }
 
 // A file staff chose is being read. Writing the browser's own copy of it afterwards does not count: the quote has the
@@ -6797,6 +6797,16 @@ function persistSessionFiles(records = []) {
   }));
 }
 
+// Writes the open quote's files to the browser's own store. A write the browser gave up, as when the computer slept in the
+// middle of it, is tried once more (#732): with the files the quote holds by then, and only those this tab's own copy still
+// names, so none taken out, of a quote that was left, or after a sign-out comes back.
+function keepSessionFiles() {
+  return persistSessionFiles(sessionFileRecordsFromDraft()).catch(() => {
+    const named = new Set(sessionFileKeysOfCopy(safeSessionJson()));
+    return persistSessionFiles(sessionFileRecordsFromDraft().filter((file) => named.has(file.session_file_key)));
+  });
+}
+
 function loadSessionFileMap(keys = []) {
   const currentScope = currentBrowserRecoveryScope();
   const tabId = browserTabRecovery.id;
@@ -7467,7 +7477,6 @@ function saveSessionState() {
       saveWorkspaceViewState();
       return;
     }
-    const fileRecords = sessionFileRecordsFromDraft();
     acknowledgePricingReviewInDraft();
     const snapshot = buildRecoverySnapshot();
     const keep = (copy) => window.localStorage.setItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY), JSON.stringify(copy));
@@ -7480,7 +7489,7 @@ function saveSessionState() {
     }
     ownQuoteSaves.copyWritten();
     saveWorkspaceViewState();
-    persistSessionFiles(fileRecords).catch(() => {});
+    keepSessionFiles().catch(() => {});
     quoteSaveConflict.onlyOnThisPage = false;
   } catch {
     // Refresh recovery is best-effort: the server has a quote that can be saved. One that cannot is only on this page now.

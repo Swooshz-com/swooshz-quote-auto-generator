@@ -1,6 +1,7 @@
 """What staff made never goes away, or out of reach, without a word (#209 rows 86 to 88, #443 row 37), in a real browser.
 
-A new quote left by Back to Dashboard, the app's name or a closed tab, and one still open in a silent window; a Re message typed but not sent; unsaved Settings
+A new quote left by Back to Dashboard, the app's name or a closed tab, and one still open in a silent window; a picture the browser
+gave up storing (#732 row 7); a Re message typed but not sent; unsaved Settings
 prices at Logout; the bell after Logout. Synthetic data and the mock AI only, no paid AI. For one part alone run
 `node scripts/playwright-leaving-asks-first.mjs <part>`.
 """
@@ -15,6 +16,7 @@ class LeavingAsksFirstBrowserTest(BrowserParts, unittest.TestCase):
     test_leaving_a_new_quote_asks_first = part("newQuotes")
     test_new_quote_opens_the_one_a_closed_tab_left = part("closedTabs")
     test_new_quote_leaves_an_open_windows_quote_alone = part("openTabs")
+    test_a_picture_the_browser_did_not_keep_is_saved_again = part("lostPictures")
     test_a_re_message_typed_but_not_sent_is_asked_about = part("reMessages")
     test_logout_asks_about_settings_and_the_bell_stays_read = part("settings")
 

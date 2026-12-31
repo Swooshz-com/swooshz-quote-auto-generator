@@ -26,7 +26,7 @@ const PICTURE_GONE = "Reference files from this quote are unavailable in this br
 const DASHBOARD = "#backToDashboardButton";
 const APP_NAME = "#topbarBrandButton";
 
-const upload = async (page, name = "new-render.png") => page.locator("#imageInput").setInputFiles({ name, mimeType: "image/png", buffer: await run.png(page, 640, 480) });
+const upload = async (page, name = "new-render.png", width = 640) => page.locator("#imageInput").setInputFiles({ name, mimeType: "image/png", buffer: await run.png(page, width, 480) });
 const filesShown = (page, count) => page.locator("#fileList .file-item").nth(count - 1).waitFor({ state: "visible", timeout: 30000 });
 // Presses New Quote, which loads the page again when it opens a quote left in another tab.
 const newQuote = async (page) => {
@@ -171,6 +171,101 @@ const sinceClosed = (page) => page.evaluate((ago) => {
     if (key.startsWith("swooshz_tab_seen_v1:") && !key.endsWith(browserTabRecovery.id)) localStorage.setItem(key, String(Number(localStorage.getItem(key)) - ago));
   }
 }, JUST_SEEN_MS);
+
+// The page's first writes to the browser's file store stop halfway, as when the computer sleeps; stop.end() is the browser
+// giving them up, which by itself takes it a minute each. forGood: every write after them is given up too.
+const stopWrites = async (page, { forGood = false } = {}) => {
+  await page.evaluate((always) => {
+    const { put } = IDBObjectStore.prototype;
+    window.stoppedWrites = { count: 0, given: false };
+    IDBObjectStore.prototype.put = function stopped(...args) {
+      const request = put.apply(this, args);
+      const { transaction } = request;
+      // The page writes an added picture twice, once with the quote's copy and once on its own.
+      if (stoppedWrites.count >= 2 && !always) return request;
+      stoppedWrites.count += 1;
+      const wait = () => { if (stoppedWrites.given) transaction.abort(); else this.count().onsuccess = wait; };
+      wait();
+      return request;
+    };
+  }, forGood);
+  return {
+    begun: () => page.waitForFunction(() => stoppedWrites.count > 0, null, { timeout: 30000 }),
+    end: async () => {
+      await page.evaluate(() => { stoppedWrites.given = true; });
+      await page.waitForTimeout(1000);
+      return page.evaluate(() => stoppedWrites.count);
+    },
+  };
+};
+// How many files the browser holds for all its windows, once the writes before this have ended.
+const filesInBrowser = (page) => page.evaluate(async () => {
+  const db = await openSessionFileDb();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite").objectStore(QUOTE_SESSION_FILE_STORE_NAME).count();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+});
+const reopened = async (page) => {
+  await page.reload();
+  await LogoutPage.booted(page);
+  await page.waitForFunction(() => stepMessagePopup.isOpen(), null, { timeout: 2000 }).catch(() => {});
+  return { ...await work(page), said: await popup(page) };
+};
+
+async function lostPictures() {
+  // A picture whose first save the browser gave up is saved once more, and no more than that (#732).
+  await testCase("aPictureWhoseSaveWasGivenUpIsSavedAgain", async (page) => {
+    await newQuote(page);
+    const stop = await stopWrites(page);
+    await upload(page);
+    await filesShown(page, 1);
+    await stop.begun();
+    await stop.end();
+    const kept = await filesInBrowser(page);
+    const seen = await reopened(page);
+    return { ok: kept === 1 && holds(seen, "") && !seen.said, detail: { kept, seen } };
+  }, { expectedStarts: 0 });
+
+  await testCase("aPictureTakenOutMeanwhileIsNotSavedAgain", async (page) => {
+    await newQuote(page);
+    const stop = await stopWrites(page);
+    await upload(page);
+    await filesShown(page, 1);
+    await stop.begun();
+    await page.locator("#fileList [data-remove-image]").first().click();
+    await stop.end();
+    const kept = await filesInBrowser(page);
+    return { ok: kept === 0, detail: { kept } };
+  }, { expectedStarts: 0 });
+
+  // Another window signed this person out: its copy went, and its picture stays away as well.
+  await testCase("aPictureIsNotSavedAgainAfterASignOut", async (page) => {
+    await newQuote(page);
+    const stop = await stopWrites(page);
+    await upload(page);
+    await filesShown(page, 1);
+    await stop.begun();
+    // What Logout there takes out of the browser at once; its own check is playwright-logout-keeps-work.mjs.
+    await page.evaluate(() => browserTabRecovery.removeRecords(""));
+    await stop.end();
+    const kept = await filesInBrowser(page);
+    return { ok: kept === 0, detail: { kept } };
+  }, { expectedStarts: 0 });
+
+  await testCase("aSecondSaveGivenUpTooIsTheLast", async (page) => {
+    await newQuote(page);
+    const stop = await stopWrites(page, { forGood: true });
+    await upload(page);
+    await filesShown(page, 1);
+    await stop.begun();
+    const writes = await stop.end();
+    const kept = await filesInBrowser(page);
+    const seen = await reopened(page);
+    return { ok: writes === 4 && kept === 0 && seen.files === 0 && seen.said === PICTURE_GONE, detail: { writes, kept, seen } };
+  }, { expectedStarts: 0 });
+}
 
 async function closedTabs() {
   // On no Dashboard, and its tab is gone: Logout says where it is, and New Quote opens it again, once.
@@ -604,7 +699,7 @@ async function bell() {
   }, { expectedStarts: 0 });
 }
 
-const PARTS = { newQuotes: leavingNewQuotes, closedTabs, openTabs, reMessages, settings: async () => { await settingsEdits(); await bell(); } };
+const PARTS = { newQuotes: leavingNewQuotes, closedTabs, lostPictures, openTabs, reMessages, settings: async () => { await settingsEdits(); await bell(); } };
 try {
   const part = PARTS[process.argv[2]];
   if (!part) throw new Error("no such part: " + process.argv[2]);
