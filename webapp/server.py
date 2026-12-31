@@ -79,19 +79,21 @@ from scripts import pricing_reference_cleanup, pricing_reference_enrichment
 from scripts import quote_line_refusal, quote_template
 from scripts.commercial_amounts import converted_line_amount, saved_line_amount, tax_cents
 from webapp.forensics import (
+    AI_PROVIDER_OPENROUTER,
     GENERATION_MANIFEST_COPIES_BYTES,
     MAX_GENERATION_MANIFEST_BYTES,
     MAX_PUBLICATION_AUTHORITY_BYTES,
     PUBLICATION_AUTHORITY_EVIDENCE_TYPE,
     PUBLICATION_AUTHORITY_PARTS,
-    SQLITE_TELEMETRY_HISTORICAL_009,
-    SQLITE_TELEMETRY_SUCCESSOR_010,
+    SQLITE_TELEMETRY_HEAD,
+    SQLITE_TELEMETRY_INVALID,
     ForensicStore,
     RetentionGraphHeld,
     TELEMETRY_FAILURE_CLASSES,
+    TELEMETRY_PROVIDERS,
     TelemetryConflictError,
     TelemetryUnavailableError,
-    apply_telemetry_attempt_semantics_migration,
+    apply_sqlite_telemetry_migrations,
     classify_sqlite_telemetry_schema,
     digest_json,
     iso_timestamp,
@@ -852,7 +854,6 @@ OPENROUTER_DRAFT_MODEL_ENV_NAME = "OPENROUTER_DRAFT_MODEL"
 OPENROUTER_DRAFT_HIGH_QUALITY_MODEL_ENV_NAME = "OPENROUTER_DRAFT_HIGH_QUALITY_MODEL"
 OPENROUTER_DRAFT_REASONING_EFFORT_ENV_NAME = "OPENROUTER_DRAFT_REASONING_EFFORT"
 OPENROUTER_DRAFT_HIGH_QUALITY_REASONING_EFFORT_ENV_NAME = "OPENROUTER_DRAFT_HIGH_QUALITY_REASONING_EFFORT"
-AI_PROVIDER_OPENROUTER = "openrouter"
 AI_PROVIDER_DEEPSEEK = "deepseek"
 SUPPORTED_TEXT_AI_PROVIDERS = {AI_PROVIDER_OPENROUTER, "openai", AI_PROVIDER_DEEPSEEK}
 QUOTE_ARTIFACT_STORAGE_UNAVAILABLE_MESSAGE = "Quote artifact storage is not available in this environment."
@@ -12013,6 +12014,7 @@ SQAG_POSTGRES_METADATA_MIGRATION_PATHS = [
     PROJECT_ROOT / "migrations" / "010_telemetry_attempt_semantics_postgres.sql",
     PROJECT_ROOT / "migrations" / "011_quote_ai_spend_postgres.sql",
     PROJECT_ROOT / "migrations" / "019_quote_generation_admission_postgres.sql",
+    PROJECT_ROOT / "migrations" / "022_telemetry_gateway_provider_postgres.sql",
 ]
 SQAG_PUBLICATION_VERSION_REQUIRED_COLUMNS = {
     "workspace_id", "session_id", "run_id", "job_id", "state",
@@ -12800,10 +12802,7 @@ def apply_sqag_storage_migrations(database_url: str | None = None) -> dict[str, 
         with sqlite_storage_connection(url) as connection:
             telemetry_state = classify_sqlite_telemetry_schema(connection)
             telemetry_objects_present = sqlite_telemetry_schema_objects_present(connection)
-            if telemetry_state not in {
-                SQLITE_TELEMETRY_HISTORICAL_009,
-                SQLITE_TELEMETRY_SUCCESSOR_010,
-            } and telemetry_objects_present:
+            if telemetry_state == SQLITE_TELEMETRY_INVALID and telemetry_objects_present:
                 raise RuntimeError("SQLite telemetry schema is invalid or drifted.")
             migrate_legacy_sqag_tables_sqlite(connection)
             upgrade_legacy_local_forensic_schema(connection)
@@ -12812,7 +12811,7 @@ def apply_sqag_storage_migrations(database_url: str | None = None) -> dict[str, 
                     include_telemetry=not telemetry_objects_present
                 )
             )
-            apply_telemetry_attempt_semantics_migration(connection)
+            apply_sqlite_telemetry_migrations(connection)
             upgrade_legacy_local_forensic_schema(connection)
             connection.commit()
         return
@@ -13814,7 +13813,7 @@ class DatabaseSqagStorage:
                 with self.connection() as connection:
                     if require_telemetry_successor and (
                         classify_sqlite_telemetry_schema(connection)
-                        != SQLITE_TELEMETRY_SUCCESSOR_010
+                        != SQLITE_TELEMETRY_HEAD
                         or connection.execute("pragma foreign_key_check").fetchone()
                         is not None
                     ):
@@ -38644,10 +38643,7 @@ def forensic_store_for_auth_session(auth_session: dict[str, Any] | None = None):
         with LOCAL_FORENSIC_SCHEMA_LOCK:
             telemetry_state = classify_sqlite_telemetry_schema(connection)
             telemetry_objects_present = sqlite_telemetry_schema_objects_present(connection)
-            if telemetry_state not in {
-                SQLITE_TELEMETRY_HISTORICAL_009,
-                SQLITE_TELEMETRY_SUCCESSOR_010,
-            } and telemetry_objects_present:
+            if telemetry_state == SQLITE_TELEMETRY_INVALID and telemetry_objects_present:
                 raise RuntimeError("SQLite telemetry schema is invalid or drifted.")
             migration_path = PROJECT_ROOT / "migrations" / "004_generation_forensics_feedback_retention.sql"
             telemetry_migration_path = PROJECT_ROOT / "migrations" / "009_telemetry_events.sql"
@@ -38655,7 +38651,7 @@ def forensic_store_for_auth_session(auth_session: dict[str, Any] | None = None):
             connection.executescript(migration_path.read_text(encoding="utf-8"))
             if not telemetry_objects_present:
                 connection.executescript(telemetry_migration_path.read_text(encoding="utf-8"))
-            apply_telemetry_attempt_semantics_migration(connection)
+            apply_sqlite_telemetry_migrations(connection)
             connection.commit()
         yield ForensicStore(connection, workspace_id, actor_tracking_id, local_mode=True, actor_key_version_value="local-v1")
 
@@ -38764,7 +38760,7 @@ def append_ai_attempt_telemetry(
         else "failed"
     )
     provider = clean_text(record.get("provider")).lower()
-    provider = provider if provider in {"openai", "deepseek"} else ""
+    provider = provider if provider in TELEMETRY_PROVIDERS else ""
     model = validated_provider_model_label(provider, record.get("model")) or ""
     reasoning = clean_text(
         record.get("reasoning_level") or record.get("analysis_mode")
@@ -38781,16 +38777,8 @@ def append_ai_attempt_telemetry(
     failure_class = clean_text(record.get("failure_kind")).lower()
     if failure_class not in TELEMETRY_FAILURE_CLASSES:
         failure_class = ""
-    operation = getattr(AI_LOG_TRACKING_CONTEXT, "transport_operation", None)
-    operation_matches = (
-        isinstance(operation, dict)
-        and operation.get("feature") == feature
-        and operation.get("provider") == provider
-    )
-    lineage = safe_telemetry_label(
-        record.get("retry_lineage_id")
-        or (operation.get("retry_lineage_id") if operation_matches else "")
-    ) or ""
+    # log_ai_call_attempt has already given the record its operation's lineage and attempt number.
+    lineage = safe_telemetry_label(record.get("retry_lineage_id")) or ""
 
     def safe_int(value: Any) -> int | None:
         if value in (None, "") or isinstance(value, bool):
@@ -38803,13 +38791,9 @@ def append_ai_attempt_telemetry(
 
     raw_attempt_number = record.get("attempt_number")
     attempt_number = raw_attempt_number if type(raw_attempt_number) is int else None
-    if attempt_number is None and operation_matches:
-        active_attempt = operation.get("attempt_number")
-        attempt_number = active_attempt if type(active_attempt) is int else None
     request_validation = (
         clean_text(record.get("failure_boundary")).lower() == "request_validation"
         or attempt_number == 0
-        or (operation_matches and operation.get("request_validation") is True)
     )
     if request_validation:
         attempt_number = 0

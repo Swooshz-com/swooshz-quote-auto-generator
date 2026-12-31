@@ -1188,7 +1188,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
             connection.rollback(); connection.close()
 
     def test_record_guards_020_to_021_drop_the_unused_counter_and_keep_every_tenant(self):
-        through_020, guards = self.manifest[:19], self.manifest[19]
+        through_020, guards, through_021 = self.manifest[:19], self.manifest[19], self.manifest[:20]
         self.assertEqual(guards.migration_id, "021_quote_api_record_guards_postgres.sql")
         self.apply(through_020)
         connection = self.connect()
@@ -1205,7 +1205,7 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
         self.assertEqual(self.tenant_counter(), (1, 1, 2))  # SELECT and UPDATE
 
         def assert_at_020():
-            report = self.inspect()
+            report = self.inspect(through_021)
             self.assertEqual((report["blockers"], report["pendingMigrationIds"]), ([], [guards.migration_id]))
             self.assertEqual(self.tenant_counter(), (1, 1, 2))
 
@@ -1219,9 +1219,9 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
                 self.apply((*through_020, failing))
         assert_at_020()
 
-        self.assertEqual(self.apply()["appliedNow"], [guards.migration_id])
-        self.assertEqual(self.apply()["appliedNow"], [])
-        report = self.inspect()
+        self.assertEqual(self.apply(through_021)["appliedNow"], [guards.migration_id])
+        self.assertEqual(self.apply(through_021)["appliedNow"], [])
+        report = self.inspect(through_021)
         self.assertEqual((report["blockers"], report["pendingMigrationIds"]), ([], []))
         self.assertEqual(self.tenant_counter(), (0, 0, 0))
         connection = self.connect()
@@ -1230,6 +1230,104 @@ class PostgresMigrationLedgerIntegrationTest(unittest.TestCase):
                 "select * from public.sqag_quote_api_tenants").fetchall()], [tenant])
         finally:
             connection.rollback(); connection.close()
+
+    def telemetry_event(self, connection, number: int, provider: str | None) -> None:
+        now = "2026-12-31T00:00:00Z"
+        connection.execute(
+            "insert into public.sqag_telemetry_events "
+            "(workspace_id, event_id, source_product, source_sequence, event_type, event_status, actor_tracking_id, "
+            "actor_key_version, retry_lineage_id, attempt_number, provider, occurred_at, immutable_metadata_digest, "
+            "retention_expires_at, original_retention_expires_at) "
+            "values ('ws-a', ?, 'sqag', ?, 'ai_provider_attempt', 'success', 'actor-a', 'v1', ?, 1, ?, ?, ?, ?, ?)",
+            (f"event-{number}", number, f"lineage-{number}", provider, now, "a" * 64, now, now))
+
+    def telemetry_rows(self, connection):
+        return [[dict(row) for row in connection.execute(f"select * from public.{table} order by 1, 2").fetchall()]
+                for table in ("sqag_telemetry_events", "sqag_telemetry_source_state")]
+
+    def provider_checks(self, connection):
+        return [(row["conname"], row["convalidated"]) for row in connection.execute(
+            "select conname, convalidated from pg_catalog.pg_constraint "
+            "where conrelid = 'public.sqag_telemetry_events'::regclass and contype = 'c' "
+            "and pg_catalog.strpos(pg_catalog.pg_get_constraintdef(oid), 'provider IS NULL') > 0 order by conname").fetchall()]
+
+    def test_gateway_provider_021_to_022_keeps_every_row_and_accepts_the_gateway(self):
+        through_021, gateway = self.manifest[:20], self.manifest[20]
+        self.assertEqual(gateway.migration_id, "022_telemetry_gateway_provider_postgres.sql")
+        self.apply(through_021)
+        connection = self.connect()
+        try:
+            connection.execute("insert into public.sqag_telemetry_source_state (workspace_id, source_product, next_source_sequence, "
+                               "high_watermark, created_at, updated_at) values ('ws-a', 'sqag', 4, 3, 'then', 'then')")
+            for number, provider in enumerate((None, "openai", "deepseek"), start=1):
+                self.telemetry_event(connection, number, provider)
+            # The database chose the old check's name, so the migration may not depend on it.
+            connection.execute("alter table public.sqag_telemetry_events rename constraint "
+                               "sqag_telemetry_events_provider_check to sqag_named_otherwise")
+            connection.commit()
+            with self.assertRaises(self.psycopg.errors.CheckViolation):
+                self.telemetry_event(connection, 4, "openrouter")
+            connection.rollback()
+            before = self.telemetry_rows(connection)
+        finally:
+            connection.close()
+
+        def assert_at_021():
+            report = self.inspect()
+            self.assertEqual((report["blockers"], report["pendingMigrationIds"]), ([], [gateway.migration_id]))
+
+        assert_at_021()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / gateway.migration_id
+            payload = canonical_migration_payload(gateway.path) + b"\nselect no_such_fixture_function();\n"
+            path.write_bytes(payload)
+            with self.assertRaises(self.psycopg.errors.UndefinedFunction):
+                self.apply((*through_021, replace(gateway, path=path, checksum_sha256=sha256(payload).hexdigest())))
+        assert_at_021()
+
+        self.assertEqual(self.apply()["appliedNow"], [gateway.migration_id])
+        self.assertEqual(self.apply()["appliedNow"], [])
+        report = self.inspect()
+        self.assertEqual((report["blockers"], report["pendingMigrationIds"]), ([], []))
+        connection = self.connect()
+        try:
+            self.assertEqual(self.telemetry_rows(connection), before)
+            self.assertEqual(self.provider_checks(connection), [("sqag_telemetry_events_provider_ck", True)])
+            for number, provider in enumerate((None, "openai", "deepseek", "openrouter"), start=4):
+                self.telemetry_event(connection, number, provider)
+            connection.commit()
+            with self.assertRaises(self.psycopg.errors.CheckViolation):
+                self.telemetry_event(connection, 8, "unknown")
+        finally:
+            connection.rollback(); connection.close()
+
+    def test_gateway_provider_022_refuses_any_other_provider_check(self):
+        """The runner refuses a changed table first; the migration's own text refuses it too."""
+        table = "alter table public.sqag_telemetry_events "
+        old = "sqag_telemetry_events_provider_check"
+        historical = "check (provider is null or provider in ('openai', 'deepseek'))"
+        gateway = canonical_migration_payload(self.manifest[20].path).decode("utf-8")
+        self.apply(self.manifest[:20])
+        for case, statements, message in (
+            ("missing", (f"{table}drop constraint {old}",), "exactly one"),
+            ("duplicate", (f"{table}add constraint sqag_second_check {historical}",), "exactly one"),
+            ("drifted", (f"{table}drop constraint {old}", f"{table}add constraint {old} check (provider is null or provider = 'openai')"), "drifted"),
+            ("unvalidated", (f"{table}drop constraint {old}", f"{table}add constraint {old} {historical} not valid"), "unvalidated"),
+            ("already there", (f"{table}drop constraint {old}", f"{table}add constraint sqag_telemetry_events_provider_ck "
+                               "check (provider is null or provider in ('openai', 'deepseek', 'openrouter'))"), "drifted"),
+        ):
+            with self.subTest(case=case):
+                connection = self.connect()
+                try:
+                    for statement in statements:
+                        connection.execute(statement)
+                    self.assertEqual(inspect_postgres_migrations(connection, self.manifest)["blockers"],
+                                     ["applied_prefix_drift:table:public.sqag_telemetry_events"])
+                    with self.assertRaisesRegex(self.psycopg.errors.RaiseException, message):
+                        execute_migration_sql(connection, gateway)
+                finally:
+                    connection.rollback(); connection.close()
+        self.assertEqual(self.inspect()["blockers"], [])
 
     def test_fresh_apply_complete_ledger_and_second_run_noop(self):
         first = self.apply()

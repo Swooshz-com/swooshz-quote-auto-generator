@@ -81,7 +81,9 @@ TELEMETRY_FAILURE_CLASSES = frozenset({
     "storage", "authorization", "unknown",
 })
 TELEMETRY_DECISIONS = frozenset({"allowed", "denied", "not_evaluated"})
-TELEMETRY_PROVIDERS = frozenset({"openai", "deepseek"})
+# Every AI call goes through this gateway. The other names are of direct calls made before it.
+AI_PROVIDER_OPENROUTER = "openrouter"
+TELEMETRY_PROVIDERS = frozenset({AI_PROVIDER_OPENROUTER, "openai", "deepseek"})
 TELEMETRY_REASONING_LEVELS = frozenset({
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "standard",
 })
@@ -316,6 +318,14 @@ def telemetry_attempt_integer(value: Any, *, field: str) -> int | None:
 SQLITE_TELEMETRY_INVALID = "INVALID_OR_DRIFTED"
 SQLITE_TELEMETRY_HISTORICAL_009 = "COMPLETE_HISTORICAL_009"
 SQLITE_TELEMETRY_SUCCESSOR_010 = "COMPLETE_SUCCESSOR_010"
+SQLITE_TELEMETRY_SUCCESSOR_022 = "COMPLETE_SUCCESSOR_022"
+# Each complete schema in order, with the migration that makes it from the one before.
+SQLITE_TELEMETRY_STEPS = (
+    (SQLITE_TELEMETRY_HISTORICAL_009, "009_telemetry_events.sql"),
+    (SQLITE_TELEMETRY_SUCCESSOR_010, "010_telemetry_attempt_semantics.sql"),
+    (SQLITE_TELEMETRY_SUCCESSOR_022, "022_telemetry_gateway_provider.sql"),
+)
+SQLITE_TELEMETRY_HEAD = SQLITE_TELEMETRY_STEPS[-1][0]
 SQLITE_TELEMETRY_EVENT_COLUMNS = (
     "workspace_id", "event_id", "source_product", "source_sequence",
     "event_type", "event_status", "actor_tracking_id", "actor_key_version",
@@ -338,10 +348,11 @@ SQLITE_TELEMETRY_SOURCE_STATE_COLUMNS = (
 SQLITE_TELEMETRY_TABLES = (
     "sqag_telemetry_events", "sqag_telemetry_source_state",
 )
-SQLITE_TELEMETRY_SCRATCH = "sqag_telemetry_events_010_legacy"
+# The name each rebuild gives the old table while it copies the rows.
+SQLITE_TELEMETRY_SCRATCH_TABLES = ("sqag_telemetry_events_010_legacy", "sqag_telemetry_events_022_legacy")
 SQLITE_TELEMETRY_OBJECT_NAMES = frozenset({
     *SQLITE_TELEMETRY_TABLES,
-    SQLITE_TELEMETRY_SCRATCH,
+    *SQLITE_TELEMETRY_SCRATCH_TABLES,
     "sqag_telemetry_source_state_workspace_idx",
     "sqag_telemetry_source_state_no_delete",
     "sqag_telemetry_events_feed_idx",
@@ -453,41 +464,34 @@ def _execute_sql_statements(connection: Any, sql: str) -> None:
         raise RuntimeError("SQLite telemetry migration contains an incomplete statement.")
 
 
+def _sqlite_telemetry_migration_sql(name: str) -> str:
+    return (Path(__file__).resolve().parents[1] / "migrations" / name).read_text(encoding="utf-8")
+
+
 @lru_cache(maxsize=1)
-def _expected_sqlite_telemetry_schema_snapshots() -> tuple[tuple[Any, ...], tuple[Any, ...]]:
-    migration_root = Path(__file__).resolve().parents[1] / "migrations"
+def _expected_sqlite_telemetry_schema_snapshots() -> dict[str, tuple[Any, ...]]:
+    snapshots: dict[str, tuple[Any, ...]] = {}
     connection = sqlite3.connect(":memory:")
     try:
-        connection.executescript(
-            (migration_root / "004_generation_forensics_feedback_retention.sql").read_text(encoding="utf-8")
-        )
-        connection.executescript(
-            (migration_root / "009_telemetry_events.sql").read_text(encoding="utf-8")
-        )
-        historical = _sqlite_telemetry_schema_snapshot(connection)
-        connection.execute("begin immediate")
-        _execute_sql_statements(
-            connection,
-            (migration_root / "010_telemetry_attempt_semantics.sql").read_text(encoding="utf-8"),
-        )
-        connection.commit()
-        successor = _sqlite_telemetry_schema_snapshot(connection)
-        return historical, successor
+        connection.executescript(_sqlite_telemetry_migration_sql("004_generation_forensics_feedback_retention.sql"))
+        for state, migration in SQLITE_TELEMETRY_STEPS:
+            _execute_sql_statements(connection, _sqlite_telemetry_migration_sql(migration))
+            connection.commit()
+            snapshots[state] = _sqlite_telemetry_schema_snapshot(connection)
+        return snapshots
     finally:
         connection.close()
 
 
 def classify_sqlite_telemetry_schema(connection: Any) -> str:
-    """Classify only the complete immutable 009 or complete authorized 010 schema."""
+    """Classify only the complete schema of one of the ordered steps."""
     try:
         if _sqlite_telemetry_temp_conflict_exists(connection):
             return SQLITE_TELEMETRY_INVALID
         actual = _sqlite_telemetry_schema_snapshot(connection)
-        historical, successor = _expected_sqlite_telemetry_schema_snapshots()
-        if actual == historical:
-            return SQLITE_TELEMETRY_HISTORICAL_009
-        if actual == successor:
-            return SQLITE_TELEMETRY_SUCCESSOR_010
+        for state, expected in _expected_sqlite_telemetry_schema_snapshots().items():
+            if actual == expected:
+                return state
     except Exception:
         return SQLITE_TELEMETRY_INVALID
     return SQLITE_TELEMETRY_INVALID
@@ -534,25 +538,26 @@ def _verify_sqlite_telemetry_migration_preservation(
         raise RuntimeError("SQLite telemetry migration did not preserve canonical rows.")
 
 
-def apply_telemetry_attempt_semantics_migration(connection: Any) -> None:
+def apply_sqlite_telemetry_migrations(connection: Any) -> None:
+    """Bring a complete telemetry schema to the newest one in one transaction, with every row as it was."""
     schema_state = classify_sqlite_telemetry_schema(connection)
-    if schema_state == SQLITE_TELEMETRY_SUCCESSOR_010:
+    if schema_state == SQLITE_TELEMETRY_HEAD:
         if connection.execute("pragma foreign_key_check").fetchone() is not None:
             raise RuntimeError("SQLite telemetry successor has foreign-key violations.")
         return
-    if schema_state != SQLITE_TELEMETRY_HISTORICAL_009:
+    if schema_state == SQLITE_TELEMETRY_INVALID:
         raise RuntimeError("SQLite telemetry schema is invalid or drifted.")
     if connection.in_transaction:
-        raise RuntimeError("SQLite telemetry attempt migration cannot run inside an active transaction.")
-    migration_path = Path(__file__).resolve().parents[1] / "migrations" / "010_telemetry_attempt_semantics.sql"
+        raise RuntimeError("SQLite telemetry migration cannot run inside an active transaction.")
+    applied = [state for state, _migration in SQLITE_TELEMETRY_STEPS].index(schema_state) + 1
     try:
-        migration_sql = migration_path.read_text(encoding="utf-8")
+        pending = [(state, _sqlite_telemetry_migration_sql(name)) for state, name in SQLITE_TELEMETRY_STEPS[applied:]]
     except OSError as exc:
-        raise RuntimeError("SQLite telemetry attempt migration is unavailable.") from exc
+        raise RuntimeError("SQLite telemetry migration is unavailable.") from exc
     foreign_keys_before = connection.execute("pragma foreign_keys").fetchone()[0]
     try:
         connection.execute("begin immediate")
-        if classify_sqlite_telemetry_schema(connection) != SQLITE_TELEMETRY_HISTORICAL_009:
+        if classify_sqlite_telemetry_schema(connection) != schema_state:
             raise RuntimeError("SQLite telemetry schema changed before migration ownership.")
         event_rows = _sqlite_telemetry_rows_snapshot(
             connection,
@@ -566,12 +571,13 @@ def apply_telemetry_attempt_semantics_migration(connection: Any) -> None:
             SQLITE_TELEMETRY_SOURCE_STATE_COLUMNS,
             ("workspace_id", "source_product"),
         )
-        _execute_sql_statements(connection, migration_sql)
+        for state, migration_sql in pending:
+            _execute_sql_statements(connection, migration_sql)
+            if classify_sqlite_telemetry_schema(connection) != state:
+                raise RuntimeError("SQLite telemetry successor schema verification failed.")
         _verify_sqlite_telemetry_migration_preservation(
             connection, event_rows, source_state_rows
         )
-        if classify_sqlite_telemetry_schema(connection) != SQLITE_TELEMETRY_SUCCESSOR_010:
-            raise RuntimeError("SQLite telemetry successor schema verification failed.")
         if connection.execute("pragma foreign_key_check").fetchone() is not None:
             raise RuntimeError("SQLite telemetry migration produced foreign-key violations.")
         if connection.execute("pragma foreign_keys").fetchone()[0] != foreign_keys_before:
@@ -812,11 +818,13 @@ class ForensicStore:
         return result
 
     def require_telemetry_append(self) -> None:
-        """Raise when the database would refuse a telemetry event now: store one and take it back.
+        """Raise when the database would refuse the record of an AI call now: store an event and take it back.
 
-        The rollback also gives back the workspace's next source sequence, so the feed shows no gap."""
+        It names the gateway as that record does, so a database whose provider check does not know the name is found
+        here. The rollback also gives back the workspace's next source sequence, so the feed shows no gap."""
         try:
-            self.append_telemetry_event("validation", "requested", purpose="activity_record_check", commit=False)
+            self.append_telemetry_event("validation", "requested", purpose="activity_record_check",
+                                        provider=AI_PROVIDER_OPENROUTER, commit=False)
         finally:
             self.connection.rollback()
 
