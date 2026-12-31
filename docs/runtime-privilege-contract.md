@@ -22,7 +22,7 @@ The read-only admission path is
 
 The declared set is deliberately bounded to `public.sqag_*` application objects:
 
-- the 20 canonical PostgreSQL migrations and their canonical migration-ledger checksums;
+- the 21 canonical PostgreSQL migrations and their canonical migration-ledger checksums;
 - the 36 application tables plus `sqag_schema_migrations`;
 - the 39 canonical indexes;
 - the four migrator-owned invoker trigger routines and two migrator-owned,

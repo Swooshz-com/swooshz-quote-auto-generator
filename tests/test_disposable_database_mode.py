@@ -27,7 +27,7 @@ from webapp.postgres_migrations import migration_manifest  # noqa: E402
 # go-live record: 014 to 021 applied before the deploy).
 EXPECTED_LIVE_HEAD = "021_quote_api_record_guards_postgres.sql"
 # What the app requires and live does not have yet, in ledger order: the next release applies it before its deploy.
-NEXT_RELEASE_BATCH: list[str] = []
+NEXT_RELEASE_BATCH: list[str] = ["022_telemetry_gateway_provider_postgres.sql"]
 
 
 class LiveMigrationHeadTests(unittest.TestCase):
