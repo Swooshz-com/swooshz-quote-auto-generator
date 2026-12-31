@@ -7196,6 +7196,7 @@ td input {
 
 .excel-generating-copy p {
   margin: 0;
+  overflow-wrap: anywhere;
   color: #52677e;
   line-height: 1.35;
 }
