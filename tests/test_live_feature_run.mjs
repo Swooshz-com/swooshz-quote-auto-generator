@@ -841,9 +841,9 @@ test("the guard's own files must be as they are in the release, or as they are o
 });
 
 // Clean-up against the made-up app: a delete that passes the guard takes the item away, unless the app answers otherwise.
-// answers: of the first deletes, a status, or what something in front of the app gives as { front: body, reached }: a 200, and
-// reached says whether the app was asked at all. whileWaiting: what happens in the app during a wait. stuck: the app says a
-// delete worked, and the item is still there.
+// answers: of the first deletes, a status, or what something in front of the app gives as { front: body, reached, status }:
+// a 200 unless it says so, and reached says whether the app was asked at all. whileWaiting: what happens in the app during a
+// wait. stuck: the app says a delete worked, and the item is still there.
 // front.answer: what a read of a quote gets while something stands in front of the app.
 async function cleaning({ staff = true, answers = [], before = () => {}, whileWaiting = () => {}, stuck = false, front = {} } = {}) {
   const run = await ready({ state: "RUN", staff });
@@ -857,10 +857,9 @@ async function cleaning({ staff = true, answers = [], before = () => {}, whileWa
       const ticket = await run.guard.admit(run[seat], { method, url: BASE + route });
       sent.push(`${seat} ${route.split("?")[0]}`);
       const next = answers.shift() ?? 200;
-      const { front: body = DELETED, reached = true } = next;
-      const status = next.front === undefined ? next : 200;
+      const { status = 200, front: body = DELETED, reached = true } = typeof next === "number" ? { status: next, front: next === 200 ? DELETED : {} } : next;
       if (status === 200 && reached && !stuck) for (const items of Object.values(run.app.items)) items.delete(route.split(/[/?]/).findLast((part) => items.has(part)));
-      ticket.answered(status, status === 200 ? body : {});
+      ticket.answered(status, body);
       return status;
     },
   });
@@ -1049,6 +1048,11 @@ test("a delete counts only with the app's own answer: after any other 200 the it
     assert.deepEqual([behind.left.map(({ kind, id }) => `${kind} ${id}`), behind.sent.length], [[item], 5], item);
     assert.deepEqual((await cleanAgain(behind)).removed.map(({ kind, id }) => `${kind} ${id}`), [item]);
   }
+  // The app's words with another status are no answer of the app's either.
+  const mixed = { status: 502, front: DELETED, reached: false };
+  const behind = await cleaning({ answers: [200, 200, 200, mixed, mixed] });
+  assert.deepEqual([behind.left.map(({ id, reason }) => [id, reason]), behind.sent.length], [[[OWN.quote, "the app answered 502 to the delete"]], 5]);
+  assert.deepEqual((await cleanAgain(behind)).removed, [quote]);
 });
 
 test("each delete route of the server says 200 only with the words the guard waits for", () => {
