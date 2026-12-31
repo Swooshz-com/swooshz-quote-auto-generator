@@ -25894,7 +25894,12 @@ function typedPriceNames(rows, longest) {
 }
 
 function namedInMessage(rows, nameOf, most = 20) {
-  return rows.slice(0, most).map(nameOf).join(", ") + (rows.length > most ? ` and ${rows.length - most} more` : "");
+  return countedInMessage(rows.slice(0, most).map(nameOf), rows.length);
+}
+
+// The names given of a list, and how many more it has.
+function countedInMessage(names, all) {
+  return names.join(", ") + (all > names.length ? ` and ${all - names.length} more` : "");
 }
 
 function shortRowWords({ description = "" }, longest = 40) {
@@ -25924,19 +25929,27 @@ function refusedReinclusionLines(refused, clashingWords) {
     .map((line) => [line.id, { text: line.text, clash: clashingWords?.[line.id] || clashingWords?.[line.source_line_item_id] }]));
 }
 
-// How many names of each of its two lists the message of refused lines gives, so that its X stays on a phone's screen: five
-// together, as in quoteSessionDeleteNames, and fewer where they are long. A list that has names gives at least one.
+// The names of each of its two lists that the message of refused lines gives, so that its X stays on a phone's screen: five
+// together, as in quoteSessionDeleteNames, and fewer where they are long. A list that has names gives at least one, and only
+// where one of each is still too long are they cut short.
 const REFUSED_LINES_NAMED = 5;
-const REFUSED_NAMES_LONGEST = 450;
+const REFUSED_NAMES_LONGEST = 360; // Letters, also all capitals, that leave the X in a window of 360 by 640.
 function refusedLinesNamed(clashing, others) {
   let first = Math.min(clashing.length, REFUSED_LINES_NAMED - Math.min(others.length, 1));
   let second = Math.min(others.length, REFUSED_LINES_NAMED - first);
-  const tooLong = () => [...clashing.slice(0, first), ...others.slice(0, second)].join("").length > REFUSED_NAMES_LONGEST;
+  const lettersOf = (names) => names.join("").length;
+  const tooLong = () => lettersOf(clashing.slice(0, first)) + lettersOf(others.slice(0, second)) > REFUSED_NAMES_LONGEST;
   while ((first > 1 || second > 1) && tooLong()) {
     if (first >= second) first -= 1;
     else second -= 1;
   }
-  return [first, second];
+  // Each may take what the other leaves, and half at least.
+  const cut = (names, beside) => {
+    const most = Math.max(REFUSED_NAMES_LONGEST - lettersOf(beside), REFUSED_NAMES_LONGEST / 2);
+    return names.map((name) => (name.length > most ? `${name.slice(0, most - 4).trim()}..."` : name));
+  };
+  const [words, plain] = [clashing.slice(0, first), others.slice(0, second)];
+  return tooLong() ? [cut(words, plain), cut(plain, words)] : [words, plain];
 }
 
 // What the refused lines still need, or "" once each is excluded or its words changed, with Re say.
@@ -25947,8 +25960,8 @@ function refusedReinclusionsMessage(refused) {
   const names = lines.filter((line) => !refused.get(line.id).clash).map((line) => `"${cleanCustomerQuoteLineText(line.catalog_description || line.text)}"`);
   const [clashingNamed, othersNamed] = refusedLinesNamed(clashing, names);
   return [
-    clashing.length ? clashingWordsMessage(clashing, clashingNamed) : "",
-    names.length ? `The old price could not be restored for ${namedInMessage(names, String, othersNamed)}. Exclude the line, or confirm again and enter its price in Output.` : "",
+    clashing.length ? clashingWordsMessage(clashingNamed, clashing.length) : "",
+    names.length ? `The old price could not be restored for ${countedInMessage(othersNamed, names.length)}. Exclude the line, or confirm again and enter its price in Output.` : "",
   ].filter(Boolean).join(" ");
 }
 
@@ -25960,9 +25973,9 @@ function clashingWordsText({ item, words }) {
   return `${joinedInMessage(words.map((word) => shortRowWords({ description: word })), " and ")} ${words.length === 1 ? "does" : "do"} not fit "${item}"`;
 }
 
-function clashingWordsMessage(clashes, most) {
-  const said = clashes.length > most ? namedInMessage(clashes, String, most) : joinedInMessage(clashes, ", and ");
-  return clashes.length === 1
+function clashingWordsMessage(named, all) {
+  const said = all > named.length ? countedInMessage(named, all) : joinedInMessage(named, ", and ");
+  return all === 1
     ? `${said}, so its old price was not put back. Change the line with Re, exclude it, or confirm again and enter its price in Output.`
     : `${said}, so their old prices were not put back. Change the lines with Re, exclude them, or confirm again and enter their prices in Output.`;
 }
