@@ -688,7 +688,9 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   storage and database storage); CI never reaches the rehearsal or live app. No trigger, secret or required
   check changes. The live-data end-to-end test (Pass A on a copy of live before the switch, Pass B
   read-only on live after it, `scripts/copy_live_objects_to_rehearsal.py`, `scripts/live_rollback.py`) is
-  part of that manual procedure, run from the laptop; CI runs only its offline and loopback tests
+  part of that manual procedure, run from the laptop, and so are the 3D helper beside each app
+  (`scripts/blender_helper_host.sh`, `scripts/set_blender_helper_key.py`) and the two read-only questions to
+  live (`scripts/live_read_only_facts.py`); CI runs only its offline and loopback tests
   (`tests/test_live_e2e.mjs` in the same npm step, the Python tests in the unittest step). The feature run on
   live (`scripts/live-feature-run.mjs`) is tested in that npm step too, against local made-up servers only
   (`tests/test_live_feature_run.mjs`, `tests/test_live_feature_run_app.mjs`,

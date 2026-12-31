@@ -4,10 +4,11 @@ A small, locked-down service that turns one 3D file into four pictures, a list o
 SQAG's own `.glb` reader (`webapp/model_intake.py`, `read_design`) then reads that `.glb`, so every 3D
 format ends in the same design evidence as a design package or a bare `.glb`.
 
-Status: built and tested in CI only. The staff analysis job calls it when `SQAG_BLENDER_HELPER_URL` and
+Status: built and tested in CI, and run beside an app only by the steps of the
+[release runbook](internal-uat-coolify-deploy.md), each with the owner's own OK. The staff analysis job calls it when `SQAG_BLENDER_HELPER_URL` and
 `SQAG_BLENDER_HELPER_SIGNING_KEY` are both set, never in the request thread; staff cannot add a 3D file on the page yet,
-and the Quotation API's `create` does not call it. It is not deployed anywhere: the scripts that run it beside the app
-are below (On a server), and running it on rehearsal or live is a separate step with its own owner OK.
+and the Quotation API's `create` does not call it. How it runs on a server is below
+(On a server).
 
 ## What it takes and gives back
 
@@ -259,7 +260,7 @@ Two things to know:
 
 ### An early try on the test server
 
-These steps try the helper alone, before any release: one image, one helper with its network, and the check with
+These steps try the helper alone, outside a release (a release has its own steps in the runbook): one image, one helper with its network, and the check with
 made-up models. No app is made or changed and Coolify is not used. Every step on the server needs the owner's OK for
 this list. `<sha>` is the full commit, `<short>` its first 7 characters.
 
@@ -325,7 +326,7 @@ this list. `<sha>` is the full commit, `<short>` its first 7 characters.
    ```
 
 What the try leaves open, because it has no Coolify app: that Coolify keeps the app's fixed address on this network, that
-its proxy starts as before with it there, and that the settings reach the app.
+its proxy starts as before with it there, and that the settings reach the app. Steps 3 and 7 of the runbook show those.
 
 ## Pinned outside files
 
@@ -399,8 +400,8 @@ refused there locally and in one CI run, not in another. The memory-cap test the
 about three times the 4 GiB cap (20 subdivided objects of about 600 MiB each, killed in about 30 s).
 For comparison, 16 samples with the default denoiser took about 43 s per view on the same machine.
 Real design files with large textures or millions of triangles will take longer; the 600 s limit refuses
-anything slower. These are test-machine numbers, not the server's: the server's own numbers come from the
-rehearsal run.
+anything slower. These are test-machine numbers, not the server's: the server's own numbers are
+measured in each release (runbook, step 8.2).
 
 ## Files
 

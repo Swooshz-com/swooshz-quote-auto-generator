@@ -1064,6 +1064,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    - **UAT fail.** The fix goes back to the builder. The next candidate
      replaces the image on the same copy: set its `REHEARSAL_IMAGE_ID`,
      redeploy and run 8.1's walk and checks again, then this step again.
+     - When the fix changed the 3D helper (the `git diff` of step 2), build the
+       helper and give the copy the new one with a new key (step 3) before that
+       redeploy.
      - Give every file they write a new name (`pass-a-2.json`,
        `pass-a-targets-2.json`, `copy-app-2.js` and so on). As it stands, the
        command writes over the first `pass-a.json`, the one file Pass B needs.
@@ -1447,9 +1450,6 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      **Never do a line by hand on live:** no guard is there, and the run has
      already deleted its items. To have one run on live, give it a step, in this
      release's steps file or in the script itself.
-   - **3D files:** when the page takes them, this run adds a made-up `.blend` and
-     a made-up `.glb` to its own quotes, inside the same AI cap. Nothing else sends
-     a 3D file to live.
    - **Made-up items only:** the run makes its own quotes, pricing reference,
      template and profile, named `TEST - live check` with the run's tag (the
      checklist's `UAT ...` names stand for these), and keeps a list of them.
@@ -1462,6 +1462,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      owner makes their own quote in their own test. An item the result names as
      left, or as new and not proved the run's (`not_proved_ours`), needs a
      person to look at it.
+   - **3D files:** when the page takes them, this run adds a made-up `.blend` and
+     a made-up `.glb` to its own quotes, inside the same AI cap. Nothing else sends
+     a 3D file to live.
    - **Paid AI** stays inside the cap agreed in 8.2, for this run and every
      repeat together, in the OK's own ledger. A run whose ledger can no longer
      be read stops its paid AI, takes its items away and is no pass: nobody can
