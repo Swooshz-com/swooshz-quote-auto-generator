@@ -241,7 +241,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      proxy in step 7 when it is due. Both test apps name their helper's network,
      so without that OK neither can be deployed. For paid AI,
      list the checklist lines marked `$` with the app each runs on, count their
-     calls with the checks' own (steps 4 and 6, and `verify` on the copy), and ask
+     calls with the checks' own (steps 4 and 6, and `verify` and the
+     helper-off check on the copy), and ask
      for that sum and a third more. Run those lines together, last on each app.
      Only the picked quotes (8.1) and the UAT pass (8.2) are asked later.
    - The candidate leaves out nothing live has. A live fix may sit on its own
@@ -594,6 +595,21 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    Six lines, each with `"result": "read"`, 4 pictures and the booth's size:
    6 x 3 x 2.55 m with 9 parts, but 6 x 3 x 2.5 m with 8 parts for `booth.3ds`.
    Any other line holds promotion.
+
+   Then one of them the way staff send it. Fetch the made-up `.blend` once, and
+   run the check that adds it to a new quote and has it analysed. It is one paid
+   analysis:
+
+   ```powershell
+   scp.exe -o BatchMode=yes "swooshz-vps:$helperFolder/models/booth.blend" "$out\booth.blend"
+   node scripts\rehearsal-check.mjs --profile design-file --design-file "$out\booth.blend" --base-url $rehearsal --result "$out\design-file.json" --ai-ok --ai-ledger $ledger --db-guard $guard
+   ```
+
+   It waits for a slow 3D file as long as the app itself does (33 minutes, on top
+   of the 4 minutes a picture gets). It must pass. Exit code 3 with
+   `"result":"not_tested"` means that the page takes no 3D files: that is right
+   only for a release whose page does not take them yet, and is recorded as not
+   tested, never as passed.
 
 7. **Rollback drill.** Set `REHEARSAL_IMAGE_ID` back to the current image,
    redeploy and run the reopen profile with `--db-guard $guard` (result
@@ -987,12 +1003,27 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
         curl.exe -sI "https://<live host>/api/health" | Select-String "cf-ray"
         ```
 
-     6. **Helper off.** Stop the copy's helper, and on the page start the analysis
-        of a quote that has only a `.blend`. Staff must read "The 3D converter
-        could not convert this file right now. Try again later, or send the design
-        package or a .glb export.", and the AI account must show no new call. Start
-        the helper again with `--keep-key`: the same analysis then works, and is
-        paid.
+     6. **Helper off** (checklist line ER-13). The check does the staff side and
+        says when it is your turn:
+
+        ```powershell
+        node scripts\rehearsal-check.mjs --profile design-file --helper-off --design-file "$out\booth.blend" --base-url $copy --result "$out\copy-helper-off.json" --ai-ok --ai-ledger $ledger --db-guard $copyGuard
+        ```
+
+        When it asks, stop the copy's helper (`stop --instance rehearsal-copy`, as
+        in step 7) and press Enter, or make the file it names. It then adds a
+        `.blend` to a new quote. Staff must read "The 3D converter could not
+        convert this file right now. Try again later, or send the design package or
+        a .glb export.", and that analysis must cost nothing. A picture must be
+        analysed all the same. When it asks again, start the helper with
+        `--keep-key`, wait until its `check` passes, and press Enter: a `.blend` is
+        then analysed. Two paid analyses. The app keeps what it read of a file for
+        two hours, so the very same file would be analysed without the helper: the
+        check sends another file each time. By hand, use a file this copy has not
+        had yet.
+
+        If the check ends in between, it says `helper_left_off`: start the helper
+        again yourself.
 
      Numbers 4 and 6 need the page. While it takes no 3D file (checklist line
      RU-09), record them `NOT RUN` with that reason.
