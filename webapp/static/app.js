@@ -27290,18 +27290,27 @@ class WhatsNewPanel {
 
   async fetchOlder(date) {
     this.older.set(date, { status: "loading" });
-    this.older.set(date, await this.fetchNotes(`/api/whats-new?date=${date}`, (data) => {
+    const read = await this.fetchNotes(`/api/whats-new?date=${date}`, (data) => {
       const update = WhatsNewPanel.validUpdate(data?.update);
       return update?.date === date ? update : null;
-    }));
-    if (this.isOpen() && this.view === "older" && this.date === date) this.render();
+    });
+    // The sign-in ended while the page stayed open, and staff pressed for this read: the page goes to the sign-in. Where it
+    // cannot leave yet it has said why, so the panel is back at its lines, and the next press asks again.
+    const signInEnded = await recoverFromAuthenticationResponse(read.answer, read.answer?.data);
+    if (signInEnded) this.older.delete(date);
+    else this.older.set(date, read);
+    if (!this.isOpen() || this.view !== "older" || this.date !== date) return;
+    if (signInEnded) this.view = "list";
+    this.render();
   }
 
-  // One read and how it ended: ready with its value, or error with the support reference and code to show.
+  // One read and how it ended: ready with its value, or error with the support reference and code to show, and the server's
+  // answer where a whole one came.
   async fetchNotes(url, valid) {
     let value = null;
     let reference = "";
     let code = "CONNECTION_LOST";
+    let answer;
     const limit = new AbortController();
     const timer = window.setTimeout(() => limit.abort(), WhatsNewPanel.READ_LIMIT_MS);
     try {
@@ -27311,6 +27320,7 @@ class WhatsNewPanel {
         throw error;
       });
       code = errorCodeFrom(data);
+      answer = { status: response.status, data };
       if (response.ok) value = valid(data);
       else if (WhatsNewPanel.REFERENCE.test(data?.error_reference || "")) reference = data.error_reference;
     } catch {
@@ -27318,7 +27328,7 @@ class WhatsNewPanel {
     } finally {
       window.clearTimeout(timer);
     }
-    return value ? { status: "ready", value } : { status: "error", reference, code };
+    return value ? { status: "ready", value } : { status: "error", reference, code, answer };
   }
 
   // The whole answer or nothing: one part out of shape refuses it all.
