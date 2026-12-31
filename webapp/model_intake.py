@@ -592,8 +592,9 @@ _CONVERTER_NOTES = MappingProxyType({
     "linked_file_missing": "The 3D file links to other files that were not sent, so parts may be missing.",
     "image_file_missing": "The 3D file names pictures that were not sent, so some surfaces show no picture.",
     "text_file_missing": "The 3D file names text files that were not sent.",
-    "parts_missing": "Some shapes in the 3D file (such as hair, points or smoke) show in its pictures but are not in its "
-                     "measured parts. Check the parts against the pictures, or send a .glb export.",
+    "parts_missing": "Some shapes in the 3D file may differ between its pictures, its measured parts and the design's own "
+                     "render: missing, another size, or a hole. Check the parts against the pictures and that render, or "
+                     "send a .glb export.",
     "objects_truncated": "The 3D file has more parts or details than are listed; the rest were left out.",
 })
 
