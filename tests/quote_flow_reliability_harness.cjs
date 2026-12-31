@@ -501,13 +501,14 @@ async function lifecycleCases() {
     if (family === "customer" && outcome !== "success") assert.equal(state.activeSidePanel, "customer");
     cases++;
   }
-  const f = lifecycleFixture(["withQuoteStepLoading", "goToNextSidePanel", "postJsonFetchFailure", "replyWasCut", "jsonFromResponse", "getJson", "fetchCompanyProfileExport", "fetchFile", "finishDashboardOperation"]);
+  const f = lifecycleFixture(["withQuoteStepLoading", "goToNextSidePanel", "postJsonFetchFailure", "replyWasCut", "jsonFromResponse", "fetchAnswer", "getJson", "fetchCompanyProfileExport", "fetchFile", "finishDashboardOperation"]);
   const { context: c, state, calls } = f;
   let logged = 0, cleared = 0;
   c.logClientEvent = () => { logged++; };
   c.fetchFailureLogDetails = url => ({ url, reason: "fetch_failed" });
   c.safeProfileId = value => value;
   c.clearDashboardOperation = () => { cleared++; };
+  Object.assign(c, { AbortController, setTimeout, clearTimeout, SERVER_ANSWER_LIMIT_MS: 60000 });
   c.fetch = async () => { throw Error("synthetic-fetch-failure"); };
   f.beforeunload();
   assert.equal(c.postJsonFetchFailure("/synthetic").data.page_unloading, false);

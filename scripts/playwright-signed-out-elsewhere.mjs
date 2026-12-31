@@ -1,7 +1,7 @@
-// Signing out in one window while another window of the same browser is open (#209 rows 35 to 38, 42, 43, 68, 82, 83 and 89 to
-// 92). The other window goes to the Signed out page by itself, keeps what was changed there for the same person's next sign-in, a new
-// picture and a running analysis included, and drops all of it, from the screen too, once another person signs in, whose own
-// work it leaves alone. A window that misses the sign-out reaches the sign-in form at its next request. Logout itself always
+// Signing out in one window while another window of the same browser is open (#209 rows 35 to 38, 42, 43, 68, 82, 83, 89 to 92
+// and 118). The other window goes to the Signed out page by itself, keeps what was changed there for the same person's next
+// sign-in, a new picture and a running analysis included, and drops all of it, from the screen too, once another person signs
+// in, whose own work it leaves alone. A window that misses the sign-out reaches the sign-in form at its next request. Logout itself always
 // ends or says why not.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
 // The argument is one part (everyWindow, goesOnAgain, samePerson, anotherPerson or freshTab), or a piece of a check's name to
@@ -450,6 +450,46 @@ async function goesOnAgain() {
     const sent = await page.evaluate(() => ({ notice: state.basisChat.completionNotice?.kind || "", applies: !elements.basisChatApplyButton.disabled }));
     return { ok: refused.includes("Sign in is required. Keep this page open") && on && !after.said && after.typed === "should be red" && after.who.startsWith("Signed in as ")
       && !sent.notice && sent.applies, detail: { refused, on, after, sent } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+
+  // Row 118. Sent while nobody is signed in, the message goes back into its box, which holds the window: it neither leaves nor
+  // loses the words, and Send works once the same person is signed in again.
+  await testCase("aReMessageSentWhileSignedOutGoesBackIntoItsBox", async (page) => {
+    const { other } = await twoWindows(page);
+    await halfTypeReMessage(page, "should be red");
+    await signOutIn(other);
+    await page.evaluate(() => { void getJson("/api/quote-sessions"); });
+    await refusedOnce(page);
+    if (await said(page)) await page.locator("#stepMessagePopupClose").click();
+    await page.locator("#basisChatPrompt").press("Enter");
+    await page.waitForFunction(() => state.basisChat.completionNotice, null, { timeout: 15000 });
+    // Longer than the window took to leave.
+    await page.waitForTimeout(8500);
+    const words = () => page.locator("#basisChatPrompt").inputValue({ timeout: 2000 }).catch(() => "no box");
+    const stays = { path: new URL(page.url()).pathname, words: await words() };
+    if (stays.path !== "/") return { ok: false, detail: { stays } };
+    await signInAt(other);
+    const on = await goesOn(page);
+    if (await said(page)) await page.locator("#stepMessagePopupClose").click();
+    await fs.writeFile(path.join(run.runRoot, "basis-chat-reply.json"), JSON.stringify({ text: "sqm synthetic carpet tile - red", tag: null, quantity: null, unit: null }));
+    await page.locator("#basisChatSendButton").click();
+    const applies = await page.waitForFunction(() => !elements.basisChatProposalActions.hidden && !elements.basisChatApplyButton.disabled, null, { timeout: 60000 }).then(() => true, () => false);
+    return { ok: stays.words === "should be red" && on && applies && await words() === "", detail: { stays, on, applies, words: await words() } };
+  }, { expectedStarts: 2, expectedCalls: 1 });
+
+  // When Send itself finds the sign-in ended and nothing else is half done, the window goes, and the message is in the chat
+  // after the next sign-in.
+  await testCase("aReMessageThatMeetsTheEndedSignInIsInTheChatAfterwards", async (page) => {
+    const { other } = await twoWindows(page);
+    await missesTheSignOut(page);
+    await halfTypeReMessage(page, "should be red");
+    await signOutIn(other);
+    await page.locator("#basisChatPrompt").press("Enter");
+    const ends = await reachesSignIn(page);
+    await signInAt(page);
+    await settled(page);
+    const chat = await page.locator("#basisChatMessages").innerText();
+    return { ok: ends !== "/" && /should be red[^]*Send it again/.test(chat), detail: { ends, chat } };
   }, { expectedStarts: 2, expectedCalls: 1 });
 
   await testCase("unsavedPricingEditsGoOutAfterARefusedSave", async (page) => {
