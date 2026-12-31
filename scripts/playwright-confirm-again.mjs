@@ -7,7 +7,7 @@
 // With Load and without. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { copiedQuoteStateDifferences } from "./lib/copied-quote-state.mjs";
-import { OUTPUT_EDITS, OutputStaff, editedLines, editedRows } from "./lib/output-row-edits.mjs";
+import { OUTPUT_EDITS, OutputStaff, PRICE_TYPED_FIRST, editedLines, editedRows, priceAfterEdit } from "./lib/output-row-edits.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -48,11 +48,13 @@ async function rows() {
   await run.buildToBasis(page, { loadCompany });
   await toOutput(page);
   const confirmed = (await quoteOnScreen(page)).output;
-  for (const line of editedLines) await type(page, line.id, [...(line.hand ? [["unit_price_override", "30"]] : []), ...OUTPUT_EDITS[line.edit]]);
+  for (const line of editedLines) await type(page, line.id, [...(line.hand ? [["unit_price_override", PRICE_TYPED_FIRST]] : []), ...OUTPUT_EDITS[line.edit]]);
   for (const [id, edits] of STANDARD_EDITS) await type(page, id, edits);
   await idle(page);
   const sourceId = await page.evaluate(() => state.quoteSessionId);
   const typed = (await quoteOnScreen(page)).output;
+  const wrongPrices = priceAfterEdit(typed);
+  assert(!Object.keys(wrongPrices).length, "a price typed before the row's words, section or unit is not right after them: " + Object.keys(wrongPrices).join(", "), wrongPrices);
   const check = (stage, { output, notice = "" }) => {
     const lost = differences(typed, output);
     assert(!Object.keys(lost).length && !notice, stage + " changed what staff typed in Output: " + Object.keys(lost).join(", "), { lost, notice });

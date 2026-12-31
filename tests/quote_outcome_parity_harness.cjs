@@ -11,7 +11,7 @@ const functions = new Map(
   [...source.matchAll(/^(?:async )?function ([A-Za-z0-9_]+)\([^]*?^}/gm)].map((match) => [match[1], match[0]]),
 );
 const needed = [
-  "numberOrNull", "normalizeUnit", "cleanCustomerQuoteLineText", "canonicalPricingAuthorityText",
+  "numberOrNull", "normalizeUnit", "cleanCustomerQuoteLineText", "canonicalPricingAuthorityText", "pricingAuthorityWords",
   "bracketedCatalogReferenceParts", "isInformationalDimensionText", "basisLineIsInformationalDimension",
   "indexedBasisEntries", "originalBasisLineForPricing", "outputIsOlder", "basisPricingRow", "basisAnalysisReferenceIsCurrentForPass",
   "formatQuantityNumber", "leadingNumber", "leadingQuantityPrefix", "normalizeQuantityPrefixUnit", "normalizedLineTextQuantityParts", "quantityUnitAliases", "sameWordsButTheirSize", "startsWithQuantityUnit", "stripLeadingQuantityCountFromLineText",

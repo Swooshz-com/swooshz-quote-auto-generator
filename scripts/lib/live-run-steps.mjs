@@ -499,9 +499,9 @@ const onOutput = (seat) => [
     const row = app.page.locator(`#pricingMatchesBody tr[data-output-row="${at}"] td[data-output-label^="Amount"]`);
     must(Math.abs(amount(await row.innerText()) - Math.round(after.quantity * 1250) / 100) < 0.011, "the amount is not quantity times price");
     must((await app.text(`#pricingMatchesBody tr[data-output-row="${at}"] .output-fx-cell`)).startsWith("Not used"), "a typed price is changed by the exchange rate");
-    // The same row's other cells, then an Included one's: a new quantity keeps the price, new words ask for it again, but
-    // never on the Included row.
-    const cells = { quantity: "3", section: "TEST section", description: `${after.description}, as typed`, unit: "lot" };
+    // The same row's other cells, then an Included one's: a new quantity, section and words keep the typed price, a new unit
+    // asks for it again, but never on the Included row.
+    const cells = { quantity: "3", section: "TEST section", description: `${after.description}, as typed`, unit: after.unit === "lot" ? "days" : "lot" };
     const change = async (id, field) => {
       await app.typeCell(id, field, cells[field], { saved: false });
       const changed = await app.row(id);
@@ -510,7 +510,8 @@ const onOutput = (seat) => [
     };
     must((await change(after.id, "quantity")).shown === 12.5, "a new quantity lost the price");
     must(amount((await app.output()).rows[(await app.rows()).findIndex((other) => other.id === after.id)][4]) === 37.5, "the amount does not follow the quantity");
-    for (const field of ["section", "description", "unit"]) must((await change(after.id, field)).shown === null, `the price is still there after a new ${field}`);
+    for (const field of ["section", "description"]) must((await change(after.id, field)).shown === 12.5, `a new ${field} lost the typed price`);
+    must((await change(after.id, "unit")).shown === null, "the price is still there after a new unit");
     await app.price((await app.rows()).findIndex((other) => other.id === after.id), "12.5");
     const included = "standard-waste-disposal";
     if ((await app.row(included))?.mode !== "Included") throw new NotRun("the quote has no Included service row");

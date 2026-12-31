@@ -1306,22 +1306,24 @@ function cleanCustomerQuoteLineText(value = "") {
   let text = normalizeUnit(String(value || "").normalize("NFC").trim().replace(/\s+/g, " "));
   text = text.replace(/(^|[^A-Za-z0-9])m\s*(?:2|\^2)(?=$|[^A-Za-z0-9])/gi, "$1sqm");
   text = text.replace(/(^|[^A-Za-z0-9])sq\.?\s*m\.?(?=$|[^A-Za-z0-9])/gi, "$1sqm");
+  // Words that say where the text came from, with a colon left over in front of a number ("visible in image: 3"). Any other
+  // colon is the line's own, as in a time or a scale (quote_engine.py `PROVENANCE_PHRASES`, tests/fixtures/line-texts.json).
   const replacements = [
-    /\s+taken\s+from\s+quotation\s+title\s*:?\s*/gi,
-    /\s+from\s+quotation\s+title\s*:?\s*/gi,
-    /\s+visible\s+in\s+image(?:s)?\s*(?:at\s+)?/gi,
-    /\s+as\s+seen\s+in\s+render\s*/gi,
-    /\s+as\s+per\s+image\s*/gi,
-    /\s+based\s+on\s+uploaded\s+reference\s*/gi,
-    /\s+ai\s+detected\s*:?\s*/gi,
-    /\s+assumed\s+from\s+image\s*/gi,
-    /\s+suggested\s+by\s+image\s*/gi,
-    /\s+from\s+reference\s+image\s*/gi,
-    /\s+appears\s+to\s+be\s+/gi,
-    /\s+likely\s+/gi,
+    /\s+taken\s+from\s+quotation\s+title\s*:?\s*(?::\s*(?=[0-9]))?/gi,
+    /\s+from\s+quotation\s+title\s*:?\s*(?::\s*(?=[0-9]))?/gi,
+    /\s+visible\s+in\s+image(?:s)?\s*(?:at\s+)?(?::\s*(?=[0-9]))?/gi,
+    /\s+as\s+seen\s+in\s+render\s*(?::\s*(?=[0-9]))?/gi,
+    /\s+as\s+per\s+image\s*(?::\s*(?=[0-9]))?/gi,
+    /\s+based\s+on\s+uploaded\s+reference\s*(?::\s*(?=[0-9]))?/gi,
+    /\s+ai\s+detected\s*:?\s*(?::\s*(?=[0-9]))?/gi,
+    /\s+assumed\s+from\s+image\s*(?::\s*(?=[0-9]))?/gi,
+    /\s+suggested\s+by\s+image\s*(?::\s*(?=[0-9]))?/gi,
+    /\s+from\s+reference\s+image\s*(?::\s*(?=[0-9]))?/gi,
+    /\s+appears\s+to\s+be\s+(?::\s*(?=[0-9]))?/gi,
+    /\s+likely\s+(?::\s*(?=[0-9]))?/gi,
   ];
   replacements.forEach((pattern) => { text = text.replace(pattern, " "); });
-  return text.replace(/\s+(:|,|\.)/g, "$1").replace(/:\s*([0-9])/g, " $1").replace(/\s{2,}/g, " ").replace(/^[ ;]+|[ ;]+$/g, "");
+  return text.replace(/\s+(:|,|\.)/g, "$1").replace(/\s{2,}/g, " ").replace(/^[ ;]+|[ ;]+$/g, "");
 }
 
 function pricingReferenceLineText(value = "") {
@@ -1423,7 +1425,7 @@ function stripLeadingQuantityCountFromLineText(text = "", quantity = "", unit = 
   const originalMatch = cleaned.match(/^-?\d[\d,]*(?:\.\d+)?/);
   if (!originalMatch) return cleaned;
   const remainder = cleaned.slice(originalMatch[0].length);
-  if (!startsWithQuantityUnit(remainder, unit)) return cleaned;
+  if (/^:\d/.test(remainder) || !startsWithQuantityUnit(remainder, unit)) return cleaned; // A time or a scale ("1:50") is no count.
   return remainder.replace(/^[\s:;,\-]+/, "").trim() || cleaned;
 }
 
@@ -3675,6 +3677,12 @@ function canonicalPricingAuthorityText(value = "") {
     .replace(/^ +| +$/g, "");
 }
 
+// A row's words as its price is kept for them: a colon before a number counts as a space. Quotes saved before colons were
+// kept hold "22 00" where a name or a line says "22:00"; both are the same words (server.py `pricing_authority_words`).
+function pricingAuthorityWords(value = "") {
+  return canonicalPricingAuthorityText(canonicalPricingAuthorityText(value).replace(/:\s*(?=[0-9])/g, " "));
+}
+
 function canonicalPricingAuthorityUnit(value = "") {
   const text = canonicalPricingAuthorityText(value);
   const lower = text.toLowerCase().replace(/^[. ]+|[. ]+$/g, "");
@@ -3695,7 +3703,7 @@ function pricingAuthorityContext(row = {}) {
   return {
     source_basis_line_id: canonicalPricingAuthorityText(row.source_basis_line_id || ""),
     section: canonicalPricingAuthorityText(row.section || "") || "General",
-    description: canonicalPricingAuthorityText(row.description || ""),
+    description: pricingAuthorityWords(row.description || ""),
     unit: canonicalPricingAuthorityUnit(row.unit || ""),
     pricing_keyword: canonicalPricingAuthorityText(row.pricing_keyword || ""),
   };
@@ -3705,14 +3713,7 @@ function pricingAuthorityContextMatches(authority, row = {}) {
   if (!authority || typeof authority !== "object" || !authority.context || typeof authority.context !== "object") return false;
   if (Object.keys(authority.context).sort().join("|") !== [...PRICING_AUTHORITY_CONTEXT_FIELDS].sort().join("|")) return false;
   if (PRICING_AUTHORITY_CONTEXT_FIELDS.some((field) => typeof authority.context[field] !== "string")) return false;
-  const supplied = {
-    source_basis_line_id: canonicalPricingAuthorityText(authority.context.source_basis_line_id || ""),
-    section: canonicalPricingAuthorityText(authority.context.section || "") || "General",
-    description: canonicalPricingAuthorityText(authority.context.description || ""),
-    unit: canonicalPricingAuthorityUnit(authority.context.unit || ""),
-    pricing_keyword: canonicalPricingAuthorityText(authority.context.pricing_keyword || ""),
-  };
-  return JSON.stringify(supplied) === JSON.stringify(pricingAuthorityContext(row));
+  return JSON.stringify(pricingAuthorityContext(authority.context)) === JSON.stringify(pricingAuthorityContext(row));
 }
 
 function pricingAuthorityNumber(value) {
@@ -3890,8 +3891,8 @@ function pricingAuthorityPresentationRow(raw = {}, row = {}, catalogItem = null)
   if (currentDescription === authorityDescription) return authorityContextRow;
   const catalogDescription = pricingAuthorityCatalogDescription(catalogItem);
   const bracketed = bracketedCatalogReferenceParts(authorityDescription);
-  if (!catalogDescription || !bracketed || canonicalPricingAuthorityText(bracketed.reference) !== canonicalPricingAuthorityText(catalogDescription)) return null;
-  if (currentDescription !== canonicalPricingAuthorityText(catalogDescription)) return null;
+  if (!catalogDescription || !bracketed || pricingAuthorityWords(bracketed.reference) !== pricingAuthorityWords(catalogDescription)) return null;
+  if (currentDescription !== pricingAuthorityWords(catalogDescription)) return null;
   return authorityContextRow;
 }
 
@@ -4772,7 +4773,7 @@ function normalizeLineItem(item = {}) {
   // name, so they are neither read nor cut (server.py `row_quantity_parts`).
   const words = canonicalAuthorityText(cleanCustomerQuoteLineText(item.description || ""));
   const settled = Boolean(words) && [item.pricing_authority?.context?.description, item.pricing_reference_description, item.catalog_description]
-    .some((value) => typeof value === "string" && canonicalAuthorityText(cleanCustomerQuoteLineText(value)) === words);
+    .some((value) => typeof value === "string" && pricingAuthorityWords(cleanCustomerQuoteLineText(value)) === pricingAuthorityWords(words));
   const quantityParts = settled
     ? { text: words, quantity: item.quantity ?? "", unit: normalizeUnit(item.unit || "") }
     : normalizedLineTextQuantityParts(item.description || "", item.quantity ?? "", item.unit || "");
@@ -11575,7 +11576,7 @@ function normalizeOutputRow(row = {}) {
     ? catalogDescription
     : (
       catalogDescription
-      && legacyWrappedDescription?.reference === catalogDescription
+      && legacyWrappedDescription && pricingAuthorityWords(legacyWrappedDescription.reference) === pricingAuthorityWords(catalogDescription)
       && !legacyWrappedDescription.detail
         ? catalogDescription
         : currentDescription
@@ -15110,14 +15111,14 @@ function outputCatalogueBaseline(row = {}) {
   const item = outputReferenceCatalogItem(row, reference);
   if (!item) return null;
   const context = pricingAuthorityContext(row);
-  const description = canonicalPricingAuthorityText(cleanCustomerQuoteLineText(pricingAuthorityCatalogDescription(item)));
+  const description = pricingAuthorityWords(cleanCustomerQuoteLineText(pricingAuthorityCatalogDescription(item)));
   const section = canonicalPricingAuthorityText(item.section || "");
   const unit = canonicalPricingAuthorityUnit(item.unit || item.unit_hint || "");
   const bracketed = bracketedCatalogReferenceParts(context.description);
   if (!description || !section || !unit
     || context.section !== section
     || context.unit !== unit
-    || canonicalPricingAuthorityText(bracketed?.reference || context.description) !== description) return null;
+    || pricingAuthorityWords(bracketed?.reference || context.description) !== description) return null;
   return pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price);
 }
 
@@ -15708,10 +15709,12 @@ function commitOutputEditor(editor, { commit = true } = {}) {
       renderPricingMatches(state.outputRows);
       return "unchanged";
     }
-    // A price belongs to the row's wording, so new wording needs a price again. An Included row stays Included: it adds
-    // nothing whatever it says, and Included is one click away anyway (#569: edited standard service wording).
-    if (["source_basis_line_id", "section", "description", "unit", "pricing_keyword"].includes(field)) {
-      nextRow.pricing_authority = buildPricingAuthority(outputPriceAuthority(currentRow)?.variant === "included" ? "included" : "historical", nextRow);
+    // What staff gave the row stays as in Re (typedPriceAuthority): Included at every edit, a typed price until the unit
+    // changes (#430 row 8). A price of the price list belongs to the row's wording, so new wording asks for one again.
+    if (field !== "quantity") {
+      nextRow[field] = normalizeOutputRow(nextRow)[field]; // The price names the words as Output keeps them.
+      const unitChanged = canonicalPricingAuthorityUnit(nextRow.unit) !== canonicalPricingAuthorityUnit(currentRow.unit || "");
+      nextRow.pricing_authority = typedPriceAuthority(heldPriceAuthority(currentRow), nextRow, { unitChanged }) || buildPricingAuthority("historical", nextRow);
     }
   }
   // Consume before rerender, so synchronous focusout/change cannot replay.
@@ -16338,7 +16341,8 @@ function basisPricingRow(line, section) {
     || normalizeUnit(row.unit) !== normalizeUnit(original.unit)
     // A copy's analysis row names no item (copiedQuotePricingRow); the copy's note says which line held one.
     || ((row.pricing_keyword || "") !== (original.pricing_keyword || "") && (row.pricing_keyword || !(otherUnit || otherItem || copiedCatalogueMatchHolds(line))))
-    || (row.description !== basisDescription && row.description !== outputCatalogDescription(original))) return null;
+    || (pricingAuthorityWords(row.description) !== pricingAuthorityWords(basisDescription)
+      && pricingAuthorityWords(row.description) !== pricingAuthorityWords(outputCatalogDescription(original)))) return null;
   // The original analysis can recover a classification and offer, never a deferral decision.
   delete row.deferred_pricing;
   if (!changed) return row;
@@ -16411,7 +16415,7 @@ function basisRowSizeIsForLater(row) {
 // Whether two texts are one line's words: the same, or one is the other without the size it begins with, which goes out
 // once staff type it, in a row before or after its line ("6 nos bar stool" at 6 nos; server.py `same_words_but_their_size`).
 function sameWordsButTheirSize(first, second, unit) {
-  const forms = (text) => [text, normalizedLineTextQuantityParts(text).text, normalizedLineTextQuantityParts(text, leadingNumber(text), unit).text].map(cleanCustomerQuoteLineText);
+  const forms = (text) => [text, normalizedLineTextQuantityParts(text).text, normalizedLineTextQuantityParts(text, leadingNumber(text), unit).text].map((words) => pricingAuthorityWords(cleanCustomerQuoteLineText(words)));
   const [firstForms, secondForms] = [first, second].map(forms);
   return secondForms.includes(firstForms[0]) || firstForms.includes(secondForms[0]);
 }
@@ -19529,7 +19533,7 @@ function pricesStaffGave(rows, named) {
 // Each note holds the prices it names (rows), so the next analysis writes it anew: a note is true for the quote as it stands.
 function typedPricesAfterAnalysisFindings(givenOf) {
   const nowOf = firstRowOfEachLine(state.lineItems);
-  const reads = (row) => JSON.stringify([row.section, row.description].map((words) => canonicalPricingAuthorityText(words || "")));
+  const reads = (row) => JSON.stringify([row.section, row.description].map((words) => pricingAuthorityWords(words || "")));
   const inBasis = HeldOutput.byId(HeldOutput.lines());
   const readsNow = new Set(state.lineItems.map(reads));
   const [reworded, notKept, gone] = [[], [], []];
@@ -25942,8 +25946,13 @@ function typedPriceNames(rows, longest) {
   return namedInMessage(rows, (row) => `${shortRowWords(row, longest)} (${typedPriceText(row)})`);
 }
 
-function namedInMessage(rows, nameOf) {
-  return rows.slice(0, 20).map(nameOf).join(", ") + (rows.length > 20 ? ` and ${rows.length - 20} more` : "");
+function namedInMessage(rows, nameOf, most = 20) {
+  return countedInMessage(rows.slice(0, most).map(nameOf), rows.length);
+}
+
+// The names given of a list, and how many more it has.
+function countedInMessage(names, all) {
+  return names.join(", ") + (all > names.length ? ` and ${all - names.length} more` : "");
 }
 
 function shortRowWords({ description = "" }, longest = 40) {
@@ -25973,23 +25982,54 @@ function refusedReinclusionLines(refused, clashingWords) {
     .map((line) => [line.id, { text: line.text, clash: clashingWords?.[line.id] || clashingWords?.[line.source_line_item_id] }]));
 }
 
+// The names of each of its two lists that the message of refused lines gives, so that its X stays on a phone's screen: five
+// together, as in quoteSessionDeleteNames, and fewer where they are long. A list that has names gives at least one, and only
+// where one of each is still too long are they cut short. 360 letters, also all capitals, leave the X in a window of 360 by 640.
+const REFUSED_LINES_NAMED = 5;
+const REFUSED_NAMES_LONGEST = 360;
+function refusedLinesNamed(clashing, others) {
+  let first = Math.min(clashing.length, REFUSED_LINES_NAMED - Math.min(others.length, 1));
+  let second = Math.min(others.length, REFUSED_LINES_NAMED - first);
+  const lettersOf = (names) => names.join("").length;
+  const tooLong = () => lettersOf(clashing.slice(0, first)) + lettersOf(others.slice(0, second)) > REFUSED_NAMES_LONGEST;
+  while ((first > 1 || second > 1) && tooLong()) {
+    if (first >= second) first -= 1;
+    else second -= 1;
+  }
+  // Each may take what the other leaves, and half at least. An emoji of several parts is one character to staff.
+  const cut = (names, beside) => {
+    const most = Math.max(REFUSED_NAMES_LONGEST - lettersOf(beside), REFUSED_NAMES_LONGEST / 2);
+    const beforeCharacterAt = (name, place) => name.slice(0, new Intl.Segmenter().segment(name).containing(place).index);
+    return names.map((name) => (name.length > most ? `${beforeCharacterAt(name, most - 4).trim()}..."` : name));
+  };
+  const [words, plain] = [clashing.slice(0, first), others.slice(0, second)];
+  return tooLong() ? [cut(words, plain), cut(plain, words)] : [words, plain];
+}
+
 // What the refused lines still need, or "" once each is excluded or its words changed, with Re say.
 function refusedReinclusionsMessage(refused) {
   const lines = (state.quoteBasisSections || []).flatMap((section) => section.lines || [])
     .filter((line) => refused.get(line.id)?.text === line.text && normalizeBasisTag(line.tag) !== "Exclude");
-  const clashing = lines.map((line) => refused.get(line.id).clash).filter(Boolean);
+  const clashing = lines.map((line) => refused.get(line.id).clash).filter(Boolean).map(clashingWordsText);
   const names = lines.filter((line) => !refused.get(line.id).clash).map((line) => `"${cleanCustomerQuoteLineText(line.catalog_description || line.text)}"`);
+  const [clashingNamed, othersNamed] = refusedLinesNamed(clashing, names);
   return [
-    clashing.length ? clashingWordsMessage(clashing) : "",
-    names.length ? `The old price could not be restored for ${names.join(", ")}. Exclude the line, or confirm again and enter its price in Output.` : "",
+    clashing.length ? clashingWordsMessage(clashingNamed, clashing.length) : "",
+    names.length ? `The old price could not be restored for ${countedInMessage(othersNamed, names.length)}. Exclude the line, or confirm again and enter its price in Output.` : "",
   ].filter(Boolean).join(" ");
 }
 
-function clashingWordsMessage(clashes) {
-  const joined = (parts, and) => [parts.slice(0, -1).join(", "), parts.at(-1)].filter(Boolean).join(and);
-  const said = joined(clashes.map(({ item, words }) => (
-    `${joined(words.map((word) => shortRowWords({ description: word })), " and ")} ${words.length === 1 ? "does" : "do"} not fit "${item}"`)), ", and ");
-  return clashes.length === 1
+function joinedInMessage(parts, and) {
+  return [parts.slice(0, -1).join(", "), parts.at(-1)].filter(Boolean).join(and);
+}
+
+function clashingWordsText({ item, words }) {
+  return `${joinedInMessage(words.map((word) => shortRowWords({ description: word })), " and ")} ${words.length === 1 ? "does" : "do"} not fit "${item}"`;
+}
+
+function clashingWordsMessage(named, all) {
+  const said = all > named.length ? countedInMessage(named, all) : joinedInMessage(named, ", and ");
+  return all === 1
     ? `${said}, so its old price was not put back. Change the line with Re, exclude it, or confirm again and enter its price in Output.`
     : `${said}, so their old prices were not put back. Change the lines with Re, exclude them, or confirm again and enter their prices in Output.`;
 }

@@ -117,6 +117,54 @@ class OldPriceWordsTest(unittest.TestCase):
         # Each line went through the clock at least once a question, so the limit held for all of them together.
         self.assertLess(clock[0], 1.1)
 
+    def test_a_long_message_names_at_most_five_lines_and_counts_the_rest(self):
+        """Named and counted lines of each sentence are the lines refused (the owner, 30 Dec 2026: "and 4 more")."""
+        def clash(name="deck panel"):
+            return {"text": "[ deck panel ] - wooden", "clash": {"item": name, "words": ["wooden"]}}
+
+        plain, long_name = {"text": "arch"}, "x" * 200
+        wood, arch = '"wooden" does not fit "deck panel"', '"arch"'
+        many = ", so their old prices were not put back. Change the lines with Re, exclude them, or confirm again and enter their prices in Output."
+        one = ", so its old price was not put back. Change the line with Re, exclude it, or confirm again and enter its price in Output."
+        could = "The old price could not be restored for {}. Exclude the line, or confirm again and enter its price in Output."
+        named = lambda name, count, more=0: ", ".join([name] * count) + (f" and {more} more" if more else "")
+        out = {**plain, "out": True}
+        cases = (
+            ("none", [], ""),
+            ("one word", [clash()], wood + one),
+            ("two words", [clash()] * 2, f"{wood}, and {wood}{many}"),
+            ("five words", [clash()] * 5, f"{named(wood, 4)}, and {wood}{many}"),
+            ("six words", [clash()] * 6, named(wood, 5, 1) + many),
+            ("30 words", [clash()] * 30, named(wood, 5, 25) + many),
+            ("five without", [plain] * 5, could.format(named(arch, 5))),
+            ("six without", [plain] * 6, could.format(named(arch, 5, 1))),
+            ("30 without", [plain] * 30, could.format(named(arch, 5, 25))),
+            ("four and one", [plain, *[clash()] * 4], f"{named(wood, 3)}, and {wood}{many} {could.format(arch)}"),
+            ("a place kept for the second sentence", [*[clash()] * 9, plain], f"{named(wood, 4, 5)}{many} {could.format(arch)}"),
+            ("the places the first leaves", [clash(), *[plain] * 9], f"{wood}{one} {could.format(named(arch, 4, 5))}"),
+            ("long names", [{"text": long_name}] * 9, could.format(named(f'"{long_name}"', 1, 8))),
+            ("two long names that just fit", [{"text": "x" * 178}] * 9, could.format(named('"' + "x" * 178 + '"', 2, 7))),
+            ("one that just fits", [{"text": "y" * 358}] * 3, could.format(named('"' + "y" * 358 + '"', 1, 2))),
+            ("one that does not", [{"text": "y" * 359}] * 3, could.format(named('"' + "y" * 355 + '..."', 1, 2))),
+            ("one of each, both long", [*[clash("y" * 400)] * 3, *[{"text": "z" * 400}] * 3],
+             f"""{named('"wooden" does not fit "' + "y" * 153 + '..."', 1, 2)}{many} {could.format(named('"' + "z" * 175 + '..."', 1, 2))}"""),
+            ("one of each, the second long", [clash(), {"text": "z" * 400}], f"""{wood}{one} {could.format('"' + "z" * 321 + '..."')}"""),
+            # An emoji of one sign or of several is given whole or left out, never in part; the last one just has room.
+            *((f"cut at {name}", [{"text": "x" * before + sign + "y" * 200}], could.format('"' + "x" * before + kept + '..."')) for name, before, sign, kept in (
+                ("a thumb", 354, "\U0001F44D", ""), ("a thumb with a skin tone", 353, "\U0001F44D\U0001F3FD", ""), ("a flag", 352, "\U0001F1F8\U0001F1EC", ""),
+                ("a family", 350, "\U0001F468\u200D\U0001F469\u200D\U0001F467", ""),
+                ("a family with room", 347, "\U0001F468\u200D\U0001F469\u200D\U0001F467", "\U0001F468\u200D\U0001F469\u200D\U0001F467"))),
+            ("two X'd since", [*[plain] * 6, out, out], could.format(named(arch, 5, 1))),
+            ("down to five", [*[plain] * 5, out], could.format(named(arch, 5))),
+            ("all X'd", [out] * 9, ""),
+        )
+        done = subprocess.run([fixtures.require_node(self), "tests/standard_service_rows_harness.cjs"], cwd=fixtures.ROOT, capture_output=True, text=True, encoding="utf-8",
+                              input=json.dumps({"steps": [{"refused": refused} for _name, refused, _text in cases]}), timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        for (name, _refused, text), step in zip(cases, json.loads(done.stdout)["steps"], strict=True):
+            with self.subTest(name):
+                self.assertEqual(step["said"], [text])
+
     def test_rendered_message_names_the_words_of_each_line(self):
         with owned_browser_evidence_directory() as evidence_root:
             result = subprocess.run(

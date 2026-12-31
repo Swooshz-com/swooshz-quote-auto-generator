@@ -488,7 +488,7 @@ def pricing_authority_context(value: Any) -> dict[str, str]:
     return {
         "source_basis_line_id": canonical_pricing_authority_text(row.get("source_basis_line_id")),
         "section": canonical_pricing_authority_text(row.get("section")) or "General",
-        "description": canonical_pricing_authority_text(row.get("description")),
+        "description": pricing_authority_words(row.get("description")),
         "unit": canonical_pricing_authority_unit(row.get("unit")),
         "pricing_keyword": canonical_pricing_authority_text(row.get("pricing_keyword")),
     }
@@ -499,6 +499,11 @@ def canonical_pricing_authority_text(value: Any) -> str:
         return ""
     text = unicodedata.normalize("NFC", str(value))
     return PRICING_AUTHORITY_WHITESPACE_RE.sub(" ", text).strip(" ")
+
+
+def pricing_authority_words(value: Any) -> str:
+    # As webapp/server.py `pricing_authority_words`: a colon before a number counts as a space.
+    return canonical_pricing_authority_text(re.sub(r":\s*(?=[0-9])", " ", canonical_pricing_authority_text(value)))
 
 
 def canonical_pricing_authority_unit(value: Any) -> str:
@@ -620,14 +625,7 @@ def normalize_pricing_authority(
     if any(not isinstance(supplied_context.get(key), str) for key in PRICING_AUTHORITY_CONTEXT_FIELDS):
         return None
     context = pricing_authority_context(row)
-    canonical_supplied = {
-        "source_basis_line_id": canonical_pricing_authority_text(supplied_context.get("source_basis_line_id")),
-        "section": canonical_pricing_authority_text(supplied_context.get("section")) or "General",
-        "description": canonical_pricing_authority_text(supplied_context.get("description")),
-        "unit": canonical_pricing_authority_unit(supplied_context.get("unit")),
-        "pricing_keyword": canonical_pricing_authority_text(supplied_context.get("pricing_keyword")),
-    }
-    if canonical_supplied != context:
+    if pricing_authority_context(supplied_context) != context:
         return None
     if variant in {"none", "historical"}:
         return {
