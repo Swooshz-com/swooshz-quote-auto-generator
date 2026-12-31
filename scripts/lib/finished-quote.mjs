@@ -73,8 +73,8 @@ export class FinishedQuoteChecks {
     await this.page.waitForTimeout(1500); // the save after an Excel is made a moment later
     await this.flow.idle();
     const id = await this.flow.quoteId();
-    const { commercials, status, exports } = await this.quote(id);
-    assert(commercials.grand_total > 0 && status.quote_generated && exports.xlsx.exists, "the quote is not finished", { commercials, status });
+    const { commercials, status, exports, draft_state: { downloadFile } } = await this.quote(id);
+    assert(commercials.grand_total > 0 && status.quote_generated && exports.xlsx.exists && downloadFile?.url, "the quote is not finished", { commercials, status, downloadFile });
     return id;
   }
 
@@ -109,6 +109,32 @@ export class FinishedQuoteChecks {
     return this.flow.changeReference({ cost: this.cost += 1 });
   }
 
+  // The price list that quotes take their prices from is deleted. Returns what puts it there again.
+  async deleteReference() {
+    const route = "/api/settings/pricing-references";
+    const one = `${route}/synthetic-reference?source=company`;
+    const { body: { pricing_reference: { id, label, tax, currency, items }, save_revision: revision } } = await this.run.api(this.page, "GET", one);
+    const gone = await this.run.api(this.page, "DELETE", `${one}&save_revision=${encodeURIComponent(revision)}`, {});
+    assert(gone.status === 200, "the pricing reference was not deleted", gone);
+    return async () => {
+      const saved = await this.run.api(this.page, "POST", route, { id, label, tax, currency, items });
+      assert(saved.status === 200, "the pricing reference was not put back", saved);
+    };
+  }
+
+  // Presses a button that makes a file, and does this while the server holds that run with its Excel made.
+  async whileMaking(button, during) {
+    const hold = path.join(this.run.runRoot, "hold-excel");
+    await fs.writeFile(hold, "");
+    await this.page.locator(button).click();
+    for (const until = Date.now() + 180000; !(await fs.readFile(hold, "utf8")).includes("waiting");) {
+      assert(Date.now() < until, "the run did not make its file");
+      await this.page.waitForTimeout(50);
+    }
+    await during();
+    await fs.rm(hold);
+  }
+
   async reanalyse() {
     await this.run.openPanel(this.page, "basis");
     await this.page.locator("#analyseAgainButton").click();
@@ -121,6 +147,13 @@ export class FinishedQuoteChecks {
     await this.page.route(route, drop);
     await during();
     await this.page.unroute(route, drop);
+  }
+
+  // Upload is the one step that is open while a quote's prices need a review.
+  async changeKnownDetails() {
+    await this.run.openPanel(this.page, "images");
+    await this.page.locator("#knownDetails").fill("Changed synthetic details");
+    await this.page.locator("#knownDetails").press("Tab");
   }
 
   async changeProjectNumber() {

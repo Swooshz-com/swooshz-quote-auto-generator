@@ -1,6 +1,7 @@
 // A finished quote stays finished (#250): a save that staff did not cause never takes its total or its files away.
 // Each part is a run of its own. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { FinishedQuoteChecks } from "./lib/finished-quote.mjs";
+import { fingerprint } from "./lib/quote-flow-steps.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
 
 // Download Excel and View PDF, refused because the pricing reference changed, then Back to Dashboard.
@@ -20,9 +21,7 @@ async function refused(checks) {
   }
   // What staff change themselves is saved, and then the total goes until the prices are confirmed again.
   await checks.open(id);
-  // Its pricing reference changed, so only Upload is open.
-  await checks.page.locator("#knownDetails").fill("Changed synthetic details");
-  await checks.page.locator("#knownDetails").press("Tab");
+  await checks.changeKnownDetails();
   await checks.flow.toDashboard();
   const changed = await checks.quote(id);
   checks.expect([changed.draft_state.quoteDetails.project.known_details, changed.commercials.grand_total], ["Changed synthetic details", null], "what staff changed is not saved");
@@ -46,8 +45,8 @@ async function release(checks) {
       await checks.page.locator(button).click();
       await checks.saidSomething(/pricing reference changed/, `${button} does not say why`);
       await checks.flow.toDashboard();
-      await checks.flow.changeReference({ items }); // its Excel is offered again once the pricing reference is as it was
-      await kept(`${button}, refused, on a quote finished with ${name},`);
+      await kept(`${button}, refused, on a quote finished with ${name},`); // its files stay as issued (#167 row 12)
+      await checks.flow.changeReference({ items }); // for the next quote, which has to open without a review
     }
     await checks.flow.openBrowser();
   }
@@ -166,6 +165,78 @@ async function signedOut(checks) {
   }
 }
 
+// Settings changes (change, which returns what puts it back) while a file is being made. The run gives its file, and the
+// quote keeps its total, Generated and that file however staff then leave the page, as they changed nothing (#167, #429).
+async function whileMade(checks, change, ways, { totalStays = false } = {}) {
+  const { flow, run } = checks;
+  let last, putBack = () => {};
+  for (const [kind, button] of [["xlsx", "#sideDownloadButton"], ["pdf", "#sideViewPdfButton"]]) {
+    for (const [what, { before, after, then }] of Object.entries(ways)) {
+      await putBack(); // before the page opens that has to list it
+      if (last) await flow.openBrowser();
+      await checks.priced();
+      await flow.idle();
+      const { page } = checks;
+      const id = await flow.quoteId();
+      const { commercials: { grand_total: total } } = await checks.quote(id);
+      const keeps = async (how) => {
+        await page.waitForTimeout(1200);
+        const { commercials, status, exports } = await checks.quote(id);
+        const file = exports[kind].url && await page.request.get(new URL(exports[kind].url, run.server.baseUrl).href);
+        checks.expect([commercials.grand_total, status.quote_generated, status.draft_modified, file && [file.status(), fingerprint(await file.body())[1]]],
+          [total, true, false, [200, exports[kind].sha256]], `${kind}, ${what}: ${how} changed the finished quote`);
+      };
+      await checks.whileMaking(button, async () => {
+        if (before) await page.reload();
+        putBack = await change();
+        if (after) await page.reload();
+      });
+      // A page that was refreshed says that the file is ready, and gives it from there. So does every View PDF.
+      await page.waitForFunction((name) => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && state[name], kind === "pdf" ? "pdfFile" : "downloadFile", { timeout: 180000 });
+      await flow.idle();
+      await keeps("the run");
+      await checks.closeMessage();
+      if (before || after || kind === "pdf") {
+        const given = page.context().waitForEvent("response", { predicate: (response) => new RegExp(`/${kind}\\?`).test(response.url()), timeout: 30000 });
+        await page.locator("#excelGeneratingActionButton").click();
+        checks.expect((await given).status(), 200, `${kind}, ${what}: the button of the "ready" box does not give the file`);
+        await page.locator("#excelGeneratingModal").waitFor({ state: "hidden", timeout: 30000 });
+      }
+      for (const [how, leave] of Object.entries(then)) {
+        await leave(flow);
+        await checks.notBusy();
+        await keeps(how);
+      }
+      last = { id, total };
+    }
+  }
+  // What staff change themselves is saved, and ends the files and, in a pricing review, the total.
+  await flow.openBrowser();
+  await checks.open(last.id);
+  await checks.changeKnownDetails();
+  await flow.toDashboard();
+  const { draft_state: { quoteDetails }, commercials, status, exports } = await checks.quote(last.id);
+  checks.expect([quoteDetails.project.known_details, commercials.grand_total, status.quote_generated, Boolean(exports.xlsx.exists || exports.pdf.exists)],
+    ["Changed synthetic details", totalStays ? last.total : null, false, false], "what staff changed is not saved, or its files stay");
+}
+
+const refresh = (flow) => flow.refresh();
+const toDashboard = (flow) => flow.toDashboard();
+const REFRESHED_AFTER_IT = { "a change, then a refresh, while it was made": { after: true, then: { "a refresh": refresh } } };
+const LEAVING = {
+  "a change": { then: { "Back to Dashboard": toDashboard } },
+  ...REFRESHED_AFTER_IT,
+  "a refresh, then a change, while it was made": { before: true, then: { "a refresh": refresh, "Back to Dashboard": toDashboard } },
+};
+
+const listChanged = (checks) => whileMade(checks, async () => { await checks.changeReference(); return () => {}; }, LEAVING);
+const listDeleted = (checks) => whileMade(checks, () => checks.deleteReference(), LEAVING);
+// A deleted company profile makes no pricing review: only a page that was opened after it is gone saves the quote without it.
+async function profileDeleted(checks) {
+  await checks.makeProfile();
+  await whileMade(checks, async () => { await checks.deleteProfile(); return () => checks.makeProfile(); }, REFRESHED_AFTER_IT, { totalStays: true });
+}
+
 // The company profile of a finished quote is deleted.
 async function profile(checks) {
   await checks.makeProfile();
@@ -191,4 +262,4 @@ async function profile(checks) {
   checks.expect((await checks.quote(ids[0])).quote_company_profile.display_name, "Synthetic Quote Company", "a quote is shown under a company it never used");
 }
 
-await new FinishedQuoteChecks("finished-quote-kept").runPart({ refused, release, lost, old, signedOut, profile });
+await new FinishedQuoteChecks("finished-quote-kept").runPart({ refused, release, lost, old, signedOut, profile, listChanged, listDeleted, profileDeleted });

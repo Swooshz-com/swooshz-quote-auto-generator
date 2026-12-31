@@ -81,7 +81,7 @@ function load(name) {
 }
 ["HeldOutput", "outputRowsToLineItems", "normalizeLineItem", "revisedQuoteRowForApply", "copiedCatalogueMatches", "QuoteSaveConflict", "buildLineItemNormalizePayload", "captureOriginalAnalysisSnapshot",
   "settlePricingSelection", "resetPricesNotGiven", "transitionGenerationContext", "basisGroupsAsShown", "copiedAnalysis", "copiedQuotePricingRow", "forgetConfirmedCopiedMatches",
-  "resetOutputDraft", "resetQuoteBasisToOriginal", "effectiveOutputUnitPrice", "applyBasisTag"].forEach(load);
+  "resetOutputDraft", "resetQuoteBasisToOriginal", "outputRowsAlignedToBasis", "effectiveOutputUnitPrice", "applyBasisTag"].forEach(load);
 vm.runInContext(`
   const say = (row) => ({ id: row.source_basis_line_id, quantity: row.quantity, unit: row.unit, price: row.pricing_authority?.variant || "", words: row.description });
   // The quote as it is when Confirm is pressed: Output held these rows, staff deleted some, then changed a line.
@@ -202,6 +202,16 @@ vm.runInContext(`
     }
     return found;
   })();
+  // The rows Confirm keeps for these lines, and how often it compared a row's group with a line's.
+  const sameGroup = outputRowSectionMatchesBasis;
+  result.aligned = (input.aligned || []).map(({ sections, rows }) => {
+    let compared = 0;
+    outputRowSectionMatchesBasis = (...given) => { compared += 1; return sameGroup(...given); };
+    state.quoteBasisSections = sections;
+    const kept = outputRowsAlignedToBasis(rows.map(normalizeOutputRow)).map((row) => [row.source_basis_line_id, row.quantity, row.description]);
+    outputRowSectionMatchesBasis = sameGroup;
+    return { kept, compared };
+  });
   // The rows Reset Draft on Output leaves.
   result.resets = result.copies.then(async () => {
     const found = [];

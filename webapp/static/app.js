@@ -10386,7 +10386,7 @@ function renderPricingReferenceDeleteConfirm() {
     elements.pricingReferenceDeleteConfirmTitle.textContent = `Delete ${label}?`;
   }
   if (elements.pricingReferenceDeleteConfirmText) {
-    elements.pricingReferenceDeleteConfirmText.textContent = "This removes the saved pricing reference from this workspace. Existing quotes already generated from it are not changed.";
+    elements.pricingReferenceDeleteConfirmText.textContent = "This removes the saved pricing reference from this workspace. The Excel and PDF of finished quotes stay as issued and can still be downloaded. To change such a quote, choose another pricing reference in it first.";
   }
   if (elements.pricingReferenceDeleteError) {
     const message = String(state.pricingReferenceDeleteError || "").trim();
@@ -14071,7 +14071,7 @@ async function downloadSavedFile(url, fallbackName) {
   if (!ok) {
     // The same words as a View PDF tab reads (server.py SAVED_FILE_GONE_MESSAGE and SAVED_FILE_FAILED_MESSAGE).
     const message = errorCodeFrom(data) === "NOT_FOUND"
-      ? failureMessage("This file is no longer available: a newer file replaced it, its pricing reference changed, or the quote was deleted. Open the quote again to get a current file.", data)
+      ? failureMessage("This file is no longer available: a newer file replaced it, the quote was changed, or the quote was deleted. Open the quote again to get a current file.", data)
       : failureMessage("The file could not be downloaded. Please try again. Contact support if this keeps happening.", data);
     renderMessages([message], "error", { source: "download", anyView: true });
     return true;
@@ -14608,9 +14608,11 @@ function outputRowBasisMatchRank(row = {}, basisEntry = null, basisSourceIds = n
   if (!line) return 0;
   const lineIds = [line.id, line.source_line_item_id].map((value) => String(value || "").trim()).filter(Boolean);
   const sourceId = String(row.source_basis_line_id || "").trim();
+  const namesThisLine = Boolean(sourceId) && lineIds.includes(sourceId);
+  // Asked first: comparing the sections of every row with every line held the page at Confirm of a long quote (#445).
+  if (sourceId && !namesThisLine && basisSourceIds.has(sourceId)) return 0;
   const sectionMatches = outputRowSectionMatchesBasis(row, sectionTitle);
-  if (sourceId && lineIds.includes(sourceId)) return sectionMatches || uniqueSourceIds.has(sourceId) ? 4 : 0;
-  if (sourceId && basisSourceIds.has(sourceId)) return 0;
+  if (namesThisLine) return sectionMatches || uniqueSourceIds.has(sourceId) ? 4 : 0;
   // A server-admitted selection can use the catalogue section instead of its reference section.
   // Stable row identity owns that mapping; heuristic matches still require the same section.
   if (!sectionMatches) return 0;
@@ -23703,7 +23705,7 @@ function dashboardExportAvailabilityItem(session = {}, kind = "xlsx", label = "X
     if (exportInfo.stale) {
       return { kind, label, exportInfo, available: true, statusText: `${label} stale - needs regeneration`, className: "is-stale" };
     }
-    return { kind, label, exportInfo, available: true, statusText: `${label} ready`, className: "is-available" };
+    return { kind, label, exportInfo, available: true, statusText: `${label} ready, as issued. Later changes in Settings do not change this file.`, className: "is-available" };
   }
   if (exportInfo.stale) {
     return { kind, label, exportInfo, available: false, statusText: `${label} needs regeneration`, className: "is-unavailable" };

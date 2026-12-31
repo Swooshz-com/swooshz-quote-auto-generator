@@ -1,8 +1,9 @@
 // What a refused press says, what the Dashboard says of a finished quote, and where a refresh opens it (#250).
 // Each part is a run of its own. Synthetic data, mocked AI reply, loopback only, no paid AI.
+import fs from "node:fs/promises";
 import { DETAILS, FinishedQuoteChecks } from "./lib/finished-quote.mjs";
 import { QuoteFlow, same } from "./lib/quote-flow-steps.mjs";
-import { assert } from "./lib/synthetic-quote-run.mjs";
+import { asIssued, assert } from "./lib/synthetic-quote-run.mjs";
 
 // What the Dashboard and Output say of a finished quote: sorted, its files, and one quote that cannot be opened or copied.
 async function list(checks) {
@@ -57,15 +58,23 @@ async function list(checks) {
   // files-8: a quote with an Excel and no PDF ever made.
   await checks.page.locator(`#dashboardSessionsList [data-quote-session-id="${other}"]`).click();
   const pdf = async () => checks.page.evaluate((quoteId) => ["pdf", "xlsx"].map((kind) => dashboardExportAvailabilityItem(dashboardSessionById(quoteId), kind, kind.toUpperCase()).statusText), other);
-  checks.expect(await pdf(), ["PDF unavailable", "XLSX ready"], "the Dashboard says a PDF that was never made needs making again");
+  checks.expect(await pdf(), ["PDF unavailable", asIssued("XLSX")], "the Dashboard says a PDF that was never made needs making again");
 
-  // files-9: the Excel link of a page opened before the pricing reference changed.
+  // files-9: the pricing reference changed (#167 row 12). The Excel stays as issued: the link of a page opened before the
+  // change still gives it, and so does the link after a refresh.
+  const issued = async () => {
+    const coming = checks.page.waitForEvent("download");
+    await checks.page.locator(`${panel} a[href*="/download/xlsx"]`).first().click();
+    return fs.readFile(await (await coming).path());
+  };
+  const before = await issued();
   await checks.changeReference();
-  await checks.page.locator(`${panel} [data-dashboard-panel-action="download-xlsx"], ${panel} a[href*="/download/xlsx"]`).first().click();
-  await checks.saidSomething(/its pricing reference changed.*Code: NOT_FOUND/, "the link does not name the cause");
+  assert(before.length && before.equals(await issued()), "the link of an open Dashboard does not give the Excel as issued after the pricing reference changed");
   await checks.flow.refresh();
   await listed();
-  checks.expect((await pdf())[1], "XLSX needs regeneration", "an Excel whose pricing reference changed is not said to need making again");
+  checks.expect((await pdf())[1], asIssued("XLSX"), "an Excel whose pricing reference changed is not said to be as issued");
+  await checks.page.locator(`#dashboardSessionsList [data-quote-session-id="${other}"]`).click();
+  assert(before.equals(await issued()), "a refreshed Dashboard does not give the Excel as issued after the pricing reference changed");
 
   // files-2 and trouble-4: one quote fails to open or copy; the other cards stay, and the quote's panel says why.
   const total = await cards();

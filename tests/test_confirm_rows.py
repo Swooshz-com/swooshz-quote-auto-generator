@@ -268,6 +268,14 @@ class ConfirmRowsTest(unittest.TestCase):
         found = self.page(emptied=[case for case, _ in cases.values()])["emptied"]
         self.assertEqual({name: answer["empty"] for name, answer in zip(cases, found)}, {name: empty for name, (_, empty) in cases.items()})
 
+    def test_a_long_quote_does_not_compare_every_row_with_every_line(self):
+        """Confirm held the page: 200 lines compared a row's group 20,100 times (#445)."""
+        lines = [line(f"row-{number}", f"nos. synthetic stool {number}", quantity=number) for number in range(1, 201)]
+        rows = [row(each["id"], words=each["text"]) for each in reversed(lines)]
+        found, = self.page(aligned=[{"sections": [{"id": "floors", "title": "Floors", "lines": lines}], "rows": rows}])["aligned"]
+        self.assertEqual([(row_id, quantity) for row_id, quantity, _ in found["kept"]], [(each["id"], each["quantity"]) for each in lines])
+        self.assertLess(found["compared"], 5 * len(lines))
+
     def test_confirm_asks_no_price_again_for_a_row_that_stays_deleted(self):
         """Its price asked again would be a change to a finished quote that staff left as it is (#250)."""
         lines, rows = [line("row-1"), line("row-2")], [priced("row-1"), priced("row-2")]

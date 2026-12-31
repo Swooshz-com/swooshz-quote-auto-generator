@@ -11,6 +11,7 @@ import shutil
 import sys
 import subprocess
 import tempfile
+import time
 import unittest
 import unicodedata
 from unittest import mock
@@ -1732,6 +1733,24 @@ class GenerateQuoteRowsTest(unittest.TestCase):
             self.assertTrue(destination.read_bytes().startswith(b"%PDF-"))
             self.assertEqual(len(conversion_inputs), 1)
             self.assertFalse(conversion_inputs[0].exists())
+
+    def test_a_converter_whose_helper_hangs_ends_at_its_own_limit(self):
+        """No other limit ends an Excel run (#445). LibreOffice works in a helper it starts, which on Windows kept a run open."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            folder, go = Path(tmp), Path(tmp) / "go.txt"
+            helper = folder / "helper.py"
+            helper.write_text(f"import pathlib, time\nuntil = time.time() + 30\nwhile time.time() < until and not pathlib.Path({str(go)!r}).exists(): time.sleep(0.05)\n",
+                              encoding="utf-8")
+            converter = folder / ("soffice.cmd" if os.name == "nt" else "soffice")
+            converter.write_text(f'@"{sys.executable}" "{helper}"\n' if os.name == "nt" else f'#!/bin/sh\n"{sys.executable}" "{helper}"\n', encoding="utf-8")
+            converter.chmod(0o755)
+            began = time.monotonic()
+            with mock.patch.object(quote, "libreoffice_candidates", return_value=[str(converter)]), mock.patch.object(quote, "write_pdf_conversion_workbook"):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    quote.libreoffice_pdf_export(folder / "quotation.xlsx", folder / "quotation.pdf", timeout=1)
+            took = time.monotonic() - began
+            go.touch()  # the helper ends too
+            self.assertLess(took, 20)
 
     def test_pdf_conversion_copy_keeps_explicit_fonts_without_a_theme(self):
         with tempfile.TemporaryDirectory() as tmp:

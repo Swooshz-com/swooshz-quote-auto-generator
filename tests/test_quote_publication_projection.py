@@ -632,44 +632,95 @@ class PublicationProjectionTest(unittest.TestCase):
                     self.assertEqual(s.JOBS[job_id], before)
                     self.generator.assert_called_once()
 
-    def test_a_finished_quote_stays_generated_when_its_pricing_reference_changes(self):
-        for mode, owner, authority_name in (
-            ("local", s, "local_current_publication_authority"),
-            ("database", s, "database_current_publication_authority_for_metadata"),
-        ):
-            with self.subTest(mode=mode), self.case(mode):
-                _job_id, first, _content = self.publish()
-                current = getattr(owner, authority_name)
+    @contextmanager
+    def own_pricing_reference(self, mode):
+        """A quote on a saved pricing reference: a local one too, so that it can be changed and deleted as an admin does."""
+        with self.case(mode), tempfile.TemporaryDirectory(prefix="qp-prices-", dir=existing.test_temp_root()) as prices:
+            if mode != "local":
+                yield
+                return
+            with mock.patch.dict(os.environ, {s.LOCAL_PRICING_REFERENCES_ROOT_ENV_NAME: prices}):
+                saved = self.storage.save_pricing_reference({**existing.workspace_pricing_reference("projection-prices"), "source": "local"})
+                named = {"id": saved["id"], "source": "local"}
+                self.payload.update(pricing_reference_id=saved["id"], pricing_reference_source="local",
+                                    pricing_reference={**self.payload["pricing_reference"], **named, "digest_sha256": saved["digest_sha256"]})
+                self.payload["quote_session"]["draft_state"]["quoteDetails"]["commercial_snapshot"]["pricing_basis"].update(
+                    named, digest=saved["digest_sha256"], currency=saved["currency"])
+                self.storage.create_or_update_quote_session(copy.deepcopy(self.payload))
+                yield
 
-                def changed(*args, **kwargs):
-                    authority = copy.deepcopy(current(*args, **kwargs))
-                    authority["pricing_reference"]["digest"] = "sha256:" + "f" * 64
-                    return authority
+    def saved_reference(self):
+        detail, revision = self.storage.admin_pricing_reference_detail(self.payload["pricing_reference_id"], source=self.payload["pricing_reference_source"])
+        return detail, revision
 
-                with mock.patch.object(owner, authority_name, new=changed):
-                    saved = self.storage.get_quote_session(self.session_id)
-                    listed = self.storage.list_quote_sessions()[0]
-                    for answer in (saved, listed):
-                        self.assertTrue(answer["status"]["quote_generated"])
-                        self.assertFalse(answer["status"]["draft_modified"])
-                        for kind in ("xlsx", "pdf"):
-                            # The label only: the file itself is refused as before.
-                            self.assertIsNone(answer["exports"][kind]["url"])
-                            self.assertEqual(answer["exports"][kind]["availability"], "unverified")
-                    for url in self.links(first):
-                        self.assertEqual(self.request(url)[0], 404)
-                    # A file that is not the recorded one is no proof of a finished quote.
-                    reader = "quote_session_export_metadata" if mode == "local" else "_quote_artifact_metadata"
-                    other = None if mode == "local" else {"filename": "quotation.xlsx", "sha256": "0" * 64, "size_bytes": 1}
-                    with mock.patch.object(type(self.storage), reader, return_value=other):
-                        self.assertFalse(self.storage.get_quote_session(self.session_id)["status"]["quote_generated"])
+    def change_reference(self, change):
+        detail, _revision = self.saved_reference()
+        reference = {key: copy.deepcopy(value) for key, value in detail.items() if key not in ("digest_sha256", "source")}
+        change(reference)
+        self.storage.save_pricing_reference(reference)
+
+    def change_an_item(self):
+        before = self.saved_reference()[0]["digest_sha256"]
+        self.change_reference(lambda reference: reference["items"][0].update(internal_cost=77, description="Synthetic changed item"))
+        self.assertNotEqual(self.saved_reference()[0]["digest_sha256"], before)
+
+    def delete_reference(self):
+        self.assertTrue(self.storage.delete_pricing_reference(
+            self.payload["pricing_reference_id"], source=self.payload["pricing_reference_source"], save_revision=self.saved_reference()[1]))
+        self.assertIsNone(self.saved_reference()[0])
+
+    def save_profile_again(self):
+        profile_id = self.payload["profile_id"]
+        body = {key: copy.deepcopy(value) for key, value in self.storage.profile_detail(profile_id).items() if key != "source"}
+        body["defaults"]["company"]["name"] = "Synthetic Renamed Pte Ltd"
+        self.storage.save_profile(body, operation="update", revision=self.storage._read_payload("sqag_profiles", "profile_id", profile_id)["_revision"])
+
+    def assert_issued_files(self, links, content, why):
+        """The Dashboard, the opened quote and each link give the files as they were issued."""
+        for answer in (self.storage.get_quote_session(self.session_id), self.storage.list_quote_sessions()[0]):
+            exports = answer["exports"]
+            self.assertEqual([exports["xlsx"]["url"], exports["pdf"]["url"], exports["pdf"]["view_url"]], links, why)
+            self.assertEqual([exports[kind]["availability"] for kind in content], ["available"] * 2, why)
+            self.assertEqual((answer["status"]["quote_generated"], answer["status"]["draft_modified"]), (True, False), why)
+        for url, kind in zip(links, ("xlsx", "pdf", "pdf")):
+            self.assertEqual(self.request(url), (200, content[kind]), (why, url))
+
+    def test_a_finished_quotes_files_stay_as_issued_when_its_pricing_reference_changes_or_goes(self):
+        for mode in ("local", "database", "object"):
+            with self.subTest(mode=mode), self.own_pricing_reference(mode):
+                _job_id, first, content = self.publish()
+                links = self.links(first)
+                for why, change in (("nothing changed", lambda: None), ("an item changed", self.change_an_item),
+                                    ("the pricing reference deleted", self.delete_reference)):
+                    change()
+                    self.assert_issued_files(links, content, why)
+                # What staff change themselves still puts the files out of date.
                 self.payload["quote_session"]["draft_state"]["outputRows"][0]["description"] = "Substantively edited row"
                 self.payload["quote_session"]["draft_state"]["outputRevision"] = 1
                 self.storage.create_or_update_quote_session(copy.deepcopy(self.payload))
-                with mock.patch.object(owner, authority_name, new=changed):
-                    edited = self.storage.get_quote_session(self.session_id)
-                self.assertFalse(edited["status"]["quote_generated"])
-                self.assertTrue(edited["status"]["draft_modified"])
+                edited = self.storage.get_quote_session(self.session_id)
+                self.assertEqual((edited["status"]["quote_generated"], edited["status"]["draft_modified"]), (False, True))
+                for url in links:
+                    self.assertEqual(self.request(url)[0], 404)
+
+    def test_a_quote_that_names_another_pricing_reference_or_profile_loses_its_files(self):
+        """Only the names count: the stored quote and a save that names another one are refused, also when nothing else changed."""
+        for mode in ("local", "database"):
+            with self.subTest(mode=mode), self.own_pricing_reference(mode):
+                _job_id, first, content = self.publish()
+                links, stored = self.links(first), self.metadata()
+                self.payload["quote_session"]["status"] = {"quote_generated": True}
+                reader = (s, "read_quote_session_metadata") if mode == "local" else (type(self.storage), "_read_quote_session_metadata")
+                for part, other in (("pricing_reference", {"id": "another-reference"}), ("pricing_reference", {"source": "bundled"}),
+                                    ("quote_company_profile", {"id": stored["quote_company_profile"]["id"] + "-other"})):
+                    named = {**stored, part: {**stored[part], **other}}
+                    with self.subTest(part=part, other=other), mock.patch.object(*reader, return_value=named if mode == "local" else (named, [])):
+                        self.assertIsNone(self.storage.quote_session_export_artifact(self.session_id, "xlsx", require_current_proof=True))
+                self.assert_issued_files(links, content, "the quote as it was")
+                payload = {**copy.deepcopy(self.payload), "profile_id": "another-profile"}
+                self.storage.create_or_update_quote_session(payload)
+                self.assertTrue(self.metadata()["exports"]["xlsx"]["stale"])
+                self.assertEqual(self.request(links[0])[0], 404)
 
     def test_invalid_query_and_wrong_kind_deny_before_artifact_fetch(self):
         for mode in ("local", "database", "object"):

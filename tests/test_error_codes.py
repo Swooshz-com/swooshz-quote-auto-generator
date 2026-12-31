@@ -24,7 +24,7 @@ CONTRACT = fixtures.ROOT / "docs" / "quotation-api-v1.md"
 GENERIC = "Failed. Please try again. Contact support if this keeps happening."
 CONNECTION_LOST = "The connection was interrupted. Check your internet connection, then try again."
 # A saved file that cannot be given, in the page's popup and in a View PDF tab alike.
-SAVED_FILE_GONE = "This file is no longer available: a newer file replaced it, its pricing reference changed, or the quote was deleted. Open the quote again to get a current file."
+SAVED_FILE_GONE = "This file is no longer available: a newer file replaced it, the quote was changed, or the quote was deleted. Open the quote again to get a current file."
 SAVED_FILE_FAILED = "The file could not be downloaded. Please try again. Contact support if this keeps happening."
 
 # Planted in every place a careless message could pick them up from. All reserved fakes.

@@ -50,9 +50,10 @@ class PublicationOwnerSubjectsTest(unittest.TestCase):
         inputs, metadata = proof_record(owner)
         proof = s.quote_session_current_v2_publication_proof(
             metadata, metadata, workspace_id=inputs["workspace_id"],
-            owner_id=owner, authority=inputs["authority"],
+            owner_id=owner,
         )
         self.assertIsNotNone(proof)
+        self.assertTrue(s.quote_session_publication_authority_matches(metadata, inputs["authority"]))
         self.assertEqual(proof["subject"]["owner_id"], owner)
         self.assertTrue(s.quote_session_publication_freshness_proof_matches(metadata, metadata))
 
@@ -92,7 +93,7 @@ class PublicationOwnerSubjectsTest(unittest.TestCase):
                 with self.subTest(owner_format=owner.split(":")[0], same=requester == owner):
                     proof = s.quote_session_current_v2_publication_proof(
                         metadata, metadata, workspace_id=inputs["workspace_id"],
-                        owner_id=requester, authority=inputs["authority"],
+                        owner_id=requester,
                     )
                     self.assertEqual(proof is not None, requester == owner)
             for changed in ("another-owner", owner + "\n"):
@@ -100,7 +101,7 @@ class PublicationOwnerSubjectsTest(unittest.TestCase):
                 tampered["publication"]["proof"]["subject"]["owner_id"] = changed
                 self.assertIsNone(s.quote_session_current_v2_publication_proof(
                     tampered, tampered, workspace_id=inputs["workspace_id"],
-                    owner_id=owner, authority=inputs["authority"],
+                    owner_id=owner,
                 ))
 
     def test_resource_grammar_remains_unchanged(self):
@@ -241,7 +242,7 @@ class PublicationOwnerWorkerTest(unittest.TestCase):
                         self.assertEqual(status, 200, raw)
                         self.assertEqual(http.http("GET", url, {"Cookie": reader_cookie})[::2], (200, artifact["content"]))
                     self.assertIsNotNone(admin.quote_session_export_artifact("quote-owner-worker", "xlsx", require_current_proof=True))
-                # Without run evidence, file checks use only the saved quote owner.
+                # Without run evidence, the profile that the saved quote and its proof name decides.
                 with mock.patch.object(s.DatabaseSqagStorage, "historical_publication_profile", return_value={}):
                     self.assertIsNotNone(admin.quote_session_export_artifact("quote-owner-worker", "xlsx", require_current_proof=True))
                     self.assertIsNotNone(reopened.quote_session_export_artifact("quote-owner-worker", "xlsx", require_current_proof=True))
@@ -326,41 +327,21 @@ class QuoteOnlyPrivateProfileTest(unittest.TestCase):
                                     for reader, cookie in ((owner, owner_cookie), (admin, admin_cookie)):
                                         with mock.patch.object(s.DatabaseSqagStorage, "profile_detail", autospec=True,
                                                                side_effect=s.DatabaseSqagStorage.profile_detail) as reads:
-                                            authority = reader._quote_rendering_authority(candidate)
-                                            self.assertEqual(bool(authority), allowed)
-                                            if allowed:
-                                                self.assertEqual(authority["profile"]["id"], source + ":" + raw_id)
-                                                self.assertTrue(reads.call_args_list)
-                                                for call in reads.call_args_list:
-                                                    self.assertEqual((call.args[0].user_id, call.args[0].role, call.args[1]),
-                                                                     (owner.user_id, "viewer", raw_id))
-                                            else:
-                                                reads.assert_not_called()
+                                            self.assertIs(reader._names_the_issued_profile(candidate), allowed)
+                                            reads.assert_not_called()
                                         route = "/api/quote-sessions/" + session_id + "/download/xlsx"
                                         status, _, raw = data.get(cookie, route)
                                         self.assertEqual(status, 200 if allowed else 404)
                                         if allowed:
                                             self.assertEqual(raw, content)
-                        # The database resolver currently supplies company authority.
-                        # Pin profile-source normalisation at the resolver boundary too.
+                        # A database quote's proof names a company profile today; the other source follows the same rule.
                         profile_metadata = copy.deepcopy(metadata)
                         profile_metadata["publication"]["proof"]["profile"].update(id="profile:" + raw_id, source="profile")
-                        authority = {key: copy.deepcopy(profile_metadata["publication"]["proof"][key])
-                                     for key in ("profile", "pricing_reference")}
                         for identity in (raw_id, "profile:" + raw_id, "company:" + raw_id, "profile:different-profile"):
                             with self.subTest(source="profile", identity=identity):
                                 profile_metadata["quote_company_profile"].update(id=identity, source="profile")
-                                with (
-                                    mock.patch.object(admin, "_read_quote_session_metadata", return_value=(profile_metadata, None)),
-                                    mock.patch.object(s, "database_current_publication_authority", return_value=authority) as resolve,
-                                ):
-                                    allowed = identity in (raw_id, "profile:" + raw_id)
-                                    self.assertEqual(bool(admin._quote_rendering_authority(profile_metadata)), allowed)
-                                    if allowed:
-                                        self.assertEqual(resolve.call_args.args[1]["profile_id"], "profile:" + raw_id)
-                                        self.assertEqual(resolve.call_args.args[1]["profile_source"], "profile")
-                                    else:
-                                        resolve.assert_not_called()
+                                with mock.patch.object(admin, "_read_quote_session_metadata", return_value=(profile_metadata, None)):
+                                    self.assertIs(admin._names_the_issued_profile(profile_metadata), identity in (raw_id, "profile:" + raw_id))
                 finally:
                     data.doCleanups()
 
@@ -414,29 +395,19 @@ class QuoteOnlyPrivateProfileTest(unittest.TestCase):
                 quote_route = "/api/quote-sessions/" + session_id
                 with mock.patch.object(s.DatabaseSqagStorage, "profile_detail", read_profile):
                     # Direct callers must be admitted too, even with exact metadata.
-                    self.assertEqual(peer._quote_rendering_authority(metadata), {})
-                    self.assertEqual(reads, [])
-                    # Pin the final guard independently of downstream proof checks.
-                    authority = s.database_publication_authority_for_payload(owner, payload)
-                    mismatched = copy.deepcopy(authority)
-                    mismatched["profile"]["digest"] = "0" * 64
-                    with mock.patch.object(s, "database_current_publication_authority", return_value=mismatched):
-                        self.assertEqual(admin._quote_rendering_authority(metadata), {})
+                    self.assertIs(peer._names_the_issued_profile(metadata), False)
+                    self.assertIs(admin._names_the_issued_profile(metadata), True)
                     for cookie in (owner_cookie, admin_cookie):
                         for kind, content in expected.items():
-                            reads.clear()
                             status, _, raw = data.get(cookie, quote_route + "/download/" + kind)
                             self.assertEqual((status, raw), (200, content))
-                            self.assertTrue(reads)
-                            self.assertEqual(set(reads), {(owner.user_id, "viewer", profile_id)})
                     # Query fields cannot choose a different owner or profile.
                     override = "?owner_user_id=" + admin.user_id + "&owner=forged&profile_id=missing&profile_source=company"
                     self.assertEqual(data.get(admin_cookie, quote_route + "/download/xlsx" + override)[::2], (200, expected["xlsx"]))
-                    reads.clear()
                     for kind in expected:
                         self.assertEqual(data.get(peer_cookie, quote_route + "/download/" + kind + override)[0], 404)
                         self.assertIsNone(peer.quote_session_export_artifact(session_id, kind, require_current_proof=True))
-                    self.assertEqual(reads, [])
+                    self.assertEqual(reads, [], "no file route opens the live profile")
 
                 # Successful file delivery grants no profile endpoint or response access.
                 for route in ("/api/profiles", "/api/settings", "/api/settings/profiles"):
@@ -482,13 +453,14 @@ class QuoteOnlyPrivateProfileTest(unittest.TestCase):
                         write_quote(metadata)
                 forged = copy.deepcopy(metadata)
                 forged["owner"] = {"user_id": admin.user_id}
-                self.assertEqual(admin._quote_rendering_authority(forged), {})
+                self.assertIs(admin._names_the_issued_profile(forged), False)
+                # The files stay as issued whatever becomes of that profile (#167 row 12).
                 for state, delta in (("changed-version", {"label": "Synthetic newer version"}),
                                      ("invalid", {"_access": {}}), ("deleted", {"_sqag_deleted": True})):
                     with self.subTest(state=state):
                         owner._upsert_payload("sqag_profiles", "profile_id", profile_id, private | delta)
-                        for kind in expected:
-                            self.assertEqual(data.get(admin_cookie, quote_route + "/download/" + kind + override)[0], 404)
+                        for kind, content in expected.items():
+                            self.assertEqual(data.get(admin_cookie, quote_route + "/download/" + kind + override)[::2], (200, content))
                         owner._upsert_payload("sqag_profiles", "profile_id", profile_id, private)
                 self.assertEqual(data.get(admin_cookie, quote_route + "/download/xlsx")[::2], (200, expected["xlsx"]))
         finally:
