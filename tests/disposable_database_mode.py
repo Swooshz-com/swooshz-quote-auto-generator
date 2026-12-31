@@ -24,8 +24,9 @@ APP_ROLES = ("sqag_runtime", "sqag_migrator", "sqag_maintenance")
 DATABASE_PREFIX = "sqag_ci_database_mode_"
 # Live has migrations 001 to 021 applied (014 to 021 on 29 December 2026, release b0bbdb2).
 LIVE_MIGRATION_HEAD = "021_quote_api_record_guards_postgres.sql"
-# The oldest head the app's quote storage works on in database mode: 019's generation admissions are required (#209 row 6).
-APP_MIGRATION_HEAD = "019_quote_generation_admission_postgres.sql"
+# The oldest head the whole app works on in database mode: quote storage needs 019's generation admissions (#209 row 6),
+# and the records of AI calls need 022, which lets them name the gateway (#271 row 7).
+APP_MIGRATION_HEAD = "022_telemetry_gateway_provider_postgres.sql"
 # What the app's database mode runs on: live's schema, or a newer head while the app requires one that the next release applies
 # on live before its deploy. The names start with the migration's number, so the later one is the larger.
 DATABASE_MODE_HEAD = max(LIVE_MIGRATION_HEAD, APP_MIGRATION_HEAD)

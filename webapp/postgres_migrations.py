@@ -37,6 +37,7 @@ QUOTE_GENERATION_ADMISSION_MIGRATION_ID = "019_quote_generation_admission_postgr
 QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID = "020_quote_api_cleanup_grants_postgres.sql"
 QUOTE_API_RECORD_GUARDS_MIGRATION_ID = "021_quote_api_record_guards_postgres.sql"
 QUOTE_API_RECORD_GUARD_ROUTINE = "sqag_quote_api_guard_record_delete"
+TELEMETRY_GATEWAY_PROVIDER_MIGRATION_ID = "022_telemetry_gateway_provider_postgres.sql"
 MIGRATION_FILE_NAMES = (
     "001_platform_scoped_storage.sql",
     "003_object_artifact_metadata.sql",
@@ -58,6 +59,7 @@ MIGRATION_FILE_NAMES = (
     QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
     QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID,
     QUOTE_API_RECORD_GUARDS_MIGRATION_ID,
+    TELEMETRY_GATEWAY_PROVIDER_MIGRATION_ID,
 )
 
 EXPECTED_TABLES = frozenset(
@@ -1104,7 +1106,8 @@ TABLE_SPECS = (
             _c("c", expression="(cost_available is null) or (cost_available in (0, 1))"),
             _c("c", expression="(estimated_cost is null) or (estimated_cost >= (0)::numeric)"),
             _c("c", expression="(actual_cost is null) or (actual_cost >= (0)::numeric)"),
-            _c("c", expression="(provider is null) or (provider in ('openai', 'deepseek'))"),
+            _c("c", expression="(provider is null) or (provider in ('openai', 'deepseek', 'openrouter'))",
+               name="sqag_telemetry_events_provider_ck"),
             _c("c", expression="(reasoning_level is null) or (reasoning_level in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'standard'))"),
             _c("c", expression="(quota_decision is null) or (quota_decision in ('allowed', 'denied', 'not_evaluated'))"),
             _c("c", expression="(rate_limit_decision is null) or (rate_limit_decision in ('allowed', 'denied', 'not_evaluated'))"),
@@ -1318,6 +1321,15 @@ TELEMETRY_ATTEMPT_SUCCESSOR_CONSTRAINT = next(
     for constraint in TABLE_SPECS_BY_NAME["sqag_telemetry_events"].constraints
     if constraint.name == "sqag_telemetry_events_attempt_semantics_ck"
 )
+TELEMETRY_PROVIDER_HISTORICAL_CONSTRAINT = _c(
+    "c",
+    expression="(provider is null) or (provider in ('openai', 'deepseek'))",
+)
+TELEMETRY_PROVIDER_SUCCESSOR_CONSTRAINT = next(
+    constraint
+    for constraint in TABLE_SPECS_BY_NAME["sqag_telemetry_events"].constraints
+    if constraint.name == "sqag_telemetry_events_provider_ck"
+)
 
 MIGRATION_OBJECTS = (
     MigrationObjectSpec(
@@ -1434,6 +1446,16 @@ MIGRATION_OBJECTS = (
             DroppedColumnSpec(_column("active_jobs", "integer", default_sql="0"), before="counter_revision",
                               constraints=(_c("c", expression="active_jobs between 0 and 2"),)),
         )),),
+    ),
+    MigrationObjectSpec(
+        TELEMETRY_GATEWAY_PROVIDER_MIGRATION_ID,
+        constraint_mutations=(
+            ConstraintMutationSpec(
+                "sqag_telemetry_events",
+                TELEMETRY_PROVIDER_HISTORICAL_CONSTRAINT,
+                TELEMETRY_PROVIDER_SUCCESSOR_CONSTRAINT,
+            ),
+        ),
     ),
 )
 

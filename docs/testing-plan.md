@@ -253,7 +253,7 @@ branch-protection setting is changed by this contract.
 | Workbook layout and actual rendered PDF | `tests.test_generate_quote` native LibreOffice cases | Discovery after CI converter/font readiness checks. Local renderer skips leave fidelity unverified; XLSX remains the default master. |
 | Quote Templates editor (Settings) and the pricing reference's template tag | `tests.test_quote_template_editor_model` (the page's editor model against the Python reader: a problem shows exactly when the reader refuses); `tests.test_quote_template_editor_endpoints` (preview files from the real child process: no converter, a converter that fails, a crash and a timeout; every error reference found in the server log, the tag route's included; 6-a-minute preview limit, admin list layouts and usage counted by pricing reference, `/api/profiles` with no templates and before migration 013, the retired profile template operation and own-layout choice refused); `tests.test_pricing_reference_quote_template` (the tag: kept across row saves in both artifact modes and a save racing a tag write, a tag write changing nothing else, delete, staff answers and exports without it, hostile values, the resolution table); `tests.test_quote_template_generation` (a tagged pack's workbook member for member, a profile pinned to another template changing nothing, a deleted tagged template's note, a former own-layout profile exporting with the workspace default); `tests.test_quote_template_permissions`; `tests.test_webapp.WebappServerTest.test_static_quote_templates_settings_contract`; quote-templates browser suite | Discovery and the direct browser command on a synthetic SQLite database server. The PDF preview is checked only where LibreOffice is installed (required in CI). Screenshots are compared with the approved mockup by hand. |
 | Staff release notes (What's new) source and read route | `tests.test_whats_new` (the reader's rules and refusals, hostile characters, the checker on the repository's own `webapp/whats_new.json`, the signed-in route in every auth mode, a broken file's support reference in the server log, the rate limit, nothing under `/static/`); `tests.test_request_work_budget` (the route opens no database connection) | Discovery; synthetic entries only. |
-| What's new in the top bar (the bell and its panel) | `tests.test_whats_new_browser` (`scripts/playwright-whats-new.mjs`: B1 to B15 below and the real route); `tests.test_webapp.WebappServerTest.test_static_whats_new_panel_contract` (textContent only, the seen key, the bell's place); `scripts/check_uat_checklist_controls.py` (SI-09) | Discovery runs the browser suite on the internal password harness with a route stub (synthetic text), so the top bar matches live. Screenshots at 1440, 1280, 1024, 880, 520 and 375 px are kept in the run folder and compared with the approved design (INT-SQAG-202612300001) by hand. |
+| What's new in the top bar (the bell and its panel) | `tests.test_whats_new_browser` (`scripts/playwright-whats-new.mjs`: B1 to B16 below and the real route); `tests.test_webapp.WebappServerTest.test_static_whats_new_panel_contract` (textContent only, the seen key, the bell's place); `scripts/check_uat_checklist_controls.py` (SI-09) | Discovery runs the browser suite on the internal password harness with a route stub (synthetic text), so the top bar matches live. Screenshots at 1440, 1280, 1024, 880, 520 and 375 px are kept in the run folder and compared with the approved design (INT-SQAG-202612300001) by hand. |
 | Staff access, CSRF and protected routes | `tests.test_internal_password_auth`; `tests.test_internal_password_auth_webapp`; internal-auth browser suite | Discovery and direct synthetic browser command; no real credentials or identity-provider calls. |
 | AI request routing, privacy and errors | `tests.test_openrouter_gateway`; `tests.test_gateway_operation_lifecycle`; ai-stress browser suite | Discovery and mocked browser transport; request shape does not establish live provider eligibility. |
 | Installed source/image/asset identity | Operator comparison against the accepted candidate | Not established by event-head CI. Installation checks require their own read-only evidence; no deployment is performed here. |
@@ -969,7 +969,10 @@ the owner-approved CI lane.
   also prove the 009-to-010 prefix transition, renamed historical CHECK
   discovery, successor constraint name and validation, row preservation, and
   refusal of missing, duplicate, unvalidated, drifted, premature, and stale
-  attempt constraints on disposable PostgreSQL 17. Never point this CI test
+  attempt constraints on disposable PostgreSQL 17. For the provider of an AI
+  call's record, prove the 021-to-022 step the same way: rows with no provider,
+  `openai` and `deepseek` unchanged, `openrouter` accepted, any other name and any
+  other earlier check refused. Never point this CI test
   at a provider or production database.
 - A database guard that no longer guards (a trigger dropped, switched off, on for
   replicas only, moved or given a condition, or its function emptied): one rule for each
@@ -1001,7 +1004,11 @@ the owner-approved CI lane.
   `tests.test_ai_basis_chat_stress`. Assert attempts count actual sends,
   request-validation events persist only the canonical zero-send tuple, and
   invalid model labels are projected before logs, summaries, fingerprints,
-  and telemetry.
+  and telemetry. Assert too that every record names the gateway (`openrouter`)
+  and takes nothing from another operation in progress, that a SQLite file at
+  either earlier step is upgraded with its rows kept, and, on the disposable
+  PostgreSQL 17, that a database without migration 022 refuses the AI step
+  before anything is sent.
 - Draft pricing authority binding, run-to-session forensic linkage, or live
   Settings selector refresh after a same-id pricing-reference save/delete:
   run the focused pricing-draft regressions in `tests.test_webapp`,
@@ -1800,6 +1807,8 @@ anything it cannot fetch or read. It fetches live's
 pin itself, gives each Git call 30 seconds and then stops it with every
 program it started, one started through a shell included, names a `--repository`
 that is not a repository as the problem, ignores Git's path settings in the environment,
+reads the history as it was committed whatever replace refs the clone holds, never runs a signing program
+(`log.showSignature` in someone's Git settings),
 refuses an id that is not a commit, and answers "none
 needed" only for a fix whose history, like the live commit's, never held the
 notes file, read from the top of the repository whatever folder it is given
@@ -1848,7 +1857,10 @@ tablets and two phones, upright and on their side, by touch alone, one tap on th
 that fits the screen, and places, a change, Older updates, an older update and Back to the latest answer a tap; where the
 page is dimmed (screens up to 880 px) the bell and the X are at least 44 px, and a tap beside the panel, on a control of
 the page, closes it and presses nothing under it, on the Dashboard and on Upload; on a wider screen the page is not
-dimmed, and one tap on New Quote closes the panel and opens a new quote (B15). This browser remembers the newest date it
+dimmed, and one tap on New Quote closes the panel and opens a new quote (B15); when the sign-in ended while the page
+stayed open, a press on an older update goes to the sign-in, from the Dashboard and from a quote, whose work is there
+again after it, at 1340 and 375 px; a page that cannot leave yet says so and the next press asks again; the read at the
+start takes nobody there, and a 401 that is not the app's own keeps the error (B16, B13). This browser remembers the newest date it
 has shown in local storage (`swooshz_whats_new_seen_v1`), so another browser shows the dot again.
 
 ## Quotation API private uploads

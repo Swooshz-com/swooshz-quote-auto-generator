@@ -1288,7 +1288,8 @@ class PostgresQuoteUploadStorageTest(UploadCases, unittest.TestCase):
                                                               migrations.QUOTE_API_SERVICE_CUSTODY_MIGRATION_ID,
                                                               migrations.QUOTE_GENERATION_ADMISSION_MIGRATION_ID,
                                                               migrations.QUOTE_API_CLEANUP_GRANTS_MIGRATION_ID,
-                                                              self.migration_head])
+                                                              self.migration_head,
+                                                              migrations.TELEMETRY_GATEWAY_PROVIDER_MIGRATION_ID])
             through_uploads = tuple(item for item in manifest if item.sequence_no <= 15)
             self.assertEqual(migrations.apply_postgres_migrations(migrator, through_uploads)["appliedNow"],
                              [migrations.QUOTE_API_UPLOADS_MIGRATION_ID])

@@ -5,8 +5,9 @@
 // 1340 px in both views. B9: blocked storage. B10: notes still loading, on first load and on retry. B11: a read that is
 // never answered. B12: places and changes open and close. B13: an older update is read when it is pressed. B14: sizes,
 // scrolling and motion with everything open. B15: the bell and the panel by touch, on two tablets and two phones, upright and
-// on their side.
+// on their side. B16: the sign-in ended while the page stayed open.
 // Synthetic data, loopback only, no paid AI.
+import { signIn } from "./internal-password-browser-test.mjs";
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -855,7 +856,9 @@ try {
         seen = await view(page);
         assert(seen.notice === ERROR_TEXT && !seen.dot && !seen.places.length, `B11: ${name}: the panel still waits after 30 seconds`, seen);
         // Asked again with the clock stopped, so the read starts at a known moment and its limit can be timed from there.
-        await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000);
+        // The clock runs on until it stops and cannot be stopped in its past, so it stops a minute ahead, at once: a step
+        // that takes longer fails by Playwright's own limit.
+        await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 60000);
         await page.locator("#whatsNewCloseButton").click();
         await open(page);
         await page.clock.fastForward(29000);
@@ -968,6 +971,9 @@ try {
       ["lost", "dropped", [LATEST, ...OLDER], ERROR_TEXT + " Code: CONNECTION_LOST."],
       ["gone", null, [LATEST], ERROR_TEXT + " Code: NOT_FOUND."],
       ["another update", { status: 200, body: JSON.stringify({ update: OLDER[1] }) }, [LATEST], ERROR_TEXT + " Code: INTERNAL_ERROR."],
+      // Not the app's word that the sign-in ended.
+      ["a 401 of something else", { status: 401, body: JSON.stringify({ error: "Unauthorized" }) }, [LATEST], ERROR_TEXT + " Code: INTERNAL_ERROR."],
+      ["a 401 page", { status: 401, body: "<html><body>Unauthorized</body></html>" }, [LATEST], ERROR_TEXT + " Code: INTERNAL_ERROR."],
     ]) {
       await footer();
       reply = answer;
@@ -986,6 +992,80 @@ try {
     await page.context().close();
     passed("B13-older-update-read-when-pressed");
   }
+
+  // B16. The sign-in ended while the page stayed open: a press on an older update takes staff to the sign-in, from the
+  // Dashboard and from a quote, whose work is there again after it. Where the page cannot leave yet it says so, the panel
+  // is back at its lines and the next press asks again. The read at the start, which nobody asked for, takes nobody there.
+  // The server itself refuses each read here.
+  for (const [index, width] of [1340, 375].entries()) {
+    served = [LATEST, ...OLDER];
+    const page = await freshPage({ address: `198.51.100.${160 + index}`, device: { viewport: { width, height: 800 } } });
+    const at = `B16 ${width}`;
+    const press = () => page.locator(`.whats-new-update[data-whats-new-date="${OLDER[0].date}"]`).click();
+    // The older updates are in sight, and the sign-in ends as it does after days without use.
+    const endedAtTheLines = async () => {
+      await open(page);
+      await page.locator("#whatsNewViewButton").click();
+      await page.unroute(NOTES_ROUTE);
+      await page.context().clearCookies();
+    };
+    const reachesSignIn = async (where) => {
+      const there = await page.waitForURL((url) => url.pathname === "/login", { timeout: 15000 }).then(() => true, () => false);
+      assert(there, `${at}, ${where}: a press on an older update did not go to the sign-in`, there || await view(page));
+    };
+    const signInAgain = async () => {
+      await stub(page);
+      await signIn(page, run.server.baseUrl);
+      await ready(page);
+      await page.waitForFunction(() => !appIsBusy(), null, { timeout: 60000 });
+    };
+    await endedAtTheLines();
+    await press();
+    await reachesSignIn("Dashboard");
+    await signInAgain();
+
+    await page.locator("#newQuoteButton").click();
+    await page.locator("#imageIntake").waitFor({ state: "visible" });
+    await page.locator("#knownDetails").fill("Synthetic booth, 6 m x 3 m, typed before the sign-in ended");
+    await endedAtTheLines();
+    // The browser takes nothing for now, so the page cannot keep the work and stays.
+    await page.evaluate(() => {
+      const { setItem } = Storage.prototype;
+      window.storageWorksAgain = () => { Storage.prototype.setItem = setItem; };
+      Storage.prototype.setItem = () => { throw new Error("Synthetic: the browser's storage is full"); };
+    });
+    await press();
+    await page.locator("#stepMessagePopup").waitFor({ state: "visible", timeout: 15000 }).catch(() => {});
+    await page.waitForFunction(() => whatsNewPanel.view === "list", null, { timeout: 5000 }).catch(() => {});
+    const said = await page.locator("#stepMessagePopup").innerText();
+    const seen = await view(page);
+    assert(said.includes("Sign in is required.") && said.includes("Code: AUTH_REQUIRED.") && seen.open && seen.title === "Older updates"
+      && seen.lines.length === 4 && !seen.notice, `${at}: a page that cannot leave does not say so, or the panel is not back at its lines`, { said, seen });
+    result.screenshots["sign-in-ended-" + width] = path.join(run.runRoot, `whats-new-sign-in-ended-${width}.png`);
+    await page.screenshot({ path: result.screenshots["sign-in-ended-" + width] });
+    await page.evaluate(() => window.storageWorksAgain());
+    await press();
+    await reachesSignIn("a quote");
+    await signInAgain();
+    const kept = await page.evaluate(() => ({ view: state.activeAppView, typed: elements.knownDetails.value }));
+    assert(kept.view === "quote" && kept.typed === "Synthetic booth, 6 m x 3 m, typed before the sign-in ended", `${at}: the work is not there after the sign-in`, kept);
+    await page.context().close();
+  }
+  {
+    const page = await freshPage({ address: "198.51.100.162" });
+    const refused = await fetch(run.server.baseUrl + "/api/whats-new"); // without a sign-in: the server's own refusal
+    reply = { status: refused.status, body: await refused.text() };
+    await page.reload();
+    await ready(page);
+    await open(page);
+    await page.waitForFunction(() => !whatsNewPanel.loading);
+    const seen = await view(page);
+    assert(new URL(page.url()).pathname === "/" && seen.notice === "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected. Code: AUTH_REQUIRED."
+      && !await page.evaluate(() => state.authenticationRecoveryRequested), "B16: the read at the start went to the sign-in by itself", { url: page.url(), seen });
+    reply = null;
+    await page.context().close();
+  }
+  passed("B16-sign-in-ended-while-open");
 
   // B15. Touch only: every press is a tap, as on a real tablet or phone. The panel is under the top bar on a wide screen and a
   // sheet over a dimmed page on a narrow one, up to 880 px. There a tap beside the panel only closes it; on a wide screen the
