@@ -105,7 +105,8 @@ call), checks the answer again and reads its `.glb` like any other; `NoConverter
 refuses in plain words. A conversion can take minutes, so only a background job may
 pass a converter: the staff analysis job does. `main()` makes the converter once from
 `SQAG_BLENDER_HELPER_URL` and `SQAG_BLENDER_HELPER_SIGNING_KEY`; with one of the two missing or
-unusable the app does not start and names the settings.
+unusable the app does not start and names the settings. On a server each app has a helper of its own, on
+a network that holds only the two ([Blender helper](blender-helper.md), On a server).
 
 A staff quote can hold one such file beside its pictures and PDFs. `STAFF_DESIGN_FORMATS` in
 `model_intake.py` lists the kinds, with the media type and largest size of each, and
