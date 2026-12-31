@@ -348,7 +348,7 @@ function control(name, action) {action(); controls.push(name);}
     assert.strictEqual(savedDraft.customerStepCheckpoint.pricingReferenceId, "reference-b");
     assert.strictEqual(savedDraft.customerStepCheckpoint.pricingReferenceDigest, `sha256:${"b".repeat(64)}`);
     // Quote Company is filled in here, so a quote opened again from this save goes on at Output.
-    assert.strictEqual(savedDraft.activeSidePanel, "output");
+    assert.strictEqual(savedDraft.firstUnfinishedStep, "output");
     assert.strictEqual(buildPayload().pricing_reference_id, "reference-b");
     assert.strictEqual(buildPayload().pricing_reference_source, "company");
     assert.strictEqual(buildPayload().pricing_reference.digest_sha256, `sha256:${"b".repeat(64)}`);
@@ -393,6 +393,15 @@ function control(name, action) {action(); controls.push(name);}
       assert.strictEqual(restoredQuoteSessionSidePanel({activeSidePanel: "output"}), "output");
     });
   }
+  // Picked on Upload and not used yet: the later steps wait for it on the page, but the quote opens again without the pick.
+  fresh(); state.pricingReferenceId = "reference-b"; state.customerStepCheckpoint = clone(checkpoint); state.outputRows = [{}];
+  elements.profileSelect.value = "company::reference-a"; handleProfileSelectionChange();
+  control("a pick that is not used yet is not saved as the step the quote is at", () => {
+    assert.strictEqual(firstUnfinishedStep(), "images");
+    assert.strictEqual(currentQuoteSessionDraftState().firstUnfinishedStep, "output");
+    state.images = [];
+    assert.strictEqual(currentQuoteSessionDraftState().firstUnfinishedStep, "images", "a quote without files is at Upload");
+  });
   // #385: quotes saved before the Known details box have no known_details in their checkpoint.
   assert.strictEqual(checkpoint.customer.project.known_details, "", "the saved checkpoint carries the empty Known details box");
   const olderCheckpoint = clone(checkpoint);

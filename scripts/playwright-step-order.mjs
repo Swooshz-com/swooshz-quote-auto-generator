@@ -1,10 +1,11 @@
 // The order of the steps (#732): Upload with the prices beside the files, Quote Basis, Customer, Quote Company, Output.
 // "walk" builds a new quote on a computer and on a phone, in a browser that remembers no company profile; "opensAt" leaves a
-// quote at each unfinished step and reads where the Dashboard says it is and where it, and its copy, open. Synthetic data,
-// no paid AI.
+// quote at each unfinished step and reads where the Dashboard says it is and where it, and its copy, open; "sameForReaders"
+// asks the same of quotes in every state, for who made them and for an admin who opens them to read. Synthetic data, no paid AI.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
+import { JOB_STATUS, aiFailedJob, questions } from "./lib/analysis-cases.mjs";
 
 const ORDER = ["images", "basis", "customer", "quote_company", "output"];
 const NAMES = ["Upload", "Quote Basis", "Customer", "Quote Company", "Output"];
@@ -74,24 +75,26 @@ async function walk() {
   }
 }
 
+const toDashboard = async (page) => {
+  await page.locator("#backToDashboardButton").click();
+  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+};
+const savedAt = async (page, id) => (await page.locator(`#dashboardSessionsList [data-quote-session-id="${id}"] .dashboard-progress-pill`).first().textContent()).trim();
+const named = (panel) => `Saved at ${NAMES[ORDER.indexOf(panel)]}`;
+
 async function opensAt() {
   const page = await run.signedInPage({ address: "203.0.113.20" });
-  const toDashboard = async () => {
-    await page.locator("#backToDashboardButton").click();
-    await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
-  };
   await run.buildToBasis(page);
   const id = await page.evaluate(() => state.quoteSessionId);
   // Each step is left for the Dashboard while standing on `from`; the quote is then at `expected`, its first unfinished step.
   const check = async (from, expected) => {
     await run.openPanel(page, from);
     await idle(page);
-    await toDashboard();
-    const label = await page.locator(`#dashboardSessionsList [data-quote-session-id="${id}"] .dashboard-progress-pill`).first().textContent();
-    same(label.trim(), `Saved at ${NAMES[ORDER.indexOf(expected)]}`, `left on ${from}: the Dashboard names another step`);
+    await toDashboard(page);
+    same(await savedAt(page, id), named(expected), `left on ${from}: the Dashboard names another step`);
     const copy = await duplicateQuote(page, id);
     same([copy.view, copy.step], ["quote", expected], `left on ${from}: the copy opened at another step`);
-    await toDashboard();
+    await toDashboard(page);
     await run.openDashboardQuote(page, id);
     same(await step(page), expected, `left on ${from}: the quote opened at another step`);
   };
@@ -114,10 +117,111 @@ async function opensAt() {
   await check("images", "output");
 }
 
-const parts = { walk, opensAt };
-const wanted = process.argv[2] ? [process.argv[2]] : Object.keys(parts);
+// Each quote, the step it is at, and how staff leave it there.
+async function sameForReaders() {
+  await run.seedDatabase();
+  const staff = await run.signedInPage({ operator: true, address: "203.0.113.30" });
+  const analysed = async (change) => {
+    if (change) {
+      await staff.route(JOB_STATUS, async (route) => {
+        const job = await (await route.fetch()).json();
+        await route.fulfill({ json: job.result ? change(job) : job });
+      });
+    }
+    await run.buildToBasis(staff, { startAnalysis: false });
+    await staff.locator("#analysisConfirmStartButton").click();
+    await staff.waitForFunction(() => state.isAnalysisRunning, null, { timeout: 15000 });
+    await staff.waitForFunction(() => !state.isAnalysisRunning, null, { timeout: 60000 });
+    if (change) await staff.unroute(JOB_STATUS);
+  };
+  const confirmed = async () => {
+    await analysed();
+    await run.tickOpenLines(staff);
+    await run.confirm(staff, { goOn: false });
+    await staff.waitForFunction(() => state.activeSidePanel === "customer", null, { timeout: 60000 });
+  };
+  const finished = async () => {
+    await confirmed();
+    await run.finishDetails(staff);
+  };
+  // The page of the release before this order: it saved the step staff stood on, here right after Next on Customer.
+  const leftByAnEarlierPage = async (route) => {
+    const body = route.request().method() === "POST" ? route.request().postDataJSON() : null;
+    if (!body?.draft_state) return route.fallback();
+    const { firstUnfinishedStep, ...draft } = body.draft_state;
+    return route.continue({ postData: JSON.stringify({ ...body, draft_state: { ...draft, activeSidePanel: "quote_company" } }) });
+  };
+  const SAVES = "**/api/quote-sessions";
+  const cases = {
+    "the AI asked questions": ["basis", () => analysed((job) => ({ ...job, result: { ...job.result, blocking_clarification_questions: questions, quote_basis_sections: [], line_items: [] } }))],
+    "the analysis failed": ["basis", () => analysed(aiFailedJob("ERR-SYNTH1"))],
+    "analysed, not confirmed": ["basis", () => analysed()],
+    "confirmed, no customer yet": ["customer", confirmed],
+    "finished": ["output", finished],
+    "finished, then Reset Draft on Upload": ["images", async () => {
+      await finished();
+      await run.openPanel(staff, "images");
+      await staff.locator("#resetImagesButton").click();
+      await staff.locator("#confirmResetDraftButton").click();
+      await staff.waitForFunction(() => !state.images.length, null, { timeout: 15000 });
+    }],
+    "finished in the release before, left right after Next on Customer": ["output", async () => {
+      await confirmed();
+      await staff.route(SAVES, leftByAnEarlierPage);
+      await run.finishDetails(staff);
+    }],
+  };
+  const admin = await run.signedInPage({ address: "203.0.113.50" });
+  // A Dashboard shows a few quotes at a time, so each quote is read as soon as it is made.
+  const refreshed = async (page) => {
+    await page.reload();
+    await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && !state.quoteSessionRestoreBusy, null, { timeout: 60000 });
+  };
+  const wrong = [];
+  for (const [index, [name, [at, make]]] of Object.entries(cases).entries()) {
+    await run.moveTo(staff, `203.0.113.${31 + index}`); // the app's own limit on saves in a minute
+    await make();
+    await idle(staff);
+    const id = await staff.evaluate(() => state.quoteSessionId);
+    await toDashboard(staff);
+    await staff.unroute(SAVES);
+    await refreshed(admin);
+    for (const [who, page] of Object.entries({ staff, admin })) {
+      const says = await savedAt(page, id);
+      await run.openDashboardQuote(page, id);
+      const seen = [says, await step(page), await page.evaluate(() => state.quoteViewOnly)];
+      const expected = [named(at), at, who === "admin"];
+      if (JSON.stringify(seen) !== JSON.stringify(expected)) wrong.push({ who, name, seen, expected });
+      // A reader may look further than the quote is, and a refresh leaves them there.
+      if (who === "admin" && at === "customer") {
+        await run.openPanel(page, "output");
+        await refreshed(page);
+        same([await step(page), await page.evaluate(() => state.quoteViewOnly)], ["output", true], "a refresh took a reader to another step");
+      }
+      await toDashboard(page);
+    }
+  }
+  same(wrong, [], "a Dashboard card and its quote do not agree on the step");
+
+  // Only files so far: an admin's Dashboard names its step too, and there is nothing to open.
+  await run.buildToBasis(staff, { startAnalysis: false });
+  await staff.locator("#analysisConfirmCancelButton").click();
+  await idle(staff);
+  const early = await staff.evaluate(() => state.quoteSessionId);
+  await toDashboard(staff);
+  same(await savedAt(staff, early), named("images"), "a quote with only files is saved at another step");
+  await refreshed(admin);
+  const card = admin.locator(`#dashboardSessionsList [data-quote-session-id="${early}"]`).first();
+  await card.click();
+  same([await savedAt(admin, early), await admin.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="modify-session"]:not([disabled])').count()],
+    [named("images"), 0], "an admin can open a quote with only files, or its card names another step");
+}
+
+const parts = { walk, opensAt, sameForReaders };
+const wanted = process.argv[2] ? [process.argv[2]] : ["walk", "opensAt"];
 try {
-  await run.start(scenario);
+  // Whose quote it is counts for readers only: quotes have owners in a database.
+  await run.start(scenario, wanted.includes("sameForReaders") ? { storage: "sqlite" } : {});
   for (const part of wanted) await parts[part]();
   run.finish({ parts: wanted });
 } catch (error) {

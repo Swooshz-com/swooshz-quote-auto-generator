@@ -7647,19 +7647,21 @@ function quoteBasisWaitsForConfirm() {
     || Object.values(state.quoteBasis || {}).some((value) => splitLines(value).length));
 }
 
-// The first step that is not finished (#732): where a quote opens and what the Dashboard says it is saved at, never the step
-// staff last stood on. Always one that opens: Quote Basis has nothing to show before an analysis.
-function firstUnfinishedStep() {
-  if (quoteBasisWaitsForConfirm() && !sidePanelBlockReason("basis")) return "basis";
-  const locked = SIDE_PANEL_SEQUENCE.findIndex((step) => sidePanelBlockReason(step));
+// The first step that is not finished (#732): where a quote opens and, saved with it, what its Dashboard card says, never the
+// step staff last stood on. Always one that opens: Quote Basis has nothing to show before an analysis. For who can edit the
+// quote: a reader has no step to finish. asSaved: of the quote as it opens again (uploadBlockReason).
+function firstUnfinishedStep({ asSaved = false } = {}) {
+  if (quoteBasisWaitsForConfirm() && !sidePanelBlockReason("basis", { asSaved })) return "basis";
+  const locked = SIDE_PANEL_SEQUENCE.findIndex((step) => sidePanelBlockReason(step, { asSaved }));
   return SIDE_PANEL_SEQUENCE.at((locked < 0 ? SIDE_PANEL_SEQUENCE.length : locked) - 1);
 }
 
 // Where the quote on the page opens. An older quote can be confirmed with lines nobody decided, and so can a copy of one:
 // Quote Basis, where they are, comes before the later steps (#334, INT-SQAG-202612170006). A quote saved without any line has
-// none to decide. Read only when a quote opens, as reading every line takes time.
-function openingQuoteSidePanel() {
-  const step = firstUnfinishedStep();
+// none to decide. Read only when a quote opens, as reading every line takes time. A reader's opens at the step named: the one
+// on its Dashboard card, or after a refresh the one they were on.
+function openingQuoteSidePanel(readerStep) {
+  const step = state.quoteViewOnly ? lastOpenStepUpTo(readerStep) : firstUnfinishedStep();
   if (step === "images") return step;
   return undecidedLines(normalizeQuoteBasisSections(state.quoteBasisSections.length ? state.quoteBasisSections : state.quoteBasis)).length ? "basis" : step;
 }
@@ -7672,7 +7674,8 @@ function lastOpenStepUpTo(panelName) {
 
 function restoredQuoteSessionSidePanel(saved = {}, options = {}) {
   const kept = options.openPanel || (options.restoreFurthestPanel === true ? "" : saved.activeSidePanel);
-  return !SIDE_PANEL_SEQUENCE.includes(kept) || options.openPanel === "output" ? openingQuoteSidePanel() : lastOpenStepUpTo(kept);
+  return !SIDE_PANEL_SEQUENCE.includes(kept) || options.openPanel === "output"
+    ? openingQuoteSidePanel(options.openPanel || options.cardStep) : lastOpenStepUpTo(kept);
 }
 
 function quoteCommercialStrictDataEqual(left, right, depth = 0) {
@@ -19350,16 +19353,17 @@ function uploadNextName() {
   return quoteHasDerivedResults() || state.quoteViewOnly ? "Next" : currentGenerator().analyzeLabel;
 }
 
-// Why Upload is not finished. pressed: its own Next asks, which takes a picked pricing reference itself.
-function uploadBlockReason({ pressed = false } = {}) {
+// Why Upload is not finished. pressed: its own Next asks, which takes a picked pricing reference itself. asSaved: a pick and a
+// currency not taken yet do not count, as neither is saved.
+function uploadBlockReason({ pressed = false, asSaved = false } = {}) {
   if (!hasReferenceFilesForNavigation()) return ADD_FILES_FOR_STEP_REASON;
   const picked = pressed ? pickedPricingReference() : null;
   if (!picked && quoteCommercialReviewRequired()) return state.pricingReferences.length ? quoteCommercialReviewText() : MISSING_PRICING_REFERENCES_MESSAGE;
   if (!picked && !currentPricingReference() && !(pressed && pendingPricingReference())) {
     return state.pricingReferences.length ? `Choose a pricing reference, then press ${uploadNextName()}.` : MISSING_PRICING_REFERENCES_MESSAGE;
   }
-  if (!pressed && pendingPricingReferenceSelectionChanged()) return `Click ${uploadNextName()} in Upload to use the pricing reference you picked.`;
-  return unusedCurrencyReason() || missingDetailsReason("Complete Upload details", missingUploadFields());
+  if (!pressed && !asSaved && pendingPricingReferenceSelectionChanged()) return `Click ${uploadNextName()} in Upload to use the pricing reference you picked.`;
+  return (!asSaved && unusedCurrencyReason()) || missingDetailsReason("Complete Upload details", missingUploadFields());
 }
 
 function startAnalysisBlockReason({ pressed = false } = {}) {
@@ -21083,8 +21087,9 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot: st
     aiFailed: snapshot.aiFailed,
     draftSource: snapshot.draftSource,
     lastAnalysisMode: snapshot.lastAnalysisMode,
-    // Of a stored copy only the comparison key is made, which leaves this out.
-    activeSidePanel: stored ? stored.activeSidePanel : firstUnfinishedStep(),
+    // Of a stored copy only the comparison key is made, which leaves this out. Earlier pages saved the step staff stood on
+    // instead, as activeSidePanel.
+    ...(stored ? {} : { firstUnfinishedStep: firstUnfinishedStep({ asSaved: true }) }),
     downloadFile: snapshot.downloadFile,
     pdfFile: snapshot.pdfFile,
     outputRevision: snapshot.outputRevision,
@@ -21099,7 +21104,7 @@ function quoteSessionDraftComparisonKey(draftState = currentQuoteSessionDraftSta
   const comparable = JSON.parse(JSON.stringify(draftState || {}));
   delete comparable.savedAt;
   delete comparable.activeAppView;
-  delete comparable.activeSidePanel;
+  delete comparable.firstUnfinishedStep;
   return JSON.stringify(comparable);
 }
 
@@ -23095,6 +23100,7 @@ async function applySavedQuoteSession(detailedSession, safeSessionId, { forceQuo
     serverFiles: hasServerDraft && filesKnown ? draftFiles : null,
     picturesFollow: picturesFollow && hasServerDraft && filesKnown,
     viewOnly: detailedSession.view_only === true,
+    cardStep: detailedSession.draft_progress?.active_side_panel,
   });
   return restored;
 }
@@ -26699,9 +26705,6 @@ function goOnFromUpload() {
 async function advanceUploadStep() {
   const picked = pendingPricingReferenceSelectionChanged() || pricingReferenceChoiceIsOwed();
   if (!picked) {
-    // A kept analysis is read before anything is saved, which would change the quote it was started from. It was made with
-    // the quote's pricing reference, so not while another one is picked.
-    if (keptDraftJobForPage()) return requestStartAnalysis();
     if (takePricingReferenceTaxToGoOn()) askToCheckTypedCommercials();
     if (quoteSessionDraftIsConfirmed(state.quoteSessionId, quoteSessionDraftComparisonKey(), sessionFileRecordsFromDraft())) return goOnFromUpload();
   }
@@ -26714,7 +26717,7 @@ async function advanceCustomerStep(saveFailure) {
   if (!checkpoint) return stepNotSaved(saveFailure);
   const draftState = currentQuoteSessionDraftState();
   draftState.customerStepCheckpoint = checkpoint;
-  draftState.activeSidePanel = missingQuoteCompanyFields().length ? "quote_company" : "output";
+  draftState.firstUnfinishedStep = missingQuoteCompanyFields().length ? "quote_company" : "output";
   state.customerStepCheckpointSaveBusy = true;
   updateSidePanelNav();
   try {
@@ -26745,8 +26748,8 @@ function quoteBasisStepHasContent() {
 
 // Why a step is not finished, "" when it is: the one rule behind the menu, Next and where a quote opens (#732). opening names
 // the later step it holds back.
-function stepUnfinishedReason(step, opening) {
-  if (step === "images") return uploadBlockReason();
+function stepUnfinishedReason(step, opening, { asSaved = false } = {}) {
+  if (step === "images") return uploadBlockReason({ asSaved });
   if (step === "basis") return hasCompletedQuoteBasis() ? "" : `Confirm Quotation Basis before opening ${opening}.`;
   if (step === "customer") {
     return missingDetailsReason(`Complete Customer details before opening ${opening}`, missingCustomerFields())
@@ -26756,7 +26759,7 @@ function stepUnfinishedReason(step, opening) {
 }
 
 // A step opens when every step before it is finished. Quote Basis is where an analysis is read, so it opens with one.
-function sidePanelBlockReason(panelName) {
+function sidePanelBlockReason(panelName, { asSaved = false } = {}) {
   if (panelName === "images") return "";
   if (state.quoteViewOnly) {
     // Every step that has content opens for reading; the others are only locked for who can edit them.
@@ -26765,10 +26768,10 @@ function sidePanelBlockReason(panelName) {
     return "";
   }
   if (panelName === "basis") {
-    return uploadBlockReason() || (quoteBasisStepHasContent() ? "" : `Click ${uploadNextName()} in Upload before opening Quote Basis.`);
+    return uploadBlockReason({ asSaved }) || (quoteBasisStepHasContent() ? "" : `Click ${uploadNextName()} in Upload before opening Quote Basis.`);
   }
   for (const step of SIDE_PANEL_SEQUENCE.slice(0, SIDE_PANEL_SEQUENCE.indexOf(panelName))) {
-    const reason = stepUnfinishedReason(step, SIDE_PANEL_NAMES[panelName]);
+    const reason = stepUnfinishedReason(step, SIDE_PANEL_NAMES[panelName], { asSaved });
     if (reason) return reason;
   }
   return "";

@@ -194,24 +194,33 @@ class DraftBeforeDetailsTest(AppCase):
 
 LINES = {"lineItems": [{"description": "Synthetic wall"}]}
 ROWS = {**LINES, "outputRows": [{"description": "Synthetic wall"}]}
+FINISHED = {**ROWS, "images": [{}], "basisConfirmed": True, "workflowStage": "completed"}
 
 
 class SavedStepTest(unittest.TestCase):
-    """The step a saved quote is at, on the Dashboard card and for an admin: the first unfinished one."""
+    """The step a saved quote is at, on the Dashboard card and for a reader: the first unfinished one, which the page saves.
+    A page from before the new order saved the step staff stood on instead (activeSidePanel)."""
 
     CASES = (
-        ("only files", {"images": [{}], "activeSidePanel": "images", "workflowStage": "ready_to_analyze"}, "images"),
+        ("only files", {"images": [{}], "firstUnfinishedStep": "images", "workflowStage": "ready_to_analyze"}, "images"),
+        ("saved while the analysis runs", {"images": [{}], "firstUnfinishedStep": "basis", "workflowStage": "ready_to_analyze"}, "images"),
         ("never analysed, left on Customer by a page from before", {"images": [{}], "activeSidePanel": "customer"}, "images"),
         ("never analysed, left on Quote Company", {"images": [{}], "activeSidePanel": "quote_company"}, "images"),
-        ("the AI asks something", {"activeSidePanel": "basis", "workflowStage": "ready_to_analyze",
+        ("the AI asks something", {"firstUnfinishedStep": "basis", "workflowStage": "ready_to_analyze",
                                    "blockingClarificationQuestions": [{"id": "q"}]}, "basis"),
-        ("the analysis failed", {"activeSidePanel": "basis", "workflowStage": "basis_review", "aiFailed": True}, "basis"),
+        ("the analysis failed", {"firstUnfinishedStep": "basis", "workflowStage": "basis_review", "aiFailed": True}, "basis"),
         ("analysed, not confirmed", {**LINES, "activeSidePanel": "customer", "workflowStage": "basis_review"}, "basis"),
-        ("changed after Output was made", {**ROWS, "activeSidePanel": "basis", "basisConfirmed": False}, "basis"),
-        ("confirmed, Customer open", {**ROWS, "activeSidePanel": "customer", "basisConfirmed": True}, "customer"),
-        ("confirmed, Quote Company open", {**ROWS, "activeSidePanel": "quote_company", "basisConfirmed": True}, "quote_company"),
-        ("finished", {**ROWS, "activeSidePanel": "output", "basisConfirmed": True, "workflowStage": "completed"}, "output"),
-        ("finished, from before the new order", {**ROWS, "basisConfirmed": True, "workflowStage": "completed"}, "output"),
+        ("changed after Output was made", {**ROWS, "firstUnfinishedStep": "basis", "basisConfirmed": False}, "basis"),
+        ("its Confirm taken back by the server", {**FINISHED, "firstUnfinishedStep": "output", "basisConfirmed": False}, "basis"),
+        ("confirmed, Customer open", {**FINISHED, "firstUnfinishedStep": "customer"}, "customer"),
+        ("confirmed, Quote Company open", {**FINISHED, "firstUnfinishedStep": "quote_company"}, "quote_company"),
+        ("finished", {**FINISHED, "firstUnfinishedStep": "output"}, "output"),
+        ("finished, then Reset Draft on Upload", {**FINISHED, "images": [], "firstUnfinishedStep": "images"}, "images"),
+        ("finished, then its exchange rate emptied", {**FINISHED, "firstUnfinishedStep": "images"}, "images"),
+        ("finished before the new order", FINISHED, "output"),
+        ("finished before the new order, left on Customer", {**FINISHED, "activeSidePanel": "customer"}, "output"),
+        ("finished before the new order, left right after Next on Customer", {**FINISHED, "activeSidePanel": "quote_company"}, "output"),
+        ("finished before the new order, its files taken out", {**FINISHED, "images": [], "activeSidePanel": "output"}, "images"),
     )
     LABELS = {"images": "Upload", "basis": "Quote Basis", "customer": "Customer", "quote_company": "Quote Company", "output": "Output"}
 
@@ -235,10 +244,12 @@ class SavedStepTest(unittest.TestCase):
                       mock.patch.object(server, "quote_commercial_persistence_preflight", return_value=None)):
                     maker.create_or_update_quote_session({"quote_session": {"session_id": f"quote-step-{number}", "draft_state": draft}})
             listed = {quote["session_id"] for quote in admin.list_quote_sessions()}
-            for number, (name, _draft, step) in enumerate(self.CASES):
+            for number, (name, draft, step) in enumerate(self.CASES):
                 with self.subTest(quote=name):
                     session_id = f"quote-step-{number}"
-                    self.assertEqual((bool(admin.get_quote_session(session_id)), session_id in listed), (step != "images",) * 2)
+                    # One that is back at Upload keeps what its analysis gave.
+                    analysed = step != "images" or "outputRows" in draft
+                    self.assertEqual((bool(admin.get_quote_session(session_id)), session_id in listed), (analysed,) * 2)
 
 
 if __name__ == "__main__":

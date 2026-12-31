@@ -189,7 +189,7 @@ async function loggingProxy(upstream) {
     // How long the answer to this request waits: read once the whole request has come in.
     const held = () => {
       if (!isSave || !Object.keys(state.holdSaves).length) return 0;
-      const from = JSON.parse(Buffer.concat(sent).toString("utf8")).draft_state?.activeSidePanel;
+      const from = JSON.parse(Buffer.concat(sent).toString("utf8")).draft_state?.firstUnfinishedStep;
       const ms = state.holdSaves[from] ?? 0;
       delete state.holdSaves[from];
       return ms;

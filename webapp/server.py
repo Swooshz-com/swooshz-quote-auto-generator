@@ -17035,11 +17035,8 @@ class DatabaseSqagStorage:
         status = metadata.get("status") if isinstance(metadata.get("status"), dict) else {}
         if status.get("quote_generated") is True:
             return True
-        progress = metadata.get("listed_progress")  # worked out already for a quote of the list (_listed_quote)
-        if progress is None:
-            progress = quote_session_draft_progress(metadata.get("draft_state") if isinstance(metadata.get("draft_state"), dict) else {})
-        # Every step but Upload: the quote was analysed.
-        return progress.get("active_side_panel", "images") != "images"
+        analysed = metadata.get("listed_analysed")  # worked out already for a quote of the list (_listed_quote)
+        return quote_session_was_analysed(metadata.get("draft_state")) if analysed is None else analysed
 
     def _quote_session_owner_id(self, metadata: dict[str, Any]) -> str:
         owner = metadata.get("owner") if isinstance(metadata.get("owner"), dict) else {}
@@ -19339,11 +19336,10 @@ class OneAnswerQuoteStorage(DatabaseSqagStorage):
             readable = safe_quote_session_id(metadata.get("session_id"), "") == row_session_id
         except (TypeError, json.JSONDecodeError):
             readable = False  # the storage reads no such quote back, so none of its files is offered
-        progress = quote_session_draft_progress(metadata.get("draft_state") if isinstance(metadata.get("draft_state"), dict) else {})
         quote: dict[str, Any] = {
             "metadata": {
                 **{key: metadata[key] for key in self._LISTED_KEYS if key in metadata},
-                "listed_progress": progress,
+                "listed_analysed": quote_session_was_analysed(metadata.get("draft_state")),
             },
             "readable": readable, "saved": {}, "short_row": {}, "identities": {}, "own_proof": False,
         }
@@ -28585,7 +28581,8 @@ class PricingSelectionDraft(QuoteDraftPrecondition):
 
 
 # Where a page is, how it shows the rows and what it says of them (outputErrors), not what its quote says.
-QUOTE_DRAFT_PAGE_FIELDS = frozenset({"savedAt", "activeAppView", "activeSidePanel", "workflowStage", "outputSortMode", "outputErrors"})
+QUOTE_DRAFT_PAGE_FIELDS = frozenset({"savedAt", "activeAppView", "activeSidePanel", "firstUnfinishedStep", "workflowStage", "outputSortMode",
+                                     "outputErrors"})
 # How a page, an earlier release's too, writes a field that holds nothing; one it leaves out is None here.
 QUOTE_DRAFT_EMPTY_VALUES = ("", None, [], {})
 QUOTE_DRAFT_ROW_LISTS = frozenset({"lineItems", "outputRows", "originalOutputRows", "pricingMatches", "rows", "confirmedRows"})
@@ -36862,20 +36859,16 @@ QUOTE_SESSION_DRAFT_PROGRESS_LABELS = {
 }
 
 
-def quote_session_draft_progress(draft_state: dict[str, Any]) -> dict[str, str]:
-    """The first unfinished step of a saved quote, the one it opens at (app.js `firstUnfinishedStep`), never the step staff
-    last stood on: Upload until it was analysed, then Quote Basis until it is confirmed (#732)."""
-    if not isinstance(draft_state, dict) or not draft_state:
-        return {}
+def quote_session_draft_reach(draft_state: dict[str, Any]) -> tuple[bool, bool, bool]:
+    """Whether a saved quote got as far as Output, holds a Quote Basis, and was analysed at all."""
     workflow_stage = clean_text(draft_state.get("workflowStage"))
     quote_basis = draft_state.get("quoteBasis") if isinstance(draft_state.get("quoteBasis"), dict) else {}
-    confirmed = bool(draft_state.get("basisConfirmed"))
     has_output = bool(
         draft_state.get("outputRows")
         or draft_state.get("originalOutputRows")
         or draft_state.get("downloadFile")
         or draft_state.get("pdfFile")
-        or confirmed
+        or draft_state.get("basisConfirmed")
         or workflow_stage in {"completed", "pricing_review", "generating"}
     )
     has_basis = bool(
@@ -36885,18 +36878,32 @@ def quote_session_draft_progress(draft_state: dict[str, Any]) -> dict[str, str]:
         or any(clean_text(value) for value in quote_basis.values())
     )
     # Quote Basis is also where the AI's open questions and a failed analysis are.
-    reached_basis = has_basis or workflow_stage == "basis_review" or bool(draft_state.get("blockingClarificationQuestions"))
-    if not has_output:
-        step = "basis" if reached_basis else "images"
-    elif has_basis and not confirmed:
+    analysed = has_output or has_basis or workflow_stage == "basis_review" or bool(draft_state.get("blockingClarificationQuestions"))
+    return has_output, has_basis, analysed
+
+
+def quote_session_was_analysed(draft_state: Any) -> bool:
+    return isinstance(draft_state, dict) and quote_session_draft_reach(draft_state)[2]
+
+
+def quote_session_draft_progress(draft_state: dict[str, Any]) -> dict[str, str]:
+    """The first unfinished step of a saved quote, the one it opens at, never the step staff last stood on (#732).
+
+    The page works it out and saves it (app.js `firstUnfinishedStep`). A page from before that saved the step staff stood
+    on, as activeSidePanel, which says nothing: it confirmed no quote before Customer and Quote Company were filled in."""
+    if not isinstance(draft_state, dict) or not draft_state:
+        return {}
+    has_output, has_basis, analysed = quote_session_draft_reach(draft_state)
+    saved_step = clean_text(draft_state.get("firstUnfinishedStep"))
+    if saved_step == "images" or not analysed or draft_state.get("images") == []:
+        step = "images"
+    elif not has_output or (has_basis and not draft_state.get("basisConfirmed")):
         step = "basis"
     else:
-        # The page works out whether Customer and Quote Company are finished, and saves the first that is not.
-        saved_step = clean_text(draft_state.get("activeSidePanel"))
         step = saved_step if saved_step in {"customer", "quote_company"} else "output"
     return {
         "active_side_panel": step,
-        "workflow_stage": workflow_stage,
+        "workflow_stage": clean_text(draft_state.get("workflowStage")),
         "label": QUOTE_SESSION_DRAFT_PROGRESS_LABELS[step],
     }
 
