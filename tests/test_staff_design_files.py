@@ -10,6 +10,7 @@ import dataclasses
 import hashlib
 import json
 import random
+import subprocess
 import time
 import tracemalloc
 import unittest
@@ -36,6 +37,28 @@ FILES = {
     "glb": (glb(booth_glb_document()), "application/octet-stream", "model/gltf-binary"),
     "zip": (full_package(), "application/x-zip-compressed", "application/zip"),
 }
+
+
+PDF = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj "
+       b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj trailer<</Root 1 0 R>>\n%%EOF")
+APP_JS = s.STATIC_DIR / "app.js"
+
+
+def page_says(status, answer):
+    """What today's page tells staff of a refused save: its own function on the server's own answer."""
+    text = APP_JS.read_text(encoding="utf-8")
+    # The page takes the server's sentence only from a 413 (quoteSessionSaveFailure).
+    assert 'limit_message: result.status === 413 && typeof data.limit_message === "string" ? data.limit_message.trim() : ""' in text
+    start = text.index("function quoteSessionDraftSynchronizationFailureMessage(")
+    function = text[start:text.index("\n}\n", start) + 2]
+    failure = {"status": status, "error_code": answer["error_code"], "limit_message": answer["limit_message"] if status == 413 else ""}
+    script = f"""
+const QUOTE_COMMERCIAL_REVIEW_REASONS = new Set(), quoteSaveConflict = {{ onlyOnThisPage: false }};
+const pendingPricingReferenceSelectionChanged = () => false, safeQuoteSessionErrorReference = () => "";
+const quoteSessionSaveFailureCode = (failure) => failure.error_code, withErrorCode = (message) => message;
+{function}
+console.log(quoteSessionDraftSynchronizationFailureMessage({json.dumps(failure)}));"""
+    return subprocess.run(["node", "-e", script], capture_output=True, encoding="utf-8", check=True).stdout.strip()
 
 
 class DatabaseContentsBackend(DatabaseBackend):
@@ -142,9 +165,9 @@ class StaffDesignFilesTest(unittest.TestCase):
         self.assertIn(status, (wanted,) if wanted else (400, 413, 415, 422))
 
     def assert_save_refused(self, backend, quote, files, message, code, **changes):
-        """The save is refused, and the quote and its files stay as they were."""
+        """The save is refused with a sentence the page shows, and the quote and its files stay as they were."""
         before = self.stored(backend, quote), self.versions.get(quote) and backend.metadata(quote)
-        self.assert_refused(*self.ask_save(backend, quote, files, **changes), message, code)
+        self.assert_refused(*self.ask_save(backend, quote, files, **changes), message, code, wanted=413)
         self.assertEqual((self.stored(backend, quote), self.versions.get(quote) and backend.metadata(quote)), before)
 
     # ----- save, open, copy, delete
@@ -291,6 +314,12 @@ class StaffDesignFilesTest(unittest.TestCase):
             ("a Word file", [sent("model-1", FILES["zip"][0], "application/octet-stream", "Booth.docx")], UNSUPPORTED, "UNSUPPORTED_MEDIA"),
             ("a .3ds that is none", [sent("model-1", b"made up", "image/x-3ds", "Booth.3ds")], UNSUPPORTED, "UNSUPPORTED_MEDIA"),
             ("a .blend named .obj", [model("blend", name="Booth.obj")], UNSUPPORTED, "UNSUPPORTED_MEDIA"),
+            # The browser's label says 3D and nothing else does.
+            ("a picture called a .glb", [sent("model-1", png(), "model/gltf-binary", "render.glb")], UNSUPPORTED, "UNSUPPORTED_MEDIA"),
+            ("an .stl called an .obj", [sent("model-1", b"solid made-up\n facet normal 0 0 0\n", "model/obj", "Booth.stl")], UNSUPPORTED, "UNSUPPORTED_MEDIA"),
+            ("text called a .zip", [sent("model-1", b"plain words\n", "application/zip", "notes.txt")], UNSUPPORTED, "UNSUPPORTED_MEDIA"),
+            ("a program called a .blend", [sent("model-1", b"MZ\x90\x00" + bytes(200), "application/x-blender", "tool.exe")], UNSUPPORTED, "UNSUPPORTED_MEDIA"),
+            ("an address without a comma", [{**sent("model-1", b"", "model/obj", "Booth"), "data_url": "data:model/obj;base64"}], UNSUPPORTED, "UNSUPPORTED_MEDIA"),
             ("an empty file", [model("blend", data_url="data:application/octet-stream;base64,")], UNSUPPORTED, "UNSUPPORTED_MEDIA"),
             ("two 3D files", [model(), model("obj", "model-2")], ONLY_ONE, "UPLOAD_LIMIT_EXCEEDED"),
             ("one kept and a new one", [named(key="model-0"), model("obj", "model-2")], ONLY_ONE, "UPLOAD_LIMIT_EXCEEDED"),
@@ -304,6 +333,43 @@ class StaffDesignFilesTest(unittest.TestCase):
                     with self.subTest(name, request="small" if limit > 64 else "large"), mock.patch.object(s, "MAX_REQUEST_BYTES", limit):
                         self.assert_save_refused(backend, quote, files, message, code)
         self.each_storage(check, (LocalBackend, DatabaseBackend))
+
+    def test_a_pdf_or_picture_under_another_label_is_kept_as_what_it_is(self):
+        """A browser gives some PDFs no type, and the page takes them by their name; main left them out without a word."""
+        pdf, side = PDF.replace(b"trailer", b"%" + b"x" * 150_000 + b"\ntrailer"), png(shade=9).ljust(150_000, b"x")
+
+        def check(backend):
+            for limit in (s.MAX_REQUEST_BYTES, 100_000):
+                for label_given in ("application/octet-stream", "application/x-pdf", "model/gltf-binary"):
+                    with self.subTest(label_given, limit=limit), mock.patch.object(s, "MAX_REQUEST_BYTES", limit):
+                        self.save(backend, "quote-3d-pdf", [picture(), sent("pdf-1", pdf, label_given, "Booth.pdf"),
+                                                            sent("render-2", side, label_given, "side.png")])
+                        self.assertEqual({key: (content, kind) for key, (content, kind) in self.stored(backend, "quote-3d-pdf").items() if key != "render-1"},
+                                         {"pdf-1": (pdf, "application/pdf"), "render-2": (side, "image/png")})
+                        opened = {file["session_file_key"]: file for file in self.open(backend, "quote-3d-pdf")["draft_files"]}
+                        self.assertTrue(opened["pdf-1"]["data_url"].startswith("data:application/pdf;base64,"))
+                        self.assertEqual(opened["pdf-1"]["type"], "application/pdf")
+        self.each_storage(check)
+
+    def test_the_page_shows_a_true_sentence_for_a_refused_file(self):
+        damaged = ("We could not read Booth.pdf. It is damaged or needs a password. Save it again as a PDF without a password, or as pictures, "
+                   "and upload it again.")
+        cases = (
+            ([sent("pdf-1", b"no PDF at all", "application/octet-stream", "Booth.pdf")], damaged, "FILE_UNREADABLE"),
+            ([sent("model-1", b"solid made-up\n", "model/stl", "Booth.stl")], UNSUPPORTED, "UNSUPPORTED_MEDIA"),
+            ([named(key="model-9")], model_intake.IntakeRefused("staff_model_not_held").message, "DESIGN_REQUIRED"),
+            ([model("blend", data_url="data:application/octet-stream;base64," + base64.b64encode(FILES["blend"][0].ljust(70_000, b"x")).decode() + "!")],
+             model_intake.IntakeRefused("model_unreadable").message, "FILE_UNREADABLE"),
+            ([model(), model("obj", "model-2")], ONLY_ONE, "UPLOAD_LIMIT_EXCEEDED"))
+
+        def check(backend):
+            self.save(backend, "quote-3d-told", [picture()])
+            for files, message, code in cases:
+                with self.subTest(code=code, message=message):
+                    status, answer = self.ask_save(backend, "quote-3d-told", files)
+                    self.assert_refused(status, answer, message, code)
+                    self.assertEqual(page_says(status, answer), f"Quote could not be saved. {message}")
+        self.each_storage(check, (LocalBackend,))
 
     def test_the_size_of_the_file_and_of_all_files_together_is_checked(self):
         content = FILES["blend"][0]
@@ -503,6 +569,10 @@ class StaffDesignJobsTest(unittest.TestCase):
                     ("two", [model("blend"), model("obj", "model-2")], ONLY_ONE, "UPLOAD_LIMIT_EXCEEDED")):
                 with self.subTest(name, kind=kind):
                     self.assert_job_refused(kind, images, message, code)
+        for kind in ("generate", "generate_pdf", "basis_chat"):
+            with self.subTest("two, one by its key and called a picture", kind=kind):
+                self.assert_job_refused(kind, [model("obj", "model-2"), named("blend", name="render.png", type="image/png", held=None)],
+                                        ONLY_ONE, "UPLOAD_LIMIT_EXCEEDED")
         with self.subTest("not held"):
             self.assert_job_refused("generate", [picture(), named(key="model-9")], missing, "DESIGN_REQUIRED")
         with self.subTest("one of nine"):
@@ -518,6 +588,24 @@ class StaffDesignJobsTest(unittest.TestCase):
                     self.assertEqual(status, 415, answer)
                     self.assert_refused(answer, ONLY_FROM_THE_PAGE, "UNSUPPORTED_MEDIA")
                     self.assertEqual(self.claims.call_count, 0)
+
+    def test_the_direct_routes_say_so_when_they_would_leave_a_file_out(self):
+        """Before: both went on with the picture alone, and the analysis had claimed AI money."""
+        files = {"an .stl": sent("model-1", b"solid made-up\n", "model/stl", "Booth.stl"), "a .blend named .fbx": model("blend", name="Booth.fbx")}
+        with mock.patch.object(s, "run_quote_job", return_value={"status": "blocked", "errors": ["made up"]}) as run:
+            for route in (DRAFT, "/api/generate"):
+                for limit in (s.MAX_REQUEST_BYTES, 64) if route == DRAFT else (s.MAX_REQUEST_BYTES,):
+                    for name, file in files.items():
+                        with self.subTest(name, route=route, limit=limit), mock.patch.object(s, "MAX_REQUEST_BYTES", limit):
+                            status, answer = self.quote.ask("POST", route, self.body([picture(), file]))
+                            self.assert_refused(answer, UNSUPPORTED, "UNSUPPORTED_MEDIA")
+                            self.assertEqual((status, self.claims.call_count, run.call_count), (413, 0, 0))
+
+    def test_a_pdf_without_a_type_reaches_the_analysis_as_a_pdf(self):
+        status, answer, payload = self.start("draft", [sent("pdf-1", PDF, "application/octet-stream", "Booth.pdf")])
+        self.assertEqual(status, 202, answer)
+        (file,) = s.image_entries(payload)
+        self.assertEqual((file["type"], file["data_url"]), ("application/pdf", s.data_url_of("application/pdf", PDF)))
 
     def test_an_analysis_with_a_3d_file_says_it_is_not_read_yet_and_costs_nothing(self):
         message = model_intake.IntakeRefused("staff_model_not_read").message

@@ -108,8 +108,10 @@ pass a converter; no app path does yet.
 A staff quote can hold one such file beside its pictures and PDFs. `STAFF_DESIGN_FORMATS` in
 `model_intake.py` lists the kinds, with the media type and largest size of each, and
 `reference_file_mime_type` in `webapp/server.py` says what a file is: a 3D file by its first bytes
-and the end of its name together, never by the type a browser gives it. The file is sent to the
-server once. Every answer lists it without its contents and with `held: true`
+and the end of its name together, never by the type a browser gives it. A picture or PDF that comes
+under another type is given its own where a request is read (`label_reference_files`), so a save, an
+analysis and an Excel see the same file. A file that is neither is refused, never left out. A 3D
+file is sent to the server once. Every answer lists it without its contents and with `held: true`
 (`design_without_contents`), and a save names it by its key: `HeldDesignFiles` looks the key up in
 the quote, or in the quote it is a copy of when this person may open that one, checks the stored
 bytes against their recorded checksum and saves them again. A key that names no such file refuses

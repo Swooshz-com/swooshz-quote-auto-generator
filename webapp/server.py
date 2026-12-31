@@ -998,10 +998,9 @@ def reference_media_request_fits_budget(
     entries = payload.get("draft_files" if checkpoint else "images")
     if not isinstance(entries, list):
         return False
-    if checkpoint:
-        refuse_unusable_reference_files(entries)
-    elif design_entries(payload):
-        raise refused_design("staff_model_page_only")
+    if not checkpoint and design_entries(payload):
+        raise refused_design("staff_model_page_only", status=415)
+    refuse_unusable_reference_files(entries)
     seen_keys: set[str] = set()
     source_bytes = 0
     media_wire_bytes = 0
@@ -21967,14 +21966,14 @@ def image_limit_error(payload: dict[str, Any]) -> str:
     return REFERENCE_FILE_COUNT_MESSAGE if len(reference_entries(payload)) > MAX_REFERENCE_IMAGES else ""
 
 
-def refused_design(code: str) -> RequestBodyError:
+def refused_file(message: str, error_code: str, status: int = 413) -> RequestBodyError:
+    """A refusal about a request's files. 413 whatever the code: a save's own words reach staff from no other status."""
+    return RequestBodyError(message, status=status, limit_message=message, error_code=error_code)
+
+
+def refused_design(code: str, status: int = 413) -> RequestBodyError:
     """A refusal about a 3D file, or a file no quote can hold, in the words and with the code of model_intake's reason."""
-    message, error_code = model_intake.IntakeRefused(code).message, error_codes.reason_code(code)
-    return RequestBodyError(message, status=error_codes.ERROR_CODES[error_code].status, limit_message=message, error_code=error_code)
-
-
-def refused_over_limit(message: str) -> RequestBodyError:
-    return RequestBodyError(message, status=413, limit_message=message, error_code="UPLOAD_LIMIT_EXCEEDED")
+    return refused_file(model_intake.IntakeRefused(code).message, error_codes.reason_code(code), status)
 
 
 def refused_request_answer(refused: RequestBodyError) -> dict[str, Any]:
@@ -22000,15 +21999,18 @@ def refuse_unusable_reference_files(files: Any) -> None:
         elif not sent:
             continue
         elif not is_picture_type(mime_type):
+            named = NAMED_REFERENCE_TYPES.get(Path(clean_text(file.get("name"))).suffix.lower())
+            if named:  # the right kind of file by its name, so its contents are what is wrong
+                raise refused_file(unreadable_file_words(file.get("name"), named), "FILE_UNREADABLE")
             raise refused_design("staff_file_unsupported")
         references += 1
         total_bytes += size if type(size) is int else 0
     if designs > 1:
         raise refused_design("staff_one_model")
     if designs and (references > MAX_REFERENCE_IMAGES or len(files) > MAX_DRAFT_FILES):
-        raise refused_over_limit(REFERENCE_FILE_COUNT_MESSAGE)
+        raise refused_file(REFERENCE_FILE_COUNT_MESSAGE, "UPLOAD_LIMIT_EXCEEDED")
     if designs and total_bytes > MAX_DRAFT_SOURCE_BYTES:
-        raise refused_over_limit(draft_limit_message("source_byte_limit"))
+        raise refused_file(draft_limit_message("source_byte_limit"), "UPLOAD_LIMIT_EXCEEDED")
 
 
 @dataclass(frozen=True)
@@ -22169,17 +22171,22 @@ def payload_with_saved_pictures(
     A picture that brings its contents stays as it was sent, and a request with nothing else asks storage nothing. An Excel
     or PDF needs only what was recorded of a picture; an analysis needs its bytes, and gets them here, before any AI money
     is claimed. A Re asks about a line's words and sends the AI no picture, so its pictures stay as they came, whatever
-    became of the files."""
+    became of the files; only a second 3D file stops it."""
     if job_type == "draft" and design_entries(payload):
         raise refused_design("staff_model_not_read")
     payload = payload_with_design_facts(payload)
-    if job_type == "basis_chat":
-        return payload
     named = [image for image in reference_entries(payload) if not clean_text(image.get("data_url")) and stored_picture(image) is None]
+    if job_type == "basis_chat" and not design_entries(payload):
+        return payload
     if not named or image_limit_error(payload):
         return payload
     saved = SavedReferenceFiles(payload, auth_session)
     records = [saved.of(image) for image in named]
+    sent = [image for image in reference_entries(payload) if not any(image is one for one in named)]
+    if sum(is_design_type(reference_file_mime_type(file)) for file in (*sent, *filter(None, records))) > 1:
+        raise refused_design("staff_one_model")  # the record says what a file is, whatever the page calls it
+    if job_type == "basis_chat":
+        return payload
     if any(record is None and is_design_type(reference_file_mime_type(image)) for image, record in zip(named, records)):
         raise refused_design("staff_model_not_held")
     if not all(records):
@@ -22242,20 +22249,39 @@ def data_url_byte_count(data_url: str) -> int:
     return length // 4 * 3 - (2 if data_url.endswith("==") else int(data_url.endswith("=")))
 
 
-def design_type_from_contents(entry: dict[str, Any]) -> str | None:
-    """The 3D media type of a file whose first bytes and name both say so. "application/octet-stream" when only one of them
-    does: no quote can hold that file. None when neither does."""
+REFERENCE_KIND_TYPES = {"png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp", "pdf": "application/pdf"}
+NAMED_REFERENCE_TYPES = {**{f".{kind}": media_type for kind, media_type in REFERENCE_KIND_TYPES.items()}, ".jpg": "image/jpeg"}
+NO_KNOWN_TYPE = "application/octet-stream"
+
+
+def label_reference_files(payload: dict[str, Any]) -> None:
+    """Gives every picture and PDF of a request that came under another label the type its first bytes show: a browser gives
+    some PDFs none. Done once, where a request is read, so a save, an analysis and an Excel all see the same file."""
+    requests = [part for part in (payload, payload.get("payload")) if isinstance(part, dict)]  # the second is a job's
+    for files in [files for part in requests for files in (part.get("images"), quote_session_patch_source(part).get("draft_files"))]:
+        for file in files if isinstance(files, list) else []:
+            if (not isinstance(file, dict) or not has_contents(file) or is_logo_role(draft_file_role(file))
+                    or is_picture_type(declared_file_type(file))):
+                continue
+            mime_type = reference_file_mime_type(file)
+            if mime_type in REFERENCE_MEDIA_TYPES:
+                file["type"] = mime_type
+                file["data_url"] = f"data:{mime_type};base64,{file['data_url'].partition(',')[2]}"
+
+
+def type_from_contents(entry: dict[str, Any]) -> str | None:
+    """The type a file's first bytes show. A 3D file is one only when its name says the same: else, and for a name that says
+    3D over other bytes, NO_KNOWN_TYPE, which no quote can hold. None when neither says anything."""
     head = entry["data_url"][:256].partition(",")
     encoded = entry["data_url"][len(head[0]) + 1:][:REFERENCE_SNIFF_CHARS] if head[1] and ";base64" in head[0].lower() else ""
     try:
         kind = model_intake.sniff(base64.b64decode(encoded, validate=True))
     except (binascii.Error, ValueError):
         kind = None
-    kind = kind if kind in model_intake.STAFF_DESIGN_FORMATS else None
     named = model_intake.staff_kind_of_name(entry.get("name"))
-    if kind is None and named is None:
-        return None
-    return model_intake.STAFF_DESIGN_FORMATS[kind].media_type if kind == named else "application/octet-stream"
+    if named or kind in model_intake.STAFF_DESIGN_FORMATS:
+        return model_intake.STAFF_DESIGN_FORMATS[kind].media_type if kind == named else NO_KNOWN_TYPE
+    return REFERENCE_KIND_TYPES.get(kind)
 
 
 def reference_file_max_bytes(mime_type: str) -> int:
@@ -22268,12 +22294,13 @@ def reference_file_max_bytes(mime_type: str) -> int:
 
 def reference_file_mime_type(entry: dict[str, Any]) -> str:
     """What a reference file is. A picture or PDF as its data URL says (its reader checks its bytes); any other file by its
-    first bytes, as a browser may call a .3ds a picture; one without contents by the type the server recorded."""
+    first bytes, as a browser may call a .3ds a picture, and never a 3D file because the browser says so; one without
+    contents by the type the server recorded."""
     declared = declared_file_type(entry)
     if has_contents(entry):
         if clean_text(entry["data_url"][:256]).startswith(REFERENCE_MEDIA_DATA_URL_PREFIXES):
             return declared
-        return design_type_from_contents(entry) or declared
+        return type_from_contents(entry) or (NO_KNOWN_TYPE if is_design_type(declared) else declared)
     if is_design_type(declared) or declared in REFERENCE_MEDIA_TYPES:
         return declared
     named = model_intake.staff_kind_of_name(entry.get("name"))
@@ -31846,8 +31873,12 @@ def unreadable_file_message(entry: dict[str, Any], diagnostics: dict[str, Any]) 
             or diagnostics.get("request_validation_reason") not in {"media_decode_failed", "invalid_media_format"}
             or not (mime_type.startswith("image/") or mime_type == "application/pdf")):
         return ""
+    return unreadable_file_words(entry.get("name"), mime_type)
+
+
+def unreadable_file_words(name: Any, mime_type: str) -> str:
     # Direction marks and other unseen characters can turn the rest of the sentence around or hide part of the name.
-    name = "".join(character for character in clean_text(entry.get("name"))
+    name = "".join(character for character in clean_text(name)
                    if unicodedata.category(character) not in {"Cc", "Cf", "Cs"})
     if mime_type == "application/pdf":
         return (f"We could not read {safe_display_filename(name, 'one of the PDFs')}. It is damaged or needs a password. "
@@ -42314,9 +42345,11 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             ):
                 if design_entries(payload):
                     # This route answers while the browser waits, and reading a 3D file can take minutes.
-                    refused = refused_design("staff_model_page_only")
+                    refused = refused_design("staff_model_page_only", status=415)
                     write_local_log("draft_blocked", {"errors": safe_error_messages([str(refused)])})
                     self.send_json(refused_request_answer(refused), status=refused.status)
+                    return
+                if self.refuse_files_of(payload):
                     return
                 if not image_entries(payload):
                     errors = safe_error_messages([MISSING_IMAGES_MESSAGE])
@@ -42443,6 +42476,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             payload = dict(payload)
             payload.pop("_generation_run_id", None)
+            if self.refuse_files_of(payload):
+                return
             try:
                 if design_entries(payload):
                     payload, refusal = payload_to_start_with(payload, "generate", self.current_auth_session())
@@ -42926,6 +42961,15 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
         patch = quote_session_patch_source(payload)
         quote_ids = {safe_quote_session_id(patch.get(name), "") for name in ("session_id", "copied_from_session_id")}
         return frozenset().union(*(storage.quote_session_file_checksums(quote_id) for quote_id in quote_ids if quote_id))
+
+    def refuse_files_of(self, payload: dict[str, Any]) -> bool:
+        """Answer a request with a file that would be left out of its work without a word; True when it was answered."""
+        try:
+            refuse_unusable_reference_files(payload.get("images"))
+        except RequestBodyError as refused:
+            self.send_json(refused_request_answer(refused), status=refused.status)
+            return True
+        return False
 
     def refuse_save_over_limit(self, payload: dict[str, Any], *, saves_quote: bool = True) -> bool:
         """Answer a request whose quote is too long to save, or would add PDFs over the page limit; True when it was
@@ -43809,6 +43853,8 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
             if needs_media_budget:
                 raise RequestBodyError(too_large, status=413) from None
             raise RequestBodyError("Request body must be valid JSON.") from exc
+        if isinstance(payload, dict):
+            label_reference_files(payload)
         if needs_media_budget and (
             not isinstance(payload, dict)
             or not reference_media_request_fits_budget(path, payload, length, lambda: self.quote_files_held(payload))

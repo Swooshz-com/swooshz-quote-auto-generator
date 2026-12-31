@@ -107,7 +107,7 @@ class StaffDesignFormat:
     max_bytes: int
 
 
-# The page has a copy of this table and a test compares the two. The API has its own (DESIGN_FORMATS), with its own caps.
+# The API has a table of its own (DESIGN_FORMATS), with its own caps.
 STAFF_DESIGN_FORMATS = MappingProxyType({kind: StaffDesignFormat(f".{kind}", media_type, 128 * 1024 * 1024) for kind, media_type in (
     ("blend", "application/x-blender"), ("fbx", "application/vnd.autodesk.fbx"), ("3ds", "application/x-3ds"),
     ("obj", "model/obj"), ("glb", "model/gltf-binary"), ("zip", "application/zip"))})
