@@ -1280,7 +1280,7 @@ try {
     const before = await savedQuotes();
     const out = result.copyRefused = { reading: await refusedWhileReading(page, 2000) };
     await page.waitForFunction(() => state.images.length === 2);
-    await page.evaluate(() => { elements.basisChatOverlay.hidden = false; elements.basisChatPrompt.value = "Synthetic question"; });
+    await page.evaluate(() => { document.querySelector("#basisReviewSurface [data-revise-section]").click(); elements.basisChatPrompt.value = "Synthetic question"; });
     await page.context().clearCookies();
     await page.locator("#saveAsNewQuoteButton").click();
     await page.waitForFunction(() => state.authenticationRecoveryRequested && !appIsBusy(), null, { timeout: 30000 });
