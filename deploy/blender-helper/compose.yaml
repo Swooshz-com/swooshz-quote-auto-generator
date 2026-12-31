@@ -1,0 +1,32 @@
+# The Blender helper beside one app (docs/blender-helper.md). Started only by scripts/blender_helper_host.sh on the
+# server, which sets the four values below; never pasted into Coolify, which would add a network with internet and
+# the app's settings to it.
+#
+# No port, volume, build, health check, init or container name: the reasons are in docs/blender-helper.md, Runtime flags.
+# The app reaches it by the service's name, http://blender-helper:8080.
+services:
+  blender-helper:
+    image: "${SQAG_HELPER_IMAGE:?}"
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - "/scratch:rw,size=1g,mode=0700,uid=10001,gid=10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges
+    pids_limit: 256
+    cpus: 2
+    mem_limit: 4g
+    memswap_limit: 4g
+    environment:
+      HELPER_SIGNING_KEY: "${HELPER_SIGNING_KEY:?}"
+    networks:
+      helper:
+        ipv4_address: "${SQAG_HELPER_ADDRESS:?}"
+
+networks:
+  helper:
+    external: true
+    name: "${SQAG_HELPER_NETWORK:?}"

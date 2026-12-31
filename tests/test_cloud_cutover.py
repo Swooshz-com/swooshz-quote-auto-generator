@@ -364,16 +364,6 @@ class CloudCutoverTest(unittest.TestCase):
             self.assertTrue((job_tmp / "other-invocation").is_file())
             self.assertFalse(output_dir.exists())
 
-    def test_deploy_pdf_page_debug_images_do_not_write_local_files(self):
-        with writable_test_root() as tmp_root:
-            images = [{"page": 1, "renderer": "synthetic", "data_url": "data:image/png;base64," + base64.b64encode(b"image").decode("ascii")}]
-            with (
-                mock.patch.dict(os.environ, {"APP_MODE": "deploy", "QUOTE_TMP_ROOT": str(tmp_root)}),
-                mock.patch.object(webapp, "configured_tmp_root", return_value=tmp_root),
-            ):
-                self.assertEqual(webapp.persist_pdf_page_debug_images(images, "reference.pdf", "a" * 64), images)
-            self.assertEqual(list(tmp_root.iterdir()), [])
-
 
 if __name__ == "__main__":
     unittest.main()

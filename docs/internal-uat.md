@@ -73,7 +73,9 @@ messages current by hand.
   - AN-07, QB-14 and QB-15: the agent by hand on the local made-up server. Their
     CI tests do not make them a `PASS`.
   - XP-07, LF-03 and LF-04: the owner.
-- **What no step does yet, and why.** Do these by hand on a test app:
+- **What the run leaves out, and why.** The owner decided that these lines stay
+  out of the run on live. The agent does them by hand on the test copy before
+  each release:
   - The 375 px width: the run has the desktop width only.
   - The lines of staff that need paid AI: the staff sign-in may use none in the
     run.
@@ -94,8 +96,8 @@ messages current by hand.
     service row, to keep the run short.
   - The rest: the page decides them, some together with the server (such as
     DB-10, ER-08, ER-10, ER-12 and TG-01), and CI tests both. Live serves the
-    page file that CI tested. DB-04, DB-05, DB-07, ER-10, ER-12 and the buttons
-    of PR-07 have no browser test in CI either.
+    page file that CI tested. SI-06, DB-04 to DB-07, DB-14, UP-03, ER-10, ER-12
+    and the buttons of PR-07 have no browser test in CI either.
 - **Order:** top to bottom. Earlier sections make the quotes, profiles and
   references that later sections use.
 - **Role:** `A` admin, `S` staff (the operator role), `B` both. A `B` line runs
@@ -253,6 +255,7 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 | UP-10 | On the copy only (it changes an old quote): on a quote that held PDFs over 96 pages in total before that limit, save, add a photo, then Duplicate Quote. | It still saves, takes the photo and duplicates. | B | D | | `#imageInput`, `[data-dashboard-panel-action="duplicate-session"]` |
 | UP-11 | New Quote, add a picture and type in Known details. Close the tab, count to ten, open the app in a new tab and press New Quote. Press Next once, then Dashboard, then New Quote again. | The first New Quote opens the quote of the closed tab at Upload, with its picture and Known details, and says "This new quote was left in another tab. To start an empty one, press Dashboard, then New Quote." The line goes with Next. The second New Quote opens an empty Upload. | B | D | | `#newQuoteButton`, `#stepMessagePopup`, `#backToDashboardButton` |
 | UP-12 | On a new quote with a picture on Upload, make reading slow: open the browser's developer tools (F12), Console, and run `{ const read = File.prototype.arrayBuffer; File.prototype.arrayBuffer = async function () { await new Promise((done) => setTimeout(done, 20000)); return read.call(this); }; }`. It lasts until a refresh. Then, each time within 20 seconds: add a second picture and press Start Analysis. Close the question and do the same with a PDF of more than 96 pages. | Under the upload box: "A file is still being read." until the picture is listed. Start Analysis waits with "A file is still being read." and "The analysis can start when it has been read.", then asks once to start, with both pictures on Upload. After the PDF nothing is asked and nothing starts: the popup says "PDF references can have up to 96 pages in total across PDFs."; Start Analysis pressed again asks, without the PDF. A file that is too large, one too many or unreadable stops it the same way. | B | D | | `#imageUploadStatus` |
+| UP-13 | Make the slow PDF in the app's folder: `python -c "from tests.test_pdf_reference_limits import ENDLESS_PAGE; open('slow-page.pdf', 'wb').write(ENDLESS_PAGE)"`. Add it to a new quote and press Start Analysis. Within the next minute, in a second browser, add an ordinary PDF to another quote and open quotes from the Dashboard. | The first analysis stops after about a minute, before any AI call: "The PDF is too large or too detailed to read here. Save the pages you need as pictures (JPG or PNG) and upload those instead." In the second browser the PDF is added and saved, and the pages open as fast as before. | B | D | | `#imageInput`, `#sideNextButton`, `#analysisConfirmStartButton` |
 
 ### 4. Customer
 
