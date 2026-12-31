@@ -33,7 +33,7 @@ async function check(mode, kept = {}) {
   let release;
   const pending = new Promise(resolve => { release = resolve; });
   const c = {
-    state: { isBooting: true, activeAppView: kept.view || 'quote', activeJob: null, signInId: 'now', images: kept.images || [], quoteSessionDraftSaveStarted: kept.saved === true },
+    state: { isBooting: true, activeAppView: kept.view || 'quote', activeJob: null, signInId: 'now', images: kept.images || [], quoteSessionDraftSaveStarted: kept.saved === true, quoteViewOnly: kept.viewOnly === true },
     jsonFromResponse,
     fetch: async (url) => { calls.push(['ask-early', url]); return { status: 200, json: async () => ({ browser_recovery_scope: 'current', early: url }) }; },
     getJson: async (url) => { calls.push(['ask', url]); return { ok: true, status: 200, data: {} }; },
@@ -55,7 +55,7 @@ async function check(mode, kept = {}) {
     },
     sessionFileScopes: { holdsOtherScope: async () => false },
     settleEarlierSessionFiles: async (scope) => { calls.push(['earlier-files', scope]); return { otherScope: false, files: Promise.resolve(['earlier-file']) }; },
-    draftFileContents: { load: async (files) => calls.push(['load-earlier-files', ...files]) },
+    draftFileContents: { load: async (files) => calls.push(['load-earlier-files', ...files]), serverLacks: () => kept.serverLacks === true },
     clearStoredWork: async () => calls.push(['purge']),
     clearSessionFiles: async () => {}, takeSessionFilesOf: async () => {},
     reconcileRestoredQuoteWithServer: async () => calls.push(['reconcile']),
@@ -98,7 +98,7 @@ async function check(mode, kept = {}) {
   };
   vm.createContext(c);
   vm.runInContext(startupReads + readiness + extract('workspaceViewIsFromEarlierSignIn') + extract('basisChatReplyWaits') + extract('copyKeptForSignIn')
-    + filesGoneReason + extract('referenceFileHasPayload') + extract('filesGoneFromNewQuote') + extract('sayNewQuoteWasLeft') + boot, c);
+    + filesGoneReason + extract('referenceFileHasPayload') + extract('filesGoneFromQuote') + extract('sayFilesGone') + extract('sayNewQuoteWasLeft') + boot, c);
   const result = c.boot();
   if (mode === 'pending') {
     await new Promise(setImmediate);
@@ -187,7 +187,8 @@ async function checkKeptQuote() {
   return cases.length + waits.length;
 }
 
-// A quote never saved that comes back without a file it names says so once, after what tells of more work to lose (#390).
+// A quote that comes back without a file it names says so once, after what tells of more work to lose: one never saved, and
+// a saved one once the server said that it lacks the file too, unless staff may only read it (#390).
 async function checkFilesGone() {
   const gone = JSON.parse(filesGoneReason.match(/= (".*");$/)[1]);
   const left = 'This new quote was left in another tab. To start an empty one, press Dashboard, then New Quote.';
@@ -197,6 +198,11 @@ async function checkFilesGone() {
     [{ images: [whole, without] }, [[gone]]],
     [{ images: [whole] }, []],
     [{ images: [without], saved: true }, []],
+    [{ images: [without], saved: true, serverLacks: true }, [[gone]]],
+    [{ images: [without], saved: true, serverLacks: true, takenFrom: 'closed-tab' }, [[gone]]],
+    [{ images: [without], saved: true, serverLacks: true, viewOnly: true }, []],
+    [{ images: [without], saved: true, serverLacks: true, popupOpen: true }, []],
+    [{ images: [whole], saved: true, serverLacks: true }, []],
     [{ images: [without], popupOpen: true }, []],
     [{ images: [without], takenFrom: 'closed-tab' }, [[left, gone]]],
     [{ images: [whole], takenFrom: 'closed-tab' }, [[left]]],
