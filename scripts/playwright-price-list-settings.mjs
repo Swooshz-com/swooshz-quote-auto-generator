@@ -134,7 +134,7 @@ try {
       const asked = page.waitForRequest(LOAD);
       await openSettings();
       await asked;
-      await page.locator("#pricingReferenceImportTab").click();
+      await openImportTab(page);
       await choose(SHAPES);
       await page.locator("#pricingReferencePreview", { hasText: "Preparing import preview" }).waitFor({ timeout: 30000 });
       for (const [url, ends] of loadFirst ? [[LOAD, loadEnds], [READ, readEnds]] : [[READ, readEnds], [LOAD, loadEnds]]) {
@@ -155,7 +155,7 @@ try {
     await closeSettings();
     const loadEnds = await hold(LOAD);
     await openSettings();
-    await page.locator("#pricingReferenceImportTab").click();
+    await openImportTab(page);
     loadEnds();
     await loaded(LIST);
     same(await tab(), "Import", "the list that finished loading left the Import tab");
