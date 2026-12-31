@@ -62,6 +62,23 @@ class LocalPdfDependencyUsageGuardTest(unittest.TestCase):
             with self.subTest(module=module):
                 self.assertTrue(self.errors_for(ALLOWED.replace("import ImageCms", f"import ImageCms, {module}")))
 
+    def test_the_app_uses_pdfium_only_in_the_program_that_can_be_ended(self):
+        inside = "def answer_pdfs():\n    import pypdfium2 as pdfium\n"
+        refused = {
+            "the server": (inside, SERVER),
+            "another function": ("def other():\n    import pypdfium2 as pdfium\n", guard.PDF_PROGRAM_SOURCE),
+            "the whole file": ("import pypdfium2 as pdfium\n" + inside, guard.PDF_PROGRAM_SOURCE),
+            "a part of it": ("from pypdfium2.raw import FPDF_GetPageCount\n", SERVER),
+            "by text": ("importlib.import_module('pypdfium2')\n", SERVER),
+        }
+        self.assertEqual(guard.validate_pdf_program(guard.PDF_PROGRAM_SOURCE, ast.parse(inside)), [])
+        self.assertEqual(guard.validate_pdf_program(guard.ROOT / "scripts" / "read_quote_files.py", ast.parse(inside)), [])
+        for label, (source, path) in refused.items():
+            with self.subTest(case=label):
+                self.assertEqual(len(guard.validate_pdf_program(path, ast.parse(source))), 1)
+        for path, names in guard.PDF_LOCAL_FUNCTIONS_BY_FILE.items():
+            self.assertEqual(len(guard.validate_local_functions(path, ast.parse(""))), len(names))
+
     def test_every_place_the_server_opens_a_picture_reads_from_memory(self):
         tree = ast.parse(SERVER.read_text(encoding="utf-8"))
         checked = {node for function in ast.walk(tree)
