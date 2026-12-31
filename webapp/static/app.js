@@ -25931,9 +25931,9 @@ function refusedReinclusionLines(refused, clashingWords) {
 
 // The names of each of its two lists that the message of refused lines gives, so that its X stays on a phone's screen: five
 // together, as in quoteSessionDeleteNames, and fewer where they are long. A list that has names gives at least one, and only
-// where one of each is still too long are they cut short.
+// where one of each is still too long are they cut short. 360 letters, also all capitals, leave the X in a window of 360 by 640.
 const REFUSED_LINES_NAMED = 5;
-const REFUSED_NAMES_LONGEST = 360; // Letters, also all capitals, that leave the X in a window of 360 by 640.
+const REFUSED_NAMES_LONGEST = 360;
 function refusedLinesNamed(clashing, others) {
   let first = Math.min(clashing.length, REFUSED_LINES_NAMED - Math.min(others.length, 1));
   let second = Math.min(others.length, REFUSED_LINES_NAMED - first);
