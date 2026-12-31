@@ -1,12 +1,14 @@
-"""Download Excel on a quote that did not change gives the file already made, never one that a run now would make
-differently (#429, owner decision INT-SQAG-202612260002 choice 6).
+"""Download Excel and View PDF on a quote that did not change give the file already made, never one that a run now would
+make differently (#429, owner decision INT-SQAG-202612260002 choice 6).
 
-The page asks for the file "only as made now": the file when nothing it was made from changed, else 204, and the page
-starts a run. Local files, a database and object storage. What the page does with the answer:
-scripts/playwright-fast-steps.mjs, part "made". Synthetic data, no paid AI.
+The page asks for the Excel "only as made now": the file when nothing it was made from changed, else 204, and the page
+starts a run. View PDF opens the file in a tab of its own later, so it just asks: yes, or 204. Local files, a database and
+object storage. What the page does with the answer: scripts/playwright-fast-steps.mjs, part "made", and
+scripts/playwright-current-files.mjs. Synthetic data, no paid AI.
 """
 import copy
 import dataclasses
+import json
 import shutil
 import tempfile
 import unittest
@@ -18,6 +20,8 @@ from tests import test_quote_publication_projection as projection
 
 s = projection.s
 ASKED = "&only=as-made-now"
+JUST_ASKED = "&ask=as-made-now"
+YES = {"as_made_now": True}
 
 
 class ExcelAlreadyMadeTest(unittest.TestCase):
@@ -30,16 +34,22 @@ class ExcelAlreadyMadeTest(unittest.TestCase):
     def finished_quote(self, mode):
         with self.subTest(mode=mode), self.quote.case(mode):
             _job, result, content = self.quote.publish()
+            self.others = list(zip(self.quote.links(result)[1:], (content["pdf"],) * 2))
             yield self.quote.links(result)[0], content["xlsx"]
 
     def ask(self, link, **kwargs):
+        """The answer for the Excel. The question alone, for the Excel and for the PDF to download and to view, says the same."""
         status, body = self.quote.request(link + ASKED, **kwargs)[:2]
+        for other in (link, *(link for link, _content in self.others)) if not kwargs else ():
+            just_asked, said = self.quote.request(other + JUST_ASKED)[:2]
+            self.assertEqual((just_asked, json.loads(said) if status == 200 else YES), (status, YES), other)
         return status, body
 
     def assert_made_anew(self, link, content, why):
         self.assertEqual(self.ask(link), (204, b""), why)
         # The file itself stays: only a press that asks for "as made now" goes on to a run.
-        self.assertEqual(self.quote.request(link)[:2], (200, content), why)
+        for file, made in ((link, content), *self.others):
+            self.assertEqual(self.quote.request(file)[:2], (200, made), why)
 
     def test_an_unchanged_quote_gives_the_same_file(self):
         for mode in ("local", "database", "object"):
@@ -47,10 +57,20 @@ class ExcelAlreadyMadeTest(unittest.TestCase):
                 self.assertEqual(self.ask(link), (200, content))
                 self.quote.generator.assert_called_once()
                 # Only a link that names its file is answered.
-                self.assertEqual(self.quote.request(link.split("?")[0] + "?only=as-made-now")[0], 404)
-                self.assertEqual(self.ask(link.replace(self.quote.session_id, "quote-that-is-not-there")), (204, b""))
-                if mode != "local":
-                    self.assertEqual(self.ask(link, unauthenticated=True)[0], 401)
+                for file, made in ((link, content), *self.others):
+                    for asked in (ASKED, JUST_ASKED):
+                        self.assertEqual(self.quote.request(file.split("?")[0] + "?" + asked[1:])[0], 404)
+                        self.assertEqual(self.quote.request(file.replace(self.quote.session_id, "quote-that-is-not-there") + asked)[0], 204)
+                        if mode != "local":
+                            self.assertEqual(self.quote.request(file + asked, unauthenticated=True)[0], 401)
+                    self.assertEqual(self.quote.request(file + ASKED)[:2], (200, made))
+
+    def test_a_question_counts_as_no_download(self):
+        with self.finished_quote("database") as (link, _content), mock.patch.object(s, "append_runtime_telemetry") as noted:
+            self.assertEqual(self.quote.request(link + JUST_ASKED)[0], 200)
+            noted.assert_not_called()
+            self.assertEqual(self.quote.request(link + ASKED)[0], 200)
+            noted.assert_called_once()
 
     def test_another_release_template_or_older_proof_makes_it_anew(self):
         resolve, read = s.resolve_quote_template, s.read_pricing_ledger_record
