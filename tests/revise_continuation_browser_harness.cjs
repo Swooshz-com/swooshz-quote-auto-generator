@@ -117,7 +117,7 @@ async function getJson(url) {
 eval([
   "MAX_REFERENCE_IMAGES", "ACTIVE_JOB_CLOCK_SKEW_MS", "BASIS_CHAT_PROPOSAL_ORIGIN_VERSION", "BASIS_CHAT_LINEAGE_VERSION", "BASIS_CHAT_OPERATION_VERSION",
   "BASIS_CHAT_AUTHORITY_MAX_DEPTH", "BASIS_CHAT_AUTHORITY_MAX_NODES", "BASIS_CHAT_FROZEN_RECORDS", "BASIS_CHAT_ORIGINS", "FINAL_JOB_STATUSES", "GENERIC_FAILURE_MESSAGE", "FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE", "ERROR_CODES",
-  "BASIS_CHAT_REPLY_UNUSABLE_CODE", "BASIS_CHAT_REPLY_UNUSABLE_MESSAGE", "BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE", "QUOTE_TOO_LONG_MESSAGE", "BASIS_CHAT_QUOTE_TOO_LONG_MESSAGE",
+  "BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE", "QUOTE_TOO_LONG_MESSAGE", "BASIS_CHAT_QUOTE_TOO_LONG_MESSAGE",
 ].map(extractConst).join("\n").replace(/^const /gm, "var "));
 var QuoteBasisTooLarge = eval("(" + /\nclass (QuoteBasisTooLarge [^\n]+)/.exec(source)[1].replace(/^/, "class ") + ")");
 eval(source.slice(source.indexOf("const BASIS_CHAT_ADMISSION_MESSAGES"), source.indexOf("]);", source.indexOf("const BASIS_CHAT_ADMISSION_MESSAGES")) + 3).replace(/^const /, "var "));
@@ -144,8 +144,12 @@ if (typeof currentBasisChatContinuation !== "function") var currentBasisChatCont
 
 const QUESTION = { status: "answered", type: "clarification", source: "synthetic", question: "What size should the wall be?" };
 const ANSWER = { status: "answered", type: "answer", source: "synthetic", answer: "4m x 3m is 12 sqm." };
-const UNUSABLE = { status: "failed", failure_code: BASIS_CHAT_REPLY_UNUSABLE_CODE, error_reference: "ERR-0A1B2C3D",
-  errors: ["The AI reply could not be used. Reference: ERR-0A1B2C3D."] };
+// What finish_basis_chat_job stores when the AI gave no answer, and when it gave one that Re refuses.
+const FAILED = { status: "failed", error_reference: "ERR-0A1B2C3D", error_code: "ANALYSIS_FAILED",
+  errors: ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-0A1B2C3D."] };
+const REFUSAL = { status: "answered", type: "clarification", source: "openrouter", ai_used: true, error_reference: "ERR-0A1B2C3D",
+  failure_code: "basis_chat_reply_unusable",
+  question: 'Sorry, I did not understand that. Could you please explain what you meant by "do 12 by 5 Jan"? If you want a new quantity, just tell me like this: "make it 12". Reference: ERR-0A1B2C3D.' };
 
 async function send(text, outcome) {
   outcomes.push(outcome);
@@ -308,7 +312,7 @@ async function longQuotes() {
   resetBasis();
   await send("size not correct", { result: QUESTION });
   const open = lastJobId();
-  request = await send("5 m wide", { status: "failed", result: UNUSABLE });
+  request = await send("5 m wide", { status: "failed", result: FAILED });
   assert.strictEqual(request.continues_job_id, open);
   assert.strictEqual(state.basisChat.completionNotice.kind, "error");
   request = await send("5 m wide please", { blocked: BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE });
@@ -317,6 +321,22 @@ async function longQuotes() {
   assert.strictEqual(state.basisChat.completionNotice.continuation, undefined);
   request = await send("Feature wall 5m W x 3m H", { result: ANSWER });
   assert.ok(!("continues_job_id" in request), "a refused question is not sent again");
+
+  // An answer Re refuses is its reply in the chat, word for word, and the next message goes with that job, also when the
+  // page was reloaded while the answer was on its way.
+  for (const phase of ["", "running", "starting"]) {
+    resetBasis();
+    await send("size not correct", { result: QUESTION });
+    const before = lastJobId();
+    if (phase) await sendThenReload("please do 12 by 5 Jan", phase, { result: REFUSAL });
+    else await send("please do 12 by 5 Jan", { result: REFUSAL });
+    assert.strictEqual(sent[sent.length - 1].continues_job_id, before);
+    const refused = lastJobId();
+    assert.strictEqual(state.basisChat.completionNotice.kind, "clarification");
+    assert.strictEqual(state.basisChat.completionNotice.message, REFUSAL.question);
+    request = await send("make it 12", { result: ANSWER });
+    assert.strictEqual(request.continues_job_id, refused, `the next message replies to Re (${phase || "no reload"})`);
+  }
 
   // 5. Saved state: the new shape reloads and keeps the question; the old shape still loads with none.
   resetBasis();
@@ -362,15 +382,11 @@ async function longQuotes() {
   // job, so a reply that then fails leaves the question open, as without a reload; an answer ends it. The reply is
   // sent once: resuming never sends it again. A job the server no longer has (a restart) answers 404.
   const NOT_FOUND = { ok: false, status: 404, data: { error: "Not found", error_code: "NOT_FOUND" } };
-  // What finish_basis_chat_job's last `except` stores: a failure with no failure_code.
-  const UNEXPECTED = { status: "failed", error_reference: "ERR-0A1B2C3D", error_code: "ANALYSIS_FAILED",
-    errors: ["Failed. Please try again. Contact support if this keeps happening. Reference: ERR-0A1B2C3D."] };
   for (const [phase, ending, outcome, read, keeps] of [
-    ["running", "fails", { status: "failed", result: UNUSABLE }, null, true],
-    ["starting", "fails", { status: "failed", result: UNUSABLE }, null, true],
-    ["running", "fails with an unexpected error", { status: "failed", result: UNEXPECTED }, null, true],
-    ["running", "is not found", { status: "failed", result: UNUSABLE }, NOT_FOUND, true],
-    ["starting", "is not found", { status: "failed", result: UNUSABLE }, NOT_FOUND, true],
+    ["running", "fails", { status: "failed", result: FAILED }, null, true],
+    ["starting", "fails", { status: "failed", result: FAILED }, null, true],
+    ["running", "is not found", { status: "failed", result: FAILED }, NOT_FOUND, true],
+    ["starting", "is not found", { status: "failed", result: FAILED }, NOT_FOUND, true],
     // The server never sends these two; they guard the page: no words to show, and a change it cannot read.
     ["running", "is empty", { result: { ...ANSWER, answer: "" } }, null, true],
     ["running", "cannot be read", { result: { status: "answered", type: "proposal", source: "synthetic", proposal: {} } }, null, true],
@@ -425,7 +441,7 @@ async function longQuotes() {
   // saved authority, so the resume never runs on it.
   resetBasis();
   await send("size not correct", { result: QUESTION });
-  reloaded = await sendThenReload("5 m wide", "running", { status: "failed", result: UNUSABLE }, { edit: (job) => { delete job.continuesJobId; } });
+  reloaded = await sendThenReload("5 m wide", "running", { status: "failed", result: FAILED }, { edit: (job) => { delete job.continuesJobId; } });
   assert.strictEqual(state.basisChat.completionNotice.kind, "error");
   assert.strictEqual(state.basisChat.completionNotice.continuation, undefined, "an old saved operation invented a question");
   request = await send("5 m wide please", { result: ANSWER });

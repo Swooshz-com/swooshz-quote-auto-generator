@@ -10,6 +10,7 @@ sizing, normalisation and finalisation; no network and no paid calls.
 import copy
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -371,20 +372,22 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
             payload["basis_chat"]["continues_job_id"] = after
         job, bodies, _claims, logs = self.run_job(payload, [raw_reply or re_route.proposal_reply(text, **reply)])
         self.assertEqual(len(bodies), 1)
-        return job, [details for event, details in logs if event == "basis_chat_failed"]
+        return job, logs
 
     def revise(self, line, message, text, **reply):
-        job, failures = self.re_job(line, message, text, **reply)
-        self.assertEqual(job["status"], "completed", failures)
+        job, logs = self.re_job(line, message, text, **reply)
+        self.assertEqual(job["result"]["type"], "proposal", [details for event, details in logs if event == "basis_chat_failed"])
         return job["result"]["proposal"]["quote_basis_sections"][0]["lines"][0]
 
-    def assert_refused(self, line, message, text, rule="note_size_unconfirmed", **reply):
-        """Staff get the usual "say the change another way" and no proposal, so nothing on the line changes."""
-        job, failures = self.re_job(line, message, text, **reply)
-        self.assertEqual((job["status"], [details["response_contract_reason"] for details in failures]), ("failed", [rule]))
-        self.assertEqual(job["result"]["failure_code"], webapp.BASIS_CHAT_REPLY_UNUSABLE_CODE)
-        self.assertIn("To change the quantity, you can also click it on the line and type it.", job["result"]["errors"][0])
-        self.assertNotIn("proposal", job["result"])
+    def assert_refused(self, line, message, text, rule="note_size_unconfirmed", *, meant=None, **reply):
+        """Re asks again and proposes nothing, so nothing on the line changes. `meant`: the words it asks about."""
+        job, logs = self.re_job(line, message, text, **reply)
+        said = job["result"].get("question", "")
+        words = meant or re.findall(r"what you meant by (.+)\? If you want", said)[:1]
+        says = words and (f"Sorry, I did not understand that. Could you please explain what you meant by {''.join(words)}? "
+                          'If you want a new quantity, just tell me like this: "make it 12".')
+        self.assert_re_asks_again(job, logs, rule, says or None)
+        return job
 
     @staticmethod
     def drafted(text, **size):
@@ -491,11 +494,9 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
 
     def test_the_size_staff_gave_in_an_earlier_message_counts(self):
         note = self.drafted(NOTE_TEXT)
-        asked, _failures = self.re_job(note, "make it 40", "", raw_reply=re_route.revise_line_reply(
+        asked, _logs = self.re_job(note, "make it 40", "", raw_reply=re_route.revise_line_reply(
             "clarification", question="40 of which unit?"))
-        job, failures = self.re_job(note, "square metres", NOTE_TEXT, after=asked["job_id"], quantity=40, unit="sqm")
-        self.assertEqual(job["status"], "completed", failures)
-        line = job["result"]["proposal"]["quote_basis_sections"][0]["lines"][0]
+        line = self.revise(note, "square metres", NOTE_TEXT, after=asked["job_id"], quantity=40, unit="sqm")
         self.assertEqual((line["quantity"], line["unit"]), (40, "sqm"))
 
     def test_re_that_only_changes_words_never_sizes_a_note(self):
@@ -882,6 +883,72 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 else:
                     line = self.revise(before, message, words, **size)
                     self.assertEqual((line["text"], line["quantity"], line["unit"]), (words, after, "nos"))
+
+    def test_re_says_which_words_it_did_not_understand(self):
+        """With a number that may or may not be the size, Re quotes what staff typed around each one (#334 row 83)."""
+        shelves = self.drafted("Shelves for product display, to be confirmed", quantity=4, unit="nos")
+        for message, meant in (
+                ("please do 12 by 5 Jan", '"do 12 by 5 Jan"'),
+                ("make it 4000K", '"4000K"'),
+                ("actually 12, not 8", '"actually 12" and "not 8"'),
+                ("client confirmed 12, 2 days notice", '"confirmed 12" and "2 days"'),
+                ("12pcs by 5 Jan", '"12pcs by 5 Jan"'),
+                ("ten for hall two", '"ten for hall two"'),
+                ("\u6539\u621012\uff0c\u4e0d\u662f8", '"\u6539\u621012\uff0c\u4e0d\u662f8"'),
+                ("\u6539\u621012\u4e2a\uff0c\u8c22\u8c22", '"\u6539\u621012\u4e2a"'),
+                ("12\n8", '"12" and "8"'),
+                ("12 - for hall 2", '"12" and "hall 2"'),
+                ("<b>12</b> by 5 Jan", '"<b>12</b> by 5 Jan"')):
+            with self.subTest(message=message):
+                self.assert_refused(shelves, message, f"White {shelves['text'].lower()}", meant=meant)
+
+    def test_re_asks_for_the_quantity_where_no_words_can_be_quoted(self):
+        shelves = self.drafted("Shelves for product display, to be confirmed", quantity=4, unit="nos")
+        plain = re_route.RE_SAYS["note_size_unconfirmed"]
+        for name, message in (
+                ("a plain number", "12"), ("asked plainly", "make it 12"), ("asked plainly, with a date", "make it 12 by 5 Jan"),
+                ("a size with its unit", "12pcs"), ("many numbers", "hall 1, hall 2, hall 3"),
+                ("long words", f"{'x' * 30}12{'y' * 30} by 5 Jan"), ("a quote mark", 'say "12" by 5 Jan'),
+                ("bold", "**12** by 5 Jan"), ("code", "`12` by 5 Jan"), ("a backslash", "12\\n5 by Jan")):
+            with self.subTest(case=name):
+                job, logs = self.re_job(shelves, message, f"White {shelves['text'].lower()}")
+                self.assert_re_asks_again(job, logs, "note_size_unconfirmed", plain)
+        # A number in an earlier message may be the one that is not settled, so Re does not point at this message's.
+        for earlier in ("make it 40", "we need forty"):
+            with self.subTest(earlier=earlier):
+                asked = self.re_job(shelves, earlier, "", raw_reply=re_route.revise_line_reply(
+                    "clarification", question="For which hall?"))[0]["job_id"]
+                job, logs = self.re_job(shelves, "do 12 by 5 Jan", f"White {shelves['text'].lower()}", after=asked)
+                self.assert_re_asks_again(job, logs, "note_size_unconfirmed", plain)
+
+    def test_a_reply_to_a_refusal_is_checked_on_its_own(self):
+        """The numbers of a refused message neither count as a size nor ask for one."""
+        shelves = self.drafted("Shelves for product display, to be confirmed", quantity=4, unit="nos")
+        blue = f"Blue {shelves['text'].lower()}"
+        refused = self.assert_refused(shelves, "please do 12 by 5 Jan", blue, meant='"do 12 by 5 Jan"')["job_id"]
+        line = self.revise(shelves, "change the colour to blue", blue, after=refused)
+        self.assertEqual((line["text"], line["quantity"]), (blue, 4))
+        line = self.revise(shelves, "make it 12", shelves["text"], after=refused, quantity=12)
+        self.assertEqual((line["text"], line["quantity"]), (shelves["text"], 12))
+        # "It is the deadline" names no size, so the 12 is not taken from the message Re refused.
+        self.assert_refused(shelves, "it is the deadline", shelves["text"], after=refused, quantity=12)
+        # A question the AI asked still has its first message: that 12 is asked for, and an answer without it is refused.
+        asked = self.re_job(shelves, "make it 12", "", raw_reply=re_route.revise_line_reply(
+            "clarification", question="For which hall?"))[0]["job_id"]
+        again = self.assert_refused(shelves, "hall B", blue, after=asked)["job_id"]
+        self.assert_refused(shelves, "in blue", blue, after=again)
+        self.assertEqual(self.revise(shelves, "in blue", blue, after=again, quantity=12)["quantity"], 12)
+
+    def test_each_reason_has_its_own_words(self):
+        door = {"id": "n1", "tag": "Include", "text": "Synthetic door", "quantity": 1, "unit": "nos", "confidence": 60}
+        for rule, message, reply in (
+                ("number_unstated", "make it wider", {"text": "Synthetic door, 900mm wide"}),
+                ("unchanged", "make it white", {"text": "Synthetic door"}),
+                ("text_empty", "remove the words", {"text": "Include:"}),
+                ("text_too_long", "say more", {"text": "x" * 2001}),
+                ("schema_shape", "make it white", {"raw_reply": {"intent": "proposal"}})):
+            with self.subTest(rule=rule):
+                self.assert_refused(door, message, reply.pop("text", ""), rule, **reply)
 
     def test_words_after_a_tag_word_are_kept(self):
         """"; note:" would start a line of its own, on the page too, so the words stay behind a comma."""

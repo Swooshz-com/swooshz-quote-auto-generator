@@ -116,8 +116,8 @@ const revise = async (page, id, message, replacement, { apply = true, shot = "",
   return card;
 };
 // A reload while the reply to the AI's question runs (#430, PR 529 G2 L1). The page is kept from seeing the reply's
-// result until the server has failed it (the AI repeats the line unchanged), then the page reloads, resumes the
-// saved reply and shows the failure. The question stays open: the next message still goes with it.
+// result until the server has refused it (the AI repeats the line unchanged), then the page reloads, resumes the
+// saved reply and shows what Re says. The next message goes with that, and the question before it stays open.
 const reviseAcrossReload = async (page, id, ask, message, replacement) => {
   await run.openPanel(page, "basis");
   const at = await target(page, id);
@@ -134,33 +134,34 @@ const reviseAcrossReload = async (page, id, ask, message, replacement) => {
   const held = (url) => url.pathname.startsWith("/api/jobs/") && url.pathname !== `/api/jobs/${askedJob}`;
   const hold = (route) => (holding && route.request().method() === "GET" ? undefined : route.fallback());
   await page.route(held, hold);
-  const failing = await sendRe(page, message);
-  assert(failing.payload.basis_chat.continues_job_id === askedJob, "the reply did not go with the open question", failing.payload.basis_chat);
+  const refused = await sendRe(page, message);
+  assert(refused.payload.basis_chat.continues_job_id === askedJob, "the reply did not go with the open question", refused.payload.basis_chat);
   let job = null;
   for (let tries = 0; tries < 100 && !["failed", "blocked", "completed"].includes(job?.status); tries += 1) {
     if (tries) await page.waitForTimeout(200);
-    job = await (await page.context().request.get(`${run.server.baseUrl}/api/jobs/${failing.job_id}`)).json();
+    job = await (await page.context().request.get(`${run.server.baseUrl}/api/jobs/${refused.job_id}`)).json();
   }
-  assert(job.status === "failed" && job.result?.failure_code === "basis_chat_reply_unusable", "the held reply did not fail", job);
+  assert(job.status === "completed" && job.result?.failure_code === "basis_chat_reply_unusable", "the held reply was not refused", job);
   assert(await page.evaluate(() => state.activeJob?.type === "basis_chat" && state.activeJob.phase === "running"
     && state.basisChat.busyOwnerId !== null && state.basisChat.completionNotice === null), "the page saw the reply before the reload");
   holding = false;
-  // The reloaded page itself reads the failed reply: it resumes the saved operation.
+  // The reloaded page itself reads the refused reply: it resumes the saved operation.
   const resumed = page.waitForRequest((request) => request.method() === "GET"
-    && new URL(request.url()).pathname === `/api/jobs/${failing.job_id}`, { timeout: 60000 });
+    && new URL(request.url()).pathname === `/api/jobs/${refused.job_id}`, { timeout: 60000 });
   await page.reload({ waitUntil: "domcontentloaded" });
   await resumed;
   await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy() && !state.activeJob, null, { timeout: 60000 });
   await page.locator("#basisChatOverlay.is-open").waitFor({ state: "visible", timeout: 15000 });
-  const notice = await page.evaluate(() => ({ ...state.basisChat.completionNotice,
-    unusable: Boolean(state.basisChat.completionNotice?.message?.startsWith(BASIS_CHAT_REPLY_UNUSABLE_MESSAGE)) }));
-  assert(notice.kind === "error" && notice.unusable, "the reload did not show the failed reply", notice);
+  const notice = await page.evaluate(() => state.basisChat.completionNotice);
+  assert(notice.kind === "clarification" && notice.message === job.result.question && notice.message.startsWith("Sorry, that would leave the line just as it is."),
+    "the reload did not show what Re says", notice);
   await reply(replacement);
   const sent = await sendRe(page, message);
-  assert(sent.payload.basis_chat.continues_job_id === askedJob, "after a reload the failed reply dropped the open question",
-    { sent: sent.payload.basis_chat.continues_job_id, askedJob });
+  assert(sent.payload.basis_chat.continues_job_id === refused.job_id, "after a reload the next message did not reply to Re",
+    { sent: sent.payload.basis_chat.continues_job_id, refused: refused.job_id });
   await page.locator("#basisChatApplyButton:not([disabled])").waitFor({ state: "visible", timeout: 30000 });
-  assert(JSON.stringify(await seenTurns()) === JSON.stringify([{ operator: ask.message, assistant: ask.question }]),
+  assert(JSON.stringify(await seenTurns()) === JSON.stringify([{ operator: ask.message, assistant: ask.question },
+    { operator: message, assistant: job.result.question.replace(/ Reference: .*$/, "") }]),
     "the reply after the reload reached the AI without the question", await seenTurns());
   const card = (await page.locator("#basisChatProposal").innerText()).replace(/\s+/g, " ").trim();
   await page.locator("#basisChatApplyButton").click();
