@@ -55,7 +55,7 @@ class PdfTooSlow(RuntimeError):
 
 
 class PdfProgramNotStarted(RuntimeError):
-    """The server could not start the program. That is no fault of the file."""
+    """The server could not start the program or the clock that ends it. That is no fault of the file."""
 
 
 @dataclass(frozen=True)
@@ -109,7 +109,10 @@ class PdfProgram:
         """One step of the program: past its time the program is ended, which also ends the read that waits for it."""
         timer = threading.Timer(max(0.0, seconds), self._end_late)
         timer.daemon = True
-        timer.start()
+        try:
+            timer.start()
+        except RuntimeError:  # the server has no thread left
+            raise PdfProgramNotStarted() from None
         try:
             yield
         finally:

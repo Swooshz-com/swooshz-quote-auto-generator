@@ -756,6 +756,7 @@ ALLOWED_LOG_EVENTS = {
     "openai_basis_chat_model_retry",
     "openai_draft_completed",
     "openai_draft_failed",
+    "pdf_not_counted",
     "pdf_program_not_started",
     "ai_pricing_reference_import_timing",
     "ai_pricing_reference_metadata_enrichment_completed",
@@ -1811,6 +1812,8 @@ def log_meaning(event: str, details: dict[str, Any], context: str) -> str:
         "openai_basis_chat_failed",
     }:
         meaning = "AI quote-basis drafting or revision chat failed. Check details.errors or provider_errors; retry after fixing provider/network/configuration issues."
+    elif event == "pdf_not_counted":
+        meaning = "A PDF took too long or too much memory to count, so a save or an upload went through without its page count; the analysis checks it. Many of these mean that the server is too busy to count PDFs in time."
     elif event == "pdf_program_not_started":
         meaning = "The server could not start the program that counts PDF pages, so a save or an upload went through without its page count; the analysis checks it. Check the server's free memory and processes: the uploaded file is not at fault."
     elif event in {"openai_draft_completed"}:
@@ -22841,6 +22844,7 @@ def counted_pdf(raw: bytes, pdfs: pdf_pages.PdfWork) -> pdf_pages.PdfCount | Non
     except (pdf_pages.PdfTooSlow, pdf_pages.PdfProgramDied):
         if not pdfs.user.leaves_it_to_the_analysis:
             raise
+        write_local_log("pdf_not_counted", {"error_reference": new_error_reference()})
     return None
 
 
@@ -22859,6 +22863,8 @@ def pdf_page_copies(raw: bytes, max_pages: int, pdfs: pdf_pages.PdfWork) -> list
                 copies.append(copy)
     except pdf_pages.PdfTooSlow:
         raise DraftBatchError("pdf_time_limit", page=len(copies) + 1) from None
+    except pdf_pages.PdfProgramDied:
+        raise DraftBatchError("pdf_memory_limit", page=len(copies) + 1) from None
     except pdf_pages.PdfUnreadable:
         raise DraftBatchError("pdf_page_render", page=len(copies) + 1) from None
     return copies
@@ -24183,6 +24189,7 @@ SAFE_AI_FAILURE_DIAGNOSTIC_KEYS = {
     "pdf_byte_limit",
     "source_byte_limit",
     "pdf_page_count_complete",
+    "pdf_files",
     *PROMPT_CATALOG_DIAGNOSTIC_KEYS,
 }
 
@@ -24206,7 +24213,7 @@ def safe_ai_output_diagnostics(value: Any) -> dict[str, Any]:
                 diagnostics[key] = list(item)
             continue
         if key in {"pdf_total_pages", "pdf_total_bytes", "pdf_page_limit", "pdf_byte_limit",
-                   "source_byte_limit", "pdf_page_count_complete"} | PROMPT_CATALOG_DIAGNOSTIC_KEYS:
+                   "source_byte_limit", "pdf_page_count_complete", "pdf_files"} | PROMPT_CATALOG_DIAGNOSTIC_KEYS:
             # The rows' limit falls below zero when the quote's own text alone fills the input.
             lowest = -(1 << 63) if key == "catalog_prompt_char_limit" else 0
             if type(item) is int and lowest <= item <= (1 << 63) - 1:
@@ -31739,6 +31746,8 @@ def validate_draft_media(
         raise
     except pdf_pages.PdfTooSlow:
         raise DraftBatchError("pdf_time_limit") from None
+    except pdf_pages.PdfProgramDied:
+        raise DraftBatchError("pdf_memory_limit") from None
     except Exception:
         # Parser exceptions may contain supplied content. Raise outside the handler.
         pass
@@ -31764,8 +31773,9 @@ def _validate_draft_references(payload: dict[str, Any], pdfs: pdf_pages.PdfWork)
         try:
             validate_draft_media(entry.get("data_url"), upload=True, pdf_page_counts=page_counts, pdfs=pdfs)
         except OpenAIAnalysisError as exc:
-            if exc.diagnostics.get("batch_failure_reason") == "pdf_time_limit":
-                raise DraftBatchError("pdf_time_limit", source=source) from None
+            if exc.diagnostics.get("batch_failure_reason") in PDF_TOO_MUCH_TO_READ:
+                raise DraftBatchError(exc.diagnostics["batch_failure_reason"], source=source,
+                                      diagnostics={"pdf_files": pdf_file_count(entries)}) from None
             if exc.diagnostics.get("batch_failure_reason") in {"pdf_page_limit", "pdf_byte_limit"}:
                 diagnostics = {**exc.diagnostics, **draft_pdf_limit_diagnostics(entries, pdfs), "source_number": source}
                 if isinstance(exc, DraftBatchError):
@@ -31892,12 +31902,24 @@ def validate_draft_responses_envelope(
     return encoded, fingerprint
 
 
-def draft_limit_message(reason: str) -> str:
+# One PDF or all together took too long to count or draw, or a program ended in the middle of one: it needed more memory
+# than allowed, or PDFium crashed on it. Another try ends the same way.
+PDF_TOO_MUCH_TO_READ = frozenset({"pdf_time_limit", "pdf_memory_limit"})
+
+
+def pdf_file_count(references: list[Any]) -> int:
+    return sum(isinstance(entry, dict) and reference_file_mime_type(entry) == "application/pdf" for entry in references)
+
+
+def draft_limit_message(reason: str, pdf_files: int = 1) -> str:
+    """pdf_files: how many PDFs were sent. Of several, nobody can say which one is at fault."""
+    if reason in PDF_TOO_MUCH_TO_READ:
+        return (f"{'A' if pdf_files > 1 else 'The'} PDF is too large or too detailed to read here. "
+                "Save the pages you need as pictures (JPG or PNG) and upload those instead.")
     return {
         "pdf_page_limit": f"PDF references can have up to {MAX_DRAFT_PDF_PAGES} pages in total across PDFs.",
         "pdf_byte_limit": f"PDF references can be up to {MAX_PDF_BYTES // (1024 * 1024)} MiB each.",
         "source_byte_limit": f"Reference files can be up to {MAX_DRAFT_SOURCE_BYTES // (1024 * 1024)} MiB in total.",
-        "pdf_time_limit": "A PDF takes too long to read. Save its pages as pictures (JPG or PNG) and upload those instead.",
     }.get(reason, "")
 
 
@@ -31950,7 +31972,7 @@ QUOTE_TEXT_TOO_LARGE_MESSAGE = (
 
 def draft_failure_message(diagnostics: dict[str, Any]) -> str:
     """Staff-safe message for a known reference limit; empty for anything else."""
-    message = draft_limit_message(diagnostics.get("batch_failure_reason", ""))
+    message = draft_limit_message(diagnostics.get("batch_failure_reason", ""), diagnostics.get("pdf_files", 1))
     if message:
         return message
     if (diagnostics.get("request_validation_stage") == "reference_media"
@@ -32070,7 +32092,7 @@ def draft_file_checksums(records: Iterable[Any]) -> frozenset[str]:
 class DraftBatchError(OpenAIAnalysisError):
     def __init__(self, reason, *, source=0, page=0, batch=0, diagnostics=None):
         super().__init__(
-            draft_limit_message(reason) or "AI analysis could not cover every reference.",
+            draft_limit_message(reason, (diagnostics or {}).get("pdf_files", 1)) or "AI analysis could not cover every reference.",
             diagnostics={
                 **safe_ai_output_diagnostics(diagnostics),
                 **({"pdf_page_limit": MAX_DRAFT_PDF_PAGES, "pdf_byte_limit": MAX_PDF_BYTES,
@@ -32302,7 +32324,7 @@ def prepare_draft_media(references):
                                   page=exc.diagnostics["page_number"],
                                   diagnostics=(draft_pdf_limit_diagnostics(references, pdfs)
                                                if exc.diagnostics["batch_failure_reason"] == "pdf_page_limit"
-                                               else exc.diagnostics)) from None
+                                               else {**exc.diagnostics, "pdf_files": pdf_file_count(references)})) from None
         except pdf_pages.PdfProgramNotStarted:
             raise  # the server's fault, not the file's
         except Exception:

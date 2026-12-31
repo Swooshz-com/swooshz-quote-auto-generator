@@ -358,7 +358,7 @@ class FeatureSteps:
                                             for_api_quote=request.auth_mode == "service")
         except self._cores.design_error as exc:
             if self._cores.design_over_limit(exc):
-                return _needs("DESIGN_REQUIRED")  # a page took too long to draw: no later try goes better
+                return _needs("DESIGN_REQUIRED")  # a page took too long or too much memory to draw: no later try goes better
             raise
         if drafted.refusal:
             code = DRAFT_REFUSALS.get(drafted.refusal)

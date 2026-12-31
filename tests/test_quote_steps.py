@@ -682,13 +682,16 @@ class StepsCases:
             self.assertEqual(outcome(world, rid), ("needs_input", "DESIGN_REQUIRED"))
             self.assertEqual(world.renders, 0)
 
-    def test_a_pdf_that_takes_too_long_ends_the_job_at_the_first_try(self):
+    def test_a_pdf_that_is_too_much_to_read_ends_the_job_at_the_first_try(self):
         # Trying again cannot help, so the caller is told to change the file, not to come back later (#384).
-        from tests.test_pdf_reference_limits import ENDLESS_PAGE, programs_started, slow_to_count_pdf
+        from tests.test_pdf_reference_limits import DIES_DRAWING, ENDLESS_PAGE, another_program, programs_started, slow_to_count_pdf
 
         with self.world() as world:
-            for name, design, programs in (("slow to draw", ENDLESS_PAGE, 2), ("slow to count", slow_to_count_pdf(), 1)):
-                with (self.subTest(pdf=name), sup.real_provider_path(world, timed_out) as opener, programs_started() as started,
+            for name, design, programs, program in (
+                    ("slow to draw", ENDLESS_PAGE, 2, contextlib.nullcontext()),
+                    ("slow to count", slow_to_count_pdf(), 1, contextlib.nullcontext()),
+                    ("too much memory to draw", sup.synthetic_pdf(1), 2, another_program(DIES_DRAWING))):
+                with (self.subTest(pdf=name), program, sup.real_provider_path(world, timed_out) as opener, programs_started() as started,
                       mock.patch.object(s.pdf_pages, "COUNT_SECONDS", 3), mock.patch.object(s.pdf_pages, "PAGE_SECONDS", 3)):
                     rid = world.create(world.straight(), design=design).request_id
                     world.runner.run_once()

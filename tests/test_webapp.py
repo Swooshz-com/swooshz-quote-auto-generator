@@ -30324,7 +30324,9 @@ async function act() {
                             analysis.result(60)
                         # A save that brings such a PDF itself gives up on it after 5 seconds, and the analysis checks it.
                         own = {"draft_files": [{**slow, "session_file_key": "fixture-slow", "file_role": "reference"}]}
-                        self.assertEqual(self.http_json(runner, "POST", "/api/quote-sessions", body=own, headers=headers, timeout=15)["status"], 200)
+                        with mock.patch.object(webapp, "write_local_log") as log:
+                            self.assertEqual(self.http_json(runner, "POST", "/api/quote-sessions", body=own, headers=headers, timeout=15)["status"], 200)
+                        self.assertIn("pdf_not_counted", [call.args[0] for call in log.call_args_list])
 
     def test_quote_already_over_the_page_limit_still_saves(self):
         from tests.test_pdf_reference_limits import more_request_time

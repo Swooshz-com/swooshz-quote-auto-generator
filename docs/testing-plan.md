@@ -669,10 +669,10 @@ the owner-approved CI lane.
   PDFs in a program of its own that it can end
   ([who may take what, and what happens to each kind of PDF](ARCHITECTURE.md#reading-uploaded-pdfs)):
   an analysis stops, before any AI call, when one PDF takes over 10 seconds to count, one page
-  over 60 seconds to draw, or its PDFs over 180 seconds in all. After a change to
+  over 60 seconds to draw, its PDFs over 180 seconds in all, or one of them more than 384 MiB. After a change to
   `webapp/pdf_pages.py` or its limits run `python -m unittest tests.test_pdf_reference_limits`,
-  and measure on the rehearsal copy: the time of an ordinary count, a dense plan (about a
-  million strokes on one page), and other staff's pages while one crafted PDF is analysed. A quote that already held more pages still saves and duplicates; only
+  and measure on the rehearsal copy: the time of an ordinary count, a dense plan (300,000
+  strokes on one page are drawn, a million refused), and other staff's pages while one crafted PDF is analysed. A quote that already held more pages still saves and duplicates; only
   adding a PDF to it is refused. Draft save and
   analysis carry base64 JSON, so test both requests through the deployed ingress
   with a synthetic PDF over 16 MiB before rollout. Check that a multi-batch analysis includes every source page, a failed

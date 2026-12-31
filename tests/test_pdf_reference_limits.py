@@ -22,7 +22,8 @@ import zlib
 import pypdfium2 as pdfium
 
 from tests.test_openai_draft_request_contract import synthetic_pdf
-from webapp import pdf_pages, server
+from tests.test_model_intake import booth_glb_document, glb
+from webapp import model_intake, pdf_pages, server
 from webapp.quote_uploads import EncodedFile, ServiceError, UploadEnvelope
 
 
@@ -226,6 +227,34 @@ def programs_started():
         assert all(taken), "a place was not given back"
 
 
+def another_program(code):
+    """In place of the real program, one that does this."""
+    start = subprocess.Popen
+    return mock.patch.object(pdf_pages.subprocess, "Popen", lambda command, **options: start(
+        [sys.executable, "-c", code] if str(Path(pdf_pages.__file__).resolve()) in command else command, **options))
+
+
+# Counts one page in each PDF, and ends when it is to draw it.
+DIES_DRAWING = """import struct, sys
+ask, answer = sys.stdin.buffer, sys.stdout.buffer
+answer.write(b"R")
+long_edge = 0
+while not long_edge:
+    answer.flush()
+    size, _, long_edge = struct.unpack("<QII", ask.read(16))
+    ask.read(size)
+    answer.write(struct.pack("<?I?", True, 1, True))
+"""
+
+
+def dense_plan_pdf(strokes):
+    """One page of separate short strokes, each with a width and grey of its own, as a drawing program writes a plan."""
+    places = [(n * 37 % 3370, n * 91 % 2384) for n in range(1000)]
+    thousand = b"".join(b"%.2f w %.3f G %d %d m %d %d l S\n" % (0.1 + n % 7 / 10, n / 1000, x, y, x + n % 60 - 30, y + n % 41 - 20)
+                        for n, (x, y) in enumerate(places))
+    return drawn_pdf(thousand * (strokes // 1000), box=b"0 0 3370 2384")
+
+
 def stacked_index_pdf(pages, indexes, unpacked, parms=b"", index=b"/Index[0 0]"):
     """A countable PDF with more compressed indexes before it in the chain, each unpacking to `unpacked` bytes."""
     raw = plain_pdf(pages)
@@ -366,6 +395,62 @@ class PdfReferenceLimitsTest(unittest.TestCase):
             crafted = InBackground(lambda: server.validate_draft_references({"images": [pdf_reference(slow_to_count_pdf())]}))
             self.assert_others_go_on(started, 0, crafted)
 
+    def test_two_busy_analyses_leave_a_save_its_places(self):
+        with programs_started() as started, mock.patch.object(pdf_pages, "PAGE_SECONDS", 150), more_request_time():
+            crafted = [InBackground(lambda: server.prepare_draft_media([pdf_reference(ENDLESS_PAGE)])) for _ in range(2)]
+            for _ in range(300):
+                if len(started) == 2:
+                    break
+                time.sleep(0.1)
+            save = InBackground(lambda: server.quote_save_limit_message(save_of(reference(97)), frozenset))
+            try:
+                self.assertIn("96 pages", save.result(40))
+                self.assertEqual([analysis.running() for analysis in crafted], [True, True])
+            finally:
+                for process in started[:2]:
+                    process.kill()
+            for analysis in crafted:
+                with self.assertRaises(server.OpenAIAnalysisError):
+                    analysis.result(40)
+
+    def test_an_upload_gives_its_place_back_before_its_3d_file_is_read(self):
+        read, free = model_intake.read_design, []
+
+        def reading(*args, **options):
+            free.append([pdf_pages.FOR_A_REQUEST.places.acquire(blocking=False) for _ in range(2)])
+            for _ in filter(None, free[-1]):
+                pdf_pages.FOR_A_REQUEST.places.release()
+            return read(*args, **options)
+
+        model = base64.b64encode(glb(booth_glb_document())).decode("ascii")
+        files = (EncodedFile("synthetic.pdf", "application/pdf", reference(2)["data_url"].partition(",")[2], False),
+                 EncodedFile("synthetic.glb", "model/gltf-binary", model, True))
+        with programs_started() as started, mock.patch.object(model_intake, "read_design", reading):
+            self.assertEqual(len(UploadEnvelope(files, "", None).decode()), 2)
+        self.assertEqual((len(started), free), (1, [[True, True]]))
+
+    def test_words_for_a_pdf_that_is_too_much_to_read(self):
+        rest = " PDF is too large or too detailed to read here. Save the pages you need as pictures (JPG or PNG) and upload those instead."
+        with another_program(DIES_DRAWING):
+            for others, first_word in (([], "The"), ([reference(1)], "A")):
+                with self.subTest(pdfs=1 + len(others)), self.assertRaises(server.DraftBatchError) as caught:
+                    server.prepare_draft_media([reference(1), *others])
+                self.assertEqual(caught.exception.diagnostics["batch_failure_reason"], "pdf_memory_limit")
+                self.assertEqual(server.failed_result_payload("ERR-SYNTHETIC", exception=caught.exception)["limit_message"], first_word + rest)
+        with server.DraftImageCopies.scope() as copies, self.assertRaises(server.DraftBatchError) as caught:
+            copies.pdfs.seconds_left = 0.0
+            server.validate_draft_references({"images": [reference(1), reference(2)]})
+        self.assertEqual(server.draft_failure_message(caught.exception.diagnostics), "A" + rest)
+
+    @unittest.skipIf(sys.platform == "win32", "Windows cannot limit a program's memory; the app runs there for development only")
+    def test_a_dense_plan_is_drawn_and_one_past_the_memory_limit_is_a_limit_of_the_pdf(self):
+        with programs_started():
+            plan = pdf_reference(dense_plan_pdf(300_000))
+            self.assertEqual(len(server.prepare_draft_media([plan]).single_send), 3)
+            with self.assertRaises(server.DraftBatchError) as caught:
+                server.prepare_draft_media([pdf_reference(dense_plan_pdf(2_000_000))])
+        self.assertEqual(caught.exception.diagnostics["batch_failure_reason"], "pdf_memory_limit")
+
     def test_a_page_that_takes_too_long_is_stopped_and_staff_read_why(self):
         with programs_started(), mock.patch.object(pdf_pages, "PAGE_SECONDS", 3), self.assertRaises(server.DraftBatchError) as caught:
             server.prepare_draft_media([reference(1), pdf_reference(ENDLESS_PAGE)])
@@ -375,7 +460,7 @@ class PdfReferenceLimitsTest(unittest.TestCase):
                 mock.patch.object(server, "draft_quote_basis", side_effect=caught.exception):
             server.finish_draft_job("synthetic-job", {})
         self.assertEqual(state.call_args.kwargs["result"]["limit_message"],
-                         "A PDF takes too long to read. Save its pages as pictures (JPG or PNG) and upload those instead.")
+                         "A PDF is too large or too detailed to read here. Save the pages you need as pictures (JPG or PNG) and upload those instead.")
         logged = next(call.args[1] for call in log.call_args_list if call.args[0] == "draft_failed")
         self.assertEqual((logged["batch_failure_reason"], logged["source_number"], logged["page_number"]), ("pdf_time_limit", 2, 1))
         self.assertNotIn("synthetic-reference", json.dumps(logged))
@@ -419,42 +504,36 @@ class PdfReferenceLimitsTest(unittest.TestCase):
             except pdf_pages.PdfProgramNotStarted:
                 return "server at fault"
 
-        def program(code):
-            """In place of the real program, one that does this."""
-            start = subprocess.Popen
-            return mock.patch.object(pdf_pages.subprocess, "Popen", lambda command, **options: start(
-                [sys.executable, "-c", code] if str(Path(pdf_pages.__file__).resolve()) in command else command, **options))
-
         def seconds(**limits):
             return [mock.patch.object(pdf_pages, name, value) for name, value in limits.items()]
 
         short = seconds(COUNT_SECONDS=2, PAGE_SECONDS=2)
-        dies = program("import sys; sys.stdout.buffer.write(b'R'); sys.stdout.flush(); sys.stdin.buffer.read(16)")
-        # Counts one page, and ends when it is to draw it.
-        dies_drawing = program("import struct, sys\nask, answer = sys.stdin.buffer, sys.stdout.buffer\nanswer.write(b'R')\nlong_edge = 0\n"
-                               "while not long_edge:\n    answer.flush()\n    size, _, long_edge = struct.unpack('<QII', ask.read(16))\n"
-                               "    ask.read(size)\n    answer.write(struct.pack('<?I?', True, 1, True))")
+        dies = another_program("import sys; sys.stdout.buffer.write(b'R'); sys.stdout.flush(); sys.stdin.buffer.read(16)")
         no_program = mock.patch.object(pdf_pages.subprocess, "Popen", side_effect=OSError("synthetic"))
+        no_thread = mock.patch.object(threading.Timer, "start", side_effect=RuntimeError("can't start new thread"))
         rows = (
             ("ordinary", reference(3), [], "passes", "passes", "passes", "drawn"),
             ("over the page limit", reference(97), [], "refused", "refused", "DESIGN_REQUIRED", "pdf_page_limit"),
             ("damaged", pdf_reference(b"%PDF-1.7\ncorrupt document\n%%EOF"), [], "passes", "unreadable", "DESIGN_REQUIRED", "unreadable"),
             ("slow to count", pdf_reference(slow_to_count_pdf()), short, "passes", "passes", "passes", "pdf_time_limit"),
             ("slow to draw", pdf_reference(ENDLESS_PAGE), short, "passes", "passes", "passes", "pdf_time_limit"),
-            ("ends its program", reference(97), [dies], "passes", "passes", "passes", "unreadable"),
-            ("ends its program when drawn", reference(1), [dies_drawing], "passes", "passes", "passes", "pdf_page_render"),
+            ("ends its program", reference(97), [dies], "passes", "passes", "passes", "pdf_memory_limit"),
+            ("ends its program when drawn", reference(1), [another_program(DIES_DRAWING)], "passes", "passes", "passes", "pdf_memory_limit"),
             ("no program to be had", reference(97), [no_program], "passes", "passes", "passes", "server at fault"),
-            ("a program that ends at once", reference(97), [program("")], "passes", "passes", "passes", "server at fault"),
+            ("a program that ends at once", reference(97), [another_program("")], "passes", "passes", "passes", "server at fault"),
+            ("no thread to be had", reference(97), [no_thread], "passes", "passes", "passes", "server at fault"),
         )
+        # A count that is left out is in the log each time, so that it shows how often that happens.
+        logged = {"slow to count": "pdf_not_counted", "ends its program": "pdf_not_counted", "no program to be had": "pdf_program_not_started",
+                  "a program that ends at once": "pdf_program_not_started", "no thread to be had": "pdf_program_not_started"}
         for label, entry, conditions, *expected in rows:
             with self.subTest(pdf=label), programs_started(), contextlib.ExitStack() as patches, \
                     mock.patch.object(server, "write_local_log") as log:
                 for condition in conditions:
                     patches.enter_context(condition)
                 self.assertEqual([work(entry) for work in (save, size_check, upload, analysis)], expected)
-                # A server that cannot start the program says so in its log, each time a count is left out.
-                self.assertEqual([call.args[0] for call in log.call_args_list],
-                                 ["pdf_program_not_started"] * (3 if expected[3] == "server at fault" else 0))
+                self.assertEqual([call.args[0] for call in log.call_args_list], [logged[label]] * 3 if label in logged else [])
+                self.assertNotIn("synthetic-reference", str(log.call_args_list))
 
     def test_all_pdfs_of_one_request_are_counted_by_one_program(self):
         eight = [reference(13) for _ in range(8)]
@@ -659,8 +738,9 @@ class PdfReferenceLimitsTest(unittest.TestCase):
         with programs_started():
             self.assertEqual(server.quote_save_limit_message(save_of(large, reference(97)), frozenset),
                              "PDF references can have up to 96 pages in total across PDFs.")
-            with self.assertRaises(server.OpenAIAnalysisError):
+            with self.assertRaises(server.DraftBatchError) as caught:
                 server.validate_draft_references({"images": [large]})
+        self.assertEqual(caught.exception.diagnostics["batch_failure_reason"], "pdf_memory_limit")
 
     def assert_safe_counts(self, exception, *, pages):
         details = server.sanitize_log_value(server.ai_error_log_details("ERR-PDF-LIMIT", exception))
