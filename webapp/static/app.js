@@ -15707,10 +15707,12 @@ function commitOutputEditor(editor, { commit = true } = {}) {
       renderPricingMatches(state.outputRows);
       return "unchanged";
     }
-    // A price belongs to the row's wording, so new wording needs a price again. An Included row stays Included: it adds
-    // nothing whatever it says, and Included is one click away anyway (#569: edited standard service wording).
-    if (["source_basis_line_id", "section", "description", "unit", "pricing_keyword"].includes(field)) {
-      nextRow.pricing_authority = buildPricingAuthority(outputPriceAuthority(currentRow)?.variant === "included" ? "included" : "historical", nextRow);
+    // What staff gave the row stays as in Re (typedPriceAuthority): Included at every edit, a typed price until the unit
+    // changes (#430 row 8). A price of the price list belongs to the row's wording, so new wording asks for one again.
+    if (field !== "quantity") {
+      nextRow[field] = normalizeOutputRow(nextRow)[field]; // The price names the words as Output keeps them.
+      const unitChanged = canonicalPricingAuthorityUnit(nextRow.unit) !== canonicalPricingAuthorityUnit(currentRow.unit || "");
+      nextRow.pricing_authority = typedPriceAuthority(heldPriceAuthority(currentRow), nextRow, { unitChanged }) || buildPricingAuthority("historical", nextRow);
     }
   }
   // Consume before rerender, so synchronous focusout/change cannot replay.
@@ -25942,8 +25944,13 @@ function typedPriceNames(rows, longest) {
   return namedInMessage(rows, (row) => `${shortRowWords(row, longest)} (${typedPriceText(row)})`);
 }
 
-function namedInMessage(rows, nameOf) {
-  return rows.slice(0, 20).map(nameOf).join(", ") + (rows.length > 20 ? ` and ${rows.length - 20} more` : "");
+function namedInMessage(rows, nameOf, most = 20) {
+  return countedInMessage(rows.slice(0, most).map(nameOf), rows.length);
+}
+
+// The names given of a list, and how many more it has.
+function countedInMessage(names, all) {
+  return names.join(", ") + (all > names.length ? ` and ${all - names.length} more` : "");
 }
 
 function shortRowWords({ description = "" }, longest = 40) {
@@ -25973,23 +25980,54 @@ function refusedReinclusionLines(refused, clashingWords) {
     .map((line) => [line.id, { text: line.text, clash: clashingWords?.[line.id] || clashingWords?.[line.source_line_item_id] }]));
 }
 
+// The names of each of its two lists that the message of refused lines gives, so that its X stays on a phone's screen: five
+// together, as in quoteSessionDeleteNames, and fewer where they are long. A list that has names gives at least one, and only
+// where one of each is still too long are they cut short. 360 letters, also all capitals, leave the X in a window of 360 by 640.
+const REFUSED_LINES_NAMED = 5;
+const REFUSED_NAMES_LONGEST = 360;
+function refusedLinesNamed(clashing, others) {
+  let first = Math.min(clashing.length, REFUSED_LINES_NAMED - Math.min(others.length, 1));
+  let second = Math.min(others.length, REFUSED_LINES_NAMED - first);
+  const lettersOf = (names) => names.join("").length;
+  const tooLong = () => lettersOf(clashing.slice(0, first)) + lettersOf(others.slice(0, second)) > REFUSED_NAMES_LONGEST;
+  while ((first > 1 || second > 1) && tooLong()) {
+    if (first >= second) first -= 1;
+    else second -= 1;
+  }
+  // Each may take what the other leaves, and half at least. An emoji of several parts is one character to staff.
+  const cut = (names, beside) => {
+    const most = Math.max(REFUSED_NAMES_LONGEST - lettersOf(beside), REFUSED_NAMES_LONGEST / 2);
+    const beforeCharacterAt = (name, place) => name.slice(0, new Intl.Segmenter().segment(name).containing(place).index);
+    return names.map((name) => (name.length > most ? `${beforeCharacterAt(name, most - 4).trim()}..."` : name));
+  };
+  const [words, plain] = [clashing.slice(0, first), others.slice(0, second)];
+  return tooLong() ? [cut(words, plain), cut(plain, words)] : [words, plain];
+}
+
 // What the refused lines still need, or "" once each is excluded or its words changed, with Re say.
 function refusedReinclusionsMessage(refused) {
   const lines = (state.quoteBasisSections || []).flatMap((section) => section.lines || [])
     .filter((line) => refused.get(line.id)?.text === line.text && normalizeBasisTag(line.tag) !== "Exclude");
-  const clashing = lines.map((line) => refused.get(line.id).clash).filter(Boolean);
+  const clashing = lines.map((line) => refused.get(line.id).clash).filter(Boolean).map(clashingWordsText);
   const names = lines.filter((line) => !refused.get(line.id).clash).map((line) => `"${cleanCustomerQuoteLineText(line.catalog_description || line.text)}"`);
+  const [clashingNamed, othersNamed] = refusedLinesNamed(clashing, names);
   return [
-    clashing.length ? clashingWordsMessage(clashing) : "",
-    names.length ? `The old price could not be restored for ${names.join(", ")}. Exclude the line, or confirm again and enter its price in Output.` : "",
+    clashing.length ? clashingWordsMessage(clashingNamed, clashing.length) : "",
+    names.length ? `The old price could not be restored for ${countedInMessage(othersNamed, names.length)}. Exclude the line, or confirm again and enter its price in Output.` : "",
   ].filter(Boolean).join(" ");
 }
 
-function clashingWordsMessage(clashes) {
-  const joined = (parts, and) => [parts.slice(0, -1).join(", "), parts.at(-1)].filter(Boolean).join(and);
-  const said = joined(clashes.map(({ item, words }) => (
-    `${joined(words.map((word) => shortRowWords({ description: word })), " and ")} ${words.length === 1 ? "does" : "do"} not fit "${item}"`)), ", and ");
-  return clashes.length === 1
+function joinedInMessage(parts, and) {
+  return [parts.slice(0, -1).join(", "), parts.at(-1)].filter(Boolean).join(and);
+}
+
+function clashingWordsText({ item, words }) {
+  return `${joinedInMessage(words.map((word) => shortRowWords({ description: word })), " and ")} ${words.length === 1 ? "does" : "do"} not fit "${item}"`;
+}
+
+function clashingWordsMessage(named, all) {
+  const said = all > named.length ? countedInMessage(named, all) : joinedInMessage(named, ", and ");
+  return all === 1
     ? `${said}, so its old price was not put back. Change the line with Re, exclude it, or confirm again and enter its price in Output.`
     : `${said}, so their old prices were not put back. Change the lines with Re, exclude them, or confirm again and enter their prices in Output.`;
 }

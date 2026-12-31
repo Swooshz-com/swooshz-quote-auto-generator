@@ -26880,6 +26880,9 @@ let activeOutputEditor=null;
 function normalizeOutputPricingAuthority(raw){return raw || null;}
 function pricingAuthorityPrice(a){return a && ["included","manual","catalog"].includes(a.variant)?a.price:null;}
 function buildPricingAuthority(variant,row,options={}){return {variant,price:variant==="included"?0:options.price};}
+function canonicalPricingAuthorityUnit(value){return value;}
+function pricingAuthorityContext(){return {};}
+function typedPriceInOtherCurrency(){return null;}
 function selectedPricingReferenceCurrency(){return "SGD";}
 function collectQuoteCurrency(){return "SGD";}
 function queueQuoteSessionDraftStateSave(){}
@@ -26936,7 +26939,7 @@ eval([
   "outputEditorPlaceholder",
   "outputEditorHtml",
   "renderOutputEditCell",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "heldPriceAuthority", "typedPriceAuthority", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows",
   "appIsBusy", "applyOutputIncludedAction",
   "handleOutputEditorCommit", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
@@ -27109,6 +27112,9 @@ let activeOutputEditor=null;
 function normalizeOutputPricingAuthority(raw){return raw || null;}
 function pricingAuthorityPrice(a){return a && ["included","manual","catalog"].includes(a.variant)?a.price:null;}
 function buildPricingAuthority(variant,row,options={}){return {variant,price:variant==="included"?0:options.price};}
+function canonicalPricingAuthorityUnit(value){return value;}
+function pricingAuthorityContext(){return {};}
+function typedPriceInOtherCurrency(){return null;}
 function selectedPricingReferenceCurrency(){return "SGD";}
 function collectQuoteCurrency(){return "SGD";}
 function queueQuoteSessionDraftStateSave(){}
@@ -27160,7 +27166,7 @@ eval([
   "pdfFileIsFresh",
   "pricedFromOldReference", "pricesWaitForConfirm", "downloadButtonBlockReason", "pdfRowsValid",
   "updateDownloadButton",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "unusedCurrencyReason", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "unusedCurrencyReason", "outputPriceAuthority", "outputPriceDenomination", "preserveOutputRowIdentity", "outputRowIdentity", "heldPriceAuthority", "typedPriceAuthority", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "releaseDeletedReinclusionPrice",
   "hideOutputDeleteModal",
   "confirmOutputRowDelete", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
@@ -33982,6 +33988,9 @@ let activeOutputEditor=null;
 function normalizeOutputPricingAuthority(raw){return raw || null;}
 function pricingAuthorityPrice(a){return a && ["included","manual","catalog"].includes(a.variant)?a.price:null;}
 function buildPricingAuthority(variant,row,options={}){return {variant,price:variant==="included"?0:options.price};}
+function canonicalPricingAuthorityUnit(value){return value;}
+function pricingAuthorityContext(){return {};}
+function typedPriceInOtherCurrency(){return null;}
 function queueQuoteSessionDraftStateSave(){}
 const refusedQuoteSave = { say() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
@@ -34054,7 +34063,7 @@ eval([
   "outputPricingIsDeferred",
   "outputRowsToLineItems",
   "pricingSelectionReviewMessage", "outputRowsValid",
-  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
+  "admittedOutputPrice", "revokeOutputEditor", "resumeBlockedOutputDraftSave", "blockOutputEditor", "commitActiveOutputEditor", "preserveOutputRowIdentity", "outputRowIdentity", "heldPriceAuthority", "typedPriceAuthority", "commitOutputEditor", "changeOutputRow", "outputIsOlder", "currentReinclusionRows", "withoutReincludedSelection", "retainExcludedBasisPricingRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 function selectedPricingReferenceCurrency() { return "SGD"; }
