@@ -168,7 +168,7 @@ Record one row per line, role and width in the run's evidence:
   becomes a live Excel formula; or saved data is lost or silently dropped.
   The lines that check these are SI-08, SI-13, DB-02, DB-15, DB-17, DB-18, QC-04,
   QB-06, QB-09, OUT-03 to OUT-10, XP-03, PR-02, PR-08, QT-07, RO-04, RO-05,
-  ER-03 and RU-01 to RU-08. When a plan covers one, the result is `FAIL`
+  ER-03 and RU-01 to RU-09. When a plan covers one, the result is `FAIL`
   with that task and slice named, and it goes on the owner's list; only the
   owner may defer it.
 - **A `FAIL` blocks the release** when no plan covers it and it is either new
@@ -446,6 +446,7 @@ synthetic file); otherwise record NOT RUN.
 | RU-06 | Try to reach Output before Confirm Quotation Basis. | Refused until the basis is confirmed. | B | D | | `#outputButton` |
 | RU-07 | Leave a line with no price. | It shows in the pricing review messages, not in the customer file (OUT-07). | B | D | | `#pricingReviewMessages` |
 | RU-08 | Check prices come from the quote's pricing reference. | Reference prices on Output match that reference's rows (PR-03). | B | D | | |
+| RU-09 | Drop a 3D file (`.glb`) on Upload, alone and beside a picture. | The page does not take it and names the file types it does; a picture beside it is taken. The server keeps such a file already, but no analysis reads it yet. | B | D | | |
 
 ### 17. Look and feel
 
