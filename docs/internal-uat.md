@@ -97,8 +97,7 @@ messages current by hand.
     service row, to keep the run short.
   - The rest: the page decides them, some together with the server (such as
     DB-10, ER-08, ER-10, ER-12 and TG-01), and CI tests both. Live serves the
-    page file that CI tested. SI-06, DB-04 to DB-07, DB-14, UP-03, ER-10, ER-12
-    and the buttons of PR-07 have no browser test in CI either.
+    page file that CI tested.
 - **Order:** top to bottom. Earlier sections make the quotes, profiles and
   references that later sections use.
 - **Role:** `A` admin, `S` staff (the operator role), `B` both. A `B` line runs

@@ -63,6 +63,7 @@
   "tests/test_chat_proposal_copy_browser.py": 19.8,
   "tests/test_check_blender_helper.py": 2.5,
   "tests/test_check_blender_helper_updates.py": 0.3,
+  "tests/test_checklist_lines_browser.py": 60.0,
   "tests/test_ci_apt_sources.py": 63.5,
   "tests/test_ci_browser_scope.py": 0.0,
   "tests/test_ci_coverage_matrix.py": 10.5,

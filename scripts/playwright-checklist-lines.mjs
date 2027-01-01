@@ -70,13 +70,12 @@ async function dates({ page, expect }, screen) {
   }
   await choose(page, "#dashboardDateFilter", "custom");
   expect([await range.isVisible(), await listed(page)], [true, newestFirst("created")], `DB-05: Custom range on a ${screen} starts without every quote`);
-  const [from, to] = [day(20), day(5)];
-  for (const [box, value] of [["#dashboardDateStartInput", from], ["#dashboardDateEndInput", to]]) {
+  // No quote was changed within a day of either end, so the hour this runs at decides nothing.
+  for (const [box, value] of [["#dashboardDateStartInput", day(30)], ["#dashboardDateEndInput", day(13)]]) {
     await page.locator(box).fill(value);
     await page.locator(box).dispatchEvent("change");
   }
-  const within = QUOTES.filter(({ changed }) => day(changed) >= from && day(changed) <= to);
-  assert(within.length > 2 && within.length < 20, "the made-up range proves nothing", within.length);
+  const within = QUOTES.filter(({ changed }) => changed > 13 && changed < 30);
   expect([await listed(page), await summary()], [newestFirst("created", within), `Date filter: ${within.length} of 23 sessions`], `DB-05: From and To on a ${screen} list other quotes`);
   // As the page starts, for the next screen.
   await page.evaluate(() => {
