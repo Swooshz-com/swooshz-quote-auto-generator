@@ -25297,7 +25297,7 @@ function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
 const browserTabRecovery = { touch() {} };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 let entryNotKept = null;
-const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
+const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 const MAX_REFERENCE_IMAGES = 8;
@@ -27518,7 +27518,7 @@ assert.strictEqual(elements.quoteTaxRate.value, "8");
 
         script = r"""
 let committedOutputCurrency="";
-const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
+const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -28369,7 +28369,7 @@ function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
 let entryNotKept = null;
-const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
+const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function currentBrowserRecoveryScope() { return "scope"; }
@@ -28679,7 +28679,7 @@ function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
 let entryNotKept = null;
-const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
+const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function currentBrowserRecoveryScope() { return "scope"; }
@@ -28965,7 +28965,7 @@ function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
 let entryNotKept = null;
-const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
+const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function persistSessionFiles() { return Promise.resolve(); }
@@ -29626,7 +29626,7 @@ const refusedQuoteSave = { hold() {}, joined(options) { return options; }, waitM
 // Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
 const openClosedTabCopy = async () => false;
 // What a file card shows is covered by tests/test_upload_marks_browser.py; here no file waits.
-const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
+const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 // A quote too long to save has its own tests (tests.test_long_quotes, tests.test_long_quote_browser, tests.test_long_quote_kept_browser); the quotes here are short.
 const quoteBasisIsTooLong = () => false;
 // Files this page has not loaded (#209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.

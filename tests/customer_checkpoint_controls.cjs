@@ -206,7 +206,7 @@ const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered(
 let entryNotKept = null;
 const halfTypedReMessage = { now: () => null, restore() {} };
 // What a file card shows is covered by tests/test_upload_marks_browser.py.
-const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} }, uploadCards = { mark() {} };
+const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} }, uploadCards = { mark() {} };
 // So is a message that waits for another box (#209 row 52).
 function otherBoxIsOpen() {return false;}
 // What a refused price says is covered by tests/test_refused_press_browser.py.

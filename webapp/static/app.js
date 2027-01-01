@@ -4964,10 +4964,15 @@ class FilesWaiting {
     saveSessionState();
   }
 
+  // The red cards of the open quote that these files answer.
+  lostOf(files) {
+    return this.here().filter((file) => file.lost && files.some(({ name, size }) => name === file.name && size === file.size));
+  }
+
   // Shows these chosen files while add reads and adds them. add gets a call that ends their wait: it says which of them
   // staff did not remove meanwhile. With none left nothing waits for the read any more.
   async during(chosen, add) {
-    const again = this.here().filter((file) => file.lost && chosen.some(({ name, size }) => name === file.name && size === file.size));
+    const again = this.lostOf(chosen);
     const choice = {};
     const removed = new Promise((resolve) => { choice.end = resolve; });
     const waiting = chosen.some(isPdfReference) ? chosen.map(({ name, type, size }) => (
@@ -6031,10 +6036,17 @@ class BrowserTabRecovery {
   }
 }
 
+// A file chosen for the copy's quote was not added yet (FilesWaiting), so the quote opens next with its card. The quote itself
+// lacks nothing by it: it still counts as saved, no other tab is said to hold changes, and its copy goes when it is idle.
+function recoveryCopyMissesFile(record) {
+  const sessionId = safeQuoteSessionId(record.quoteSessionId || "");
+  return Array.isArray(record.filesWaiting) && record.filesWaiting.some((file) => isPlainObject(file) && safeQuoteSessionId(file.sessionId || "") === sessionId);
+}
+
 // The copy of a new quote that was never saved, with work in it: nothing but this browser has it, and New Quote brings it back.
 function newQuoteCopyHasWork(record) {
   return record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true && record.activeAppView !== "dashboard"
-    && !record.quoteSessionDraftSaveStarted && newQuoteHasWork(record.images, record.quoteDetails?.project?.known_details);
+    && !record.quoteSessionDraftSaveStarted && (newQuoteHasWork(record.images, record.quoteDetails?.project?.known_details) || recoveryCopyMissesFile(record));
 }
 
 // A quote record of this sign-in with work the server lacks: refused, an answer still to come or to apply, a new quote
@@ -6066,11 +6078,15 @@ function recoveryRecordHasUnsavedDraft(record, tabId) {
   }
 }
 
+// A copy of a saved quote that was open in its tab.
+function isOpenSavedQuoteCopy(record) {
+  return record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true
+    && record.quoteSessionDraftSaveStarted === true && record.activeAppView !== "dashboard" && Boolean(safeQuoteSessionId(record.quoteSessionId || ""));
+}
+
 // A copy of a saved quote with work the server lacks, as far as the copy itself tells: Modify quote brings it back.
 function savedQuoteCopyIsUnsaved(record, tabId) {
-  return recoveryRecordIsHeld(record) || (record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true
-    && record.quoteSessionDraftSaveStarted === true && record.activeAppView !== "dashboard"
-    && Boolean(safeQuoteSessionId(record.quoteSessionId || "")) && recoveryRecordHasUnsavedDraft(record, tabId));
+  return recoveryRecordIsHeld(record) || (isOpenSavedQuoteCopy(record) && recoveryRecordHasUnsavedDraft(record, tabId));
 }
 
 const browserTabRecovery = new BrowserTabRecovery({
@@ -7926,10 +7942,13 @@ function saveSessionState() {
   browserTabRecovery.touch();
   try {
     if (state.activeAppView === "dashboard" && !safeQuoteSessionId(state.quoteSessionId) && !quoteDraftShouldPersistToDashboard()) {
-      window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
       ownQuoteSaves.forget();
-      saveWorkspaceViewState();
-      return;
+      // A file that another quote still waits for is only named in this copy.
+      if (!filesWaiting.files.length) {
+        window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+        saveWorkspaceViewState();
+        return;
+      }
     }
     acknowledgePricingReviewInDraft();
     const snapshot = buildRecoverySnapshot();
@@ -8560,6 +8579,9 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     halfTypedReMessage.restore(savedState);
     filesWaiting.restore(savedState);
   } else filesWaiting.drop((file) => !file.sessionId);
+  // One that the quote has by now, such as from another computer, is not asked for any more.
+  const added = filesWaiting.lostOf(state.images);
+  filesWaiting.drop((file) => added.includes(file));
   const recoveredVersion = isOwnedBrowserSnapshot ? savedState.pricingDraftVersion : options.serverDraftVersion;
   state.pricingDraftVersion = targetSessionId ? false : "";
   state.quoteSaveConflictAnnounced = false;
@@ -24049,7 +24071,7 @@ async function readReferencesToOpenQuote() {
 
 // A tab closed before its last change to a quote was saved left the change in its browser copy: this tab takes the newest copy
 // that isWanted(record, tabId) over, so the change is saved, or said if the quote changed since (#209). A copy whose work did
-// reach the server goes.
+// reach the server goes, unless a file was not added there.
 // onlyIfSure: a copy whose tab may still be open stays where it is.
 async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
   let copies = [];
@@ -24063,7 +24085,7 @@ async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
   try {
     for (const copy of copies) {
       if (!await browserTabRecovery.claimClosed(copy.tabId, { onlyIfSure })) continue;
-      if (await askAboutOtherTabCopy(copy) === "saved") removeOtherTabCopy(copy.tabId);
+      if (!recoveryCopyMissesFile(copy.record) && await askAboutOtherTabCopy(copy) === "saved") removeOtherTabCopy(copy.tabId);
       else if (browserTabRecovery.takeOver(copy.tabId)) {
         loadsAgain = true;
         break;
@@ -24096,7 +24118,8 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   const isResume = options.resume === true;
   if (!safeSessionId || (!isResume && appIsBusy()) || state.quoteSessionRestoreBusy) return false;
-  const isUnsavedCopy = (record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId && savedQuoteCopyIsUnsaved(record, tabId);
+  const isUnsavedCopy = (record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId
+    && (savedQuoteCopyIsUnsaved(record, tabId) || (isOpenSavedQuoteCopy(record) && recoveryCopyMissesFile(record)));
   if (!isResume && state.activeAppView === "dashboard" && await openClosedTabCopy(isUnsavedCopy)) return true;
   const operation = isResume ? normalizeDashboardOperation(options.operation || state.dashboardOperation || {}) : saveDashboardOperation({ type: "modify", sourceSessionId: safeSessionId });
   if (!operation) return false;
