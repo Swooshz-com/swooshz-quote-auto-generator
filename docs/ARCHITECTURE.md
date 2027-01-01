@@ -156,6 +156,9 @@ way, unless the draft already holds Output, which asks for one row's price on th
 route. A draft stays confirmed through its later saves, so an older quote confirmed with
 undecided lines still opens, edits, duplicates and generates: the save goes through while
 it is that same Confirm (the same decisions, and first Output rows for the same lines).
+A request for an Excel or PDF is refused too while the quote is not confirmed and has an
+undecided line (`refuses_files`, before the run is admitted); it is judged by the draft it
+sends, else by the saved one.
 The refusal carries the reason code of a stale draft, so a page loaded before this rule
 also stops, plus `basis_undecided`, for which the page shows the plain reason. The page
 answers Confirm itself with its own copy of the rule (`unresolvedConfirmLines` in

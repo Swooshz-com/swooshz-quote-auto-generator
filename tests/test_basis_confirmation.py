@@ -414,6 +414,56 @@ class GenerateRouteTest(unittest.TestCase):
             _job, job, content = case.attempt("older", pdf=False)
             case.assert_downloads(job, content, pdf=False)
 
+    ASKED_LAMP = {"quantity": 8, "unit": "nos", "quantity_estimate": {"quantity": 8, "unit": "nos", "asked": True}}
+
+    def saved_quote(self, case, basis, *, confirmed=False):
+        """The case's quote saved with this Quote Basis, as an earlier release would save it; the draft a request then sends."""
+        draft = case.payload["quote_session"]["draft_state"]
+        draft.update(basisConfirmed=confirmed, quoteBasisSections=basis, originalOutputRows=copy.deepcopy(draft["outputRows"]))
+        with mock.patch.object(webapp.BASIS_CONFIRMATION, "refuses_save", return_value=False):
+            case.storage.create_or_update_quote_session(copy.deepcopy(case.payload))
+        return draft
+
+    def test_files_are_refused_for_an_unconfirmed_quote_with_an_undecided_line(self):
+        """No page asks for files before Confirm; a hand-made request did get them (#445)."""
+        undecided = ConfirmRoutesTest.undecided
+        cases = {
+            "a line to confirm": (undecided(lamp="Confirm"), True),
+            "a typed price never accepted": (undecided(door={"custom_confirmed": False}), True),
+            "a size still asked": (undecided(lamp=self.ASKED_LAMP), True),
+            "a draft sent without its lines, such a quote saved": (undecided(lamp="Confirm"), "no lines"),
+            "no draft sent, such a quote saved": (undecided(lamp="Confirm"), False),
+        }
+        with line_decisions.DatabaseBackend(self).running() as backend:
+            case = backend.fixture
+            for index, (name, (basis, sent)) in enumerate(cases.items()):
+                with self.subTest(name):
+                    draft = self.saved_quote(case, basis)
+                    saved = case.metadata()
+                    if sent == "no lines":
+                        case.payload["quote_session"]["draft_state"] = {**draft, "quoteBasisSections": []}
+                    elif not sent:
+                        del case.payload["quote_session"]["draft_state"]
+                    made = case.generator.call_count
+                    _job, job, _content = case.attempt(f"unconfirmed-{index}", pdf=False)
+                    case.payload["quote_session"]["draft_state"] = draft
+                    self.assertEqual((job["status"], job.get("errors")), ("failed", [MESSAGE]), job)
+                    self.assertIs(job["result"]["basis_undecided"], True)
+                    self.assertEqual(webapp.generation_result_http_status(job["result"]), 409)
+                    self.assertEqual(webapp.error_codes.coded_answer(job)["error_code"], "NEEDS_INPUT")
+                    self.assertEqual(case.generator.call_count, made, "a file was made")
+                    self.assertEqual(case.metadata()["draft_state"], saved["draft_state"])
+                    self.assertEqual(case.metadata().get("publication"), saved.get("publication"))
+
+            # Nothing undecided, and a quote an earlier release confirmed with such a line: both get their files.
+            self.saved_quote(case, copy.deepcopy(ConfirmRoutesTest.DECIDED))
+            _job, job, content = case.attempt("nothing-undecided", pdf=False)
+            case.assert_downloads(job, content, pdf=False)
+            self.saved_quote(case, undecided(lamp="Confirm"), confirmed=True)
+            del case.payload["quote_session"]["draft_state"]
+            _job, job, content = case.attempt("confirmed-earlier", pdf=False)
+            case.assert_downloads(job, content, pdf=False)
+
 
 class PricingSelectionsRouteTest(unittest.TestCase):
     """Confirm first asks for the prices of matched lines; that request is refused too, before it saves anything."""

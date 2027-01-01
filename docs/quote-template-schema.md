@@ -126,7 +126,10 @@ column of its own the whole unit stays on one line that way (`unit_column_lines`
 In both, words that would need type under 6 points at the width they print at in
 the table's font are broken over lines instead (`shrinks_whole`). Those 6 points
 are counted on the sheet, before the page is made to fit A4: on paper such a word
-is smaller by the page's zoom, as all its other text is.
+is smaller by the page's zoom, as all its other text is. A unit column of its own
+counts at the width Excel prints it, less a tenth of it and at least 0.8 of a digit
+(`PrintedText.size_that_fits`), so a unit Excel can print whole is not broken; the
+quantity column keeps the narrower count.
 Any other number of the quote that its column has no room for (an amount, a unit
 price, a total, a line's number, the number of a term or note) prints whole in
 smaller type (`_keep_numbers_whole`) instead of as `###` or without its end; no

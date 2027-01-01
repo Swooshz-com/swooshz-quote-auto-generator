@@ -2,7 +2,8 @@
 
 Confirm builds Output without the lines staff have not decided, so a page that skips its own check would
 drop them (#569). The server therefore reads the decisions a draft would save and refuses the Confirm
-while one is undecided, whatever the page says about itself.
+while one is undecided, whatever the page says about itself. It refuses the files of a quote that is not
+confirmed for the same reason (#445).
 
 A line is undecided when it is tagged Confirm, or when it is tagged Custom and its typed price was never
 accepted. So is a line the AI gave two sizes, or a number without a unit, while it still has the size it
@@ -81,6 +82,16 @@ class BasisConfirmation:
         if not any(self.line_is_undecided(line) for line in lines):
             return False
         return not self._same_confirm(draft, lines, saved or copy_source())
+
+    def refuses_files(self, draft: Any, saved: Any) -> bool:
+        """True when files are asked for a quote that is not confirmed and has an undecided line.
+
+        A request that brings no draft is judged by the saved one. A confirmed draft is judged when it is saved
+        (`refuses_save`), so an older quote confirmed with undecided lines still gets its files."""
+        judged = draft or saved
+        if not isinstance(judged, dict) or judged.get("basisConfirmed"):
+            return False
+        return any(self.line_is_undecided(line) for line in self.lines(judged) or self.lines(saved))
 
     def refuses_pricing(self, draft: Any) -> bool:
         """True when a request for catalogue prices can only be Confirm's first step, with an undecided line.
