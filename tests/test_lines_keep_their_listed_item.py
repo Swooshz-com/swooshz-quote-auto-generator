@@ -388,8 +388,9 @@ class ListedLinesTest(unittest.TestCase):
                         listed("clean", "Booth cleaning", "lot", 60, object_families=["booth_cleaning"]), listed("clean-show", "Daily during show booth cleaning", "lot", 90, object_families=["event_cleaning"]),
                         listed("stool", "Bar stool", "nos", 23, object_families=["bar_stool"]))
         lines = {"wall": ("Wall light, outside, by entrance", "light", 4, "nos"), "night": ("Labour after hours", "day", 3, "nos"),
-                 "show": ("Booth cleaning during show", "clean", 2, "lot"), "cover": ("White outside cover for bar stool", "stool", 5, "nos")}
-        offers = {"wall": ["light", "light-out"], "night": ["day", "late"], "show": ["clean", "clean-show"], "cover": ["stool"]}
+                 "show": ("Booth cleaning during show", "clean", 2, "lot"), "cover": ("White outside cover for bar stool", "stool", 5, "nos"),
+                 "two": ("White outside cover beneath bar stool", "stool", 6, "nos")}  # Row 83: two rarer words, and only a colour in front of the first.
+        offers = {"wall": ["light", "light-out"], "night": ["day", "late"], "show": ["clean", "clean-show"], "cover": ["stool"], "two": ["stool"]}
         drafted, api = self.staff_draft(lines), self.api_draft(lines)
         for path, draft in (("staff", drafted), ("api", api)):
             with self.subTest(path):
@@ -837,6 +838,7 @@ class LeftOpenTest(unittest.TestCase):
         lookup = s.pricing_catalog_runtime_lookup({"items": [
             *self.ITEMS, listed("finish", "Laminate finish", "sqm"), listed("raft-9", "Raft 8m x 9m", "nos"), listed("raft-12", "Raft 8m x 12m", "nos"), listed("raft", "Raft", "nos"),
             listed("glass", f"sqm {GLASS}", "sqm"), listed("wood", f"sqm {WOOD}", "sqm"), CHINESE[0], *(item for item in PARTITIONS if item["id"] != "wall"),
+            listed("show-labour", "Labour during show days", "nos"), listed("wall-light", "LED outside wall light", "nos"),
             listed("store", "Lockable store room door", "nos"), listed("cladding", "Acrylic cladding to counter", "sqm")]})
         evidence = quote_engine.CatalogEvidence(list(lookup.values()))
         for words, item_id, items in (
@@ -845,6 +847,11 @@ class LeftOpenTest(unittest.TestCase):
                 ("Round cloth for round table", "round", ["round"]),
                 # Some of the item's own words in front, or no more than a colour and a material.
                 ("Door to store room", "store", []), ("White acrylic on counter", "cladding", []),
+                # Nor is one in front of a rarer relation word, where the next part says what the line is about (row 83) or is the item itself.
+                ("Black within reach tray underneath table", "table", ["table"]), ("White outside round table", "round", []), ("White table outside entrance", "table", []),
+                # Row 82 stays as it is: words cannot tell another name for the item from another thing, so both wait.
+                ("Security during show days", "show-labour", ["show-labour"]), ("Manpower during show days", "show-labour", ["show-labour"]),
+                ("Cover outside wall light", "wall-light", ["wall-light"]),
                 # A hyphenated word holds no relation word.
                 ("Built-in synthetic carpet tile", "tile", []),
                 # Nor is "off" one: it is part of what a thing is called.

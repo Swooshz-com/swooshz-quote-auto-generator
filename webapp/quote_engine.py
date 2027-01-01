@@ -955,13 +955,17 @@ def line_is_about_something_else(line_text: Any, item: dict[str, Any], evidence:
     """Whether a line names this item only behind a relation word, for a thing whose words it does not share: "Labour for removal of
     carpet tile" for "Carpet tile" (#446 row 63). A colour, material or shape is no thing and makes no two things one, but it is
     what an item is that nothing else names, such as "Laminate finish". A rarer relation word may tie two things ("Cover beneath
-    bar stool") or describe one ("White outside cover for bar stool"), so either reading is enough (#446 row 76)."""
+    bar stool") or describe one ("White outside cover for bar stool"), so either reading is enough (#446 row 76). Where a line
+    has two of them, it may first tie a colour to the thing: "White outside cover beneath bar stool" is about a cover (row 83)."""
     bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
     text = bracketed[1] if bracketed else line_text
     words, attributes = item_words(item, evidence), frozenset().union(*CATALOG_DISTINGUISHING_ATTRIBUTE_GROUPS)
     own = words - attributes or words
+    by_rarer_words = evidence.read(is_about_by_rarer_words_too, text)
+    while by_rarer_words and not by_rarer_words[0] - attributes:
+        by_rarer_words = by_rarer_words[1:]
     return any(parts and parts[0] - attributes and not parts[0] & own and any(part & own for part in parts[1:])
-               for parts in (evidence.read(is_about, text), evidence.read(is_about_by_rarer_words_too, text)))
+               for parts in (evidence.read(is_about, text), by_rarer_words))
 
 
 def says_some_of(more: frozenset[str], said: frozenset[str]) -> bool:
