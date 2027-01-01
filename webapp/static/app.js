@@ -1862,8 +1862,6 @@ const ANALYSIS_INPUTS_CHANGED_MESSAGE = "The files or details changed after the 
 // An analysis that found nothing quotable in the uploads (owner, #250): AGENTS.md's request for booth renders.
 const NO_QUOTE_BASIS_MESSAGE = "Please upload the booth render images first so I can analyze the design and prepare the quote. This analysis was still charged.";
 // Fixed Re texts the server may send; any other server text is never shown (#430 R2).
-const BASIS_CHAT_REPLY_UNUSABLE_CODE = "basis_chat_reply_unusable";
-const BASIS_CHAT_REPLY_UNUSABLE_MESSAGE = "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.";
 // #430 R3: the server refuses a reply to an old, used-up or foreign question with this one text.
 const BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE = "I could not use that question any more. Please send the full change in one message.";
 // The Re message is kept, not sent again: Re on its line, or a refresh, reads its reply (#209).
@@ -18900,9 +18898,6 @@ function setBasisChatProposal(proposal, authoritativeLineage, token) {
 
 function basisChatFriendlyError(messages = []) {
   if (messages && typeof messages === "object" && !Array.isArray(messages)) {
-    if (messages.failure_code === BASIS_CHAT_REPLY_UNUSABLE_CODE) {
-      return failureMessage(BASIS_CHAT_REPLY_UNUSABLE_MESSAGE, messages, "ANALYSIS_FAILED");
-    }
     if (messages.status === "blocked" && typeof messages.errors?.[0] === "string"
       && BASIS_CHAT_ADMISSION_MESSAGES.has(messages.errors[0])) return withErrorCode(messages.errors[0], errorCodeFrom(messages, "NEEDS_INPUT"));
     return genericFailureMessage(messages, "ANALYSIS_FAILED");
