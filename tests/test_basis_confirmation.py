@@ -447,7 +447,7 @@ class GenerateRouteTest(unittest.TestCase):
                     made = case.generator.call_count
                     _job, job, _content = case.attempt(f"unconfirmed-{index}", pdf=False)
                     case.payload["quote_session"]["draft_state"] = draft
-                    self.assertEqual((job["status"], job["errors"]), ("failed", [MESSAGE]), job)
+                    self.assertEqual((job["status"], job.get("errors")), ("failed", [MESSAGE]), job)
                     self.assertIs(job["result"]["basis_undecided"], True)
                     self.assertEqual(webapp.generation_result_http_status(job["result"]), 409)
                     self.assertEqual(webapp.error_codes.coded_answer(job)["error_code"], "NEEDS_INPUT")
