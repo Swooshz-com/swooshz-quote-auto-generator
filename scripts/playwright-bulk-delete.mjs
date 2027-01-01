@@ -4,13 +4,10 @@
 // live: real owners, a real deletion hold. Replies are only cut or replaced at the browser. Synthetic data, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { signIn } from "./internal-password-browser-test.mjs";
-import { spawnSync } from "node:child_process";
-import fs from "node:fs/promises";
 import path from "node:path";
 
 const run = new SyntheticQuoteRun("bulk-delete");
 const only = process.argv.find((arg) => arg.startsWith("--only="))?.slice(7) || "";
-const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
 const OPERATOR = ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"];
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const result = { cases: {} };
