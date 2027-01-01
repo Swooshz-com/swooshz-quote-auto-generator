@@ -17064,8 +17064,10 @@ function askedUnitIsOneSize(unit, apart) {
   const firstThing = new RegExp(`^(?:half-days?|(?!half-)(?:${inWords})(?:-(?:and-)?(?:an?-)?(?:${inWords}))*-(?!(?:and|an?|${inWords}|${times})(?!\\p{L}))\\p{L}+)(?!\\p{L})`, "iu");
   // "3 and" goes on with the number, and so does "3 days and a half-day".
   if (new RegExp(`^and(?!\\p{L})|^(?:plus|or|to|by)(?![\\p{L}-])|\\s(?:and|plus|or|to|by|&)[\\s-]+(?:an?[\\s-]+)?(?:${inWords})(?!\\p{L})`, "iu").test(unit)) return false;
-  // "1 lot-three days".
-  if (new RegExp(`\\p{L}-(?:${inWords})[\\s-]+(?:${times})(?!\\p{L})`, "iu").test(unit)) return false;
+  // "1 lot-three days", "1 lot -three days".
+  if (new RegExp(`-(?:${inWords})[\\s-]+(?:${times})(?!\\p{L})`, "iu").test(unit)) return false;
+  // "6 m-three m", but not "2 twenty-two-metre".
+  if (new RegExp(`(?<!^(?:${counts}))-(?:${counts})(?:-(?:${counts}))*[\\s-]+(?:m|met(?:re|er)s?|sqm)$`, "iu").test(unit)) return false;
   // "one way trips" is read as "one-way trips", and "half days" as "half-days": only before a word that makes one thing with the
   // number. Before any other word the number word is a second number: "half mtr length", "three men on site". Words that are
   // also counted themselves are left out: "three man days", "five part time crew".
