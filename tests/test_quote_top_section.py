@@ -10,6 +10,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from scripts import quote_line_refusal
+from tests.quote_template_support import standard_in_calibri_13
 from tests.test_quote_template_render import (
     A, BUNDLED_LAYOUT, M, STANDARD_RAW, XDR, quote, qt, render, synthetic_brief, synthetic_lines, workbook_summary,
 )
@@ -27,9 +28,10 @@ TRUE_BOLD_WIDTHS = {
     "Arial": {" ": 569, "A": 1479, "B": 1479, "D": 1479, "E": 1366, "F": 1251, "G": 1593, "H": 1479, "I": 569, "M": 1706, "N": 1479,
               "O": 1593, "R": 1479, "S": 1366, "T": 1251, "U": 1479, "W": 1933},
 }
-# Points between column A's left edge and the company details in Standard, less the cell's own margin, where its columns print narrowest.
+# Points between column A's left edge and the company details in the earlier Standard, less the cell's own margin, where its columns print narrowest.
 CALIBRI_13_ROOM = 657
 ARIAL_13_ROOM = 715
+STANDARD_ROOM = 101.875 * 5.25 - 6  # The built-in Standard's columns A to F; its sheet font's digit is 7 pixels wide at 96 dpi.
 
 
 def true_width(text, font, size):
@@ -162,7 +164,7 @@ class LongLinesTest(unittest.TestCase):
     def test_no_row_of_a_name_in_capitals_is_wider_than_the_room_beside_the_company_details(self):
         """Capitals, and bold ones all the more, are wider than small letters: a name in capitals ran 15 mm into the details."""
         for font, size, room in (("Calibri", 13, CALIBRI_13_ROOM), ("Arial", 13, ARIAL_13_ROOM)):
-            definition = copy.deepcopy(STANDARD_RAW)
+            definition = standard_in_calibri_13()
             definition["theme"].update(font=font, size_pt=size)
             if font == "Arial":
                 definition["page"].update(first_page_rows=50, page_rows=50)  # its columns print wider, so a page holds fewer rows
@@ -177,12 +179,13 @@ class LongLinesTest(unittest.TestCase):
                     self.assertLessEqual(true_width(text.rstrip(), font, size), room, text)
 
     def test_a_name_that_just_fits_in_capitals_stays_on_one_row(self):
-        name = CAPITAL_NAME[:88]
-        self.assertGreater(true_width(name, "Calibri", 13), CALIBRI_13_ROOM * 0.97)
-        self.assertLessEqual(true_width(name, "Calibri", 13), CALIBRI_13_ROOM)
-        brief = synthetic_brief()
-        brief["client"]["name"] = name
-        self.assertEqual(top_section(brief).rows_of(name, "1 Example Road"), [6, 7])
+        for name, room, standard in ((CAPITAL_NAME[:88], CALIBRI_13_ROOM, standard_in_calibri_13()), (CAPITAL_NAME[:70], STANDARD_ROOM, STANDARD_RAW)):
+            with self.subTest(letters=len(name)):
+                self.assertGreater(true_width(name, "Calibri", 13), room * 0.97)
+                self.assertLessEqual(true_width(name, "Calibri", 13), room)
+                brief = synthetic_brief()
+                brief["client"]["name"] = name
+                self.assertEqual(top_section(brief, standard).rows_of(name, "1 Example Road"), [6, 7])
 
     def test_a_name_that_starts_above_the_company_details_ends_beside_them_too(self):
         """Its first row has the whole page, its next ones only the room up to the details: no row is wider than that."""

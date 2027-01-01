@@ -311,6 +311,10 @@ def read_xlsx_cells(path: str) -> dict:
     return {"columns": columns, "formulas": formulas, "places": places}
 
 
+# Share of a line's height. Measured: a space prints up to 0.31 of it, and Standard's closest headings stand 0.47 apart.
+FIELD_GAP = 0.4
+
+
 class PrintedLine:
     """One printed line of a PDF page: its characters with their left and right edges, in points."""
 
@@ -331,12 +335,12 @@ class PrintedLine:
         return text
 
     def fields(self, left: float = float("-inf")) -> list[tuple[float, float, str]]:
-        """The line's separate pieces (left, right, words) from left: a gap wider than a few spaces ends one."""
+        """The line's separate pieces (left, right, words) from left: a gap wider than a space ends one."""
         pieces: list[list[float]] = []
         for start, stop, _char in self.in_order():
             if start < left:
                 continue
-            if pieces and start - pieces[-1][1] <= 0.7 * self.height:
+            if pieces and start - pieces[-1][1] <= FIELD_GAP * self.height:
                 pieces[-1][1] = max(stop, pieces[-1][1])
             else:
                 pieces.append([start, stop])

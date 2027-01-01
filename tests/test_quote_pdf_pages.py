@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import generate_quote as quote  # noqa: E402
 import quote_template as qt  # noqa: E402
 import quote_template_preview as preview  # noqa: E402
+from tests.quote_template_support import in_calibri_13, standard_in_calibri_13  # noqa: E402
 
 M = quote.NS_MAIN
 BUNDLED_LAYOUT = ROOT / "templates" / "quote-layout" / "quotation-layout.xlsx"
@@ -51,8 +52,8 @@ def made_up_brief(terms=2, notes=1, words=3, **updates):
 
 
 def admin_template(page=None, theme=None, widths=None, logo=None, columns=None):
-    """The Standard template as an admin might change it, with as many rows a page as the reader accepts."""
-    definition = copy.deepcopy(qt.load_standard_quote_template())
+    """The earlier Standard as an admin might have changed it, with as many rows a page as the reader accepts."""
+    definition = qt.read_quote_template(standard_in_calibri_13())
     page = dict(page or {})
     definition["page"]["margins_mm"].update(page.pop("margins_mm", {}))
     definition["page"].update(page)
@@ -120,7 +121,8 @@ def markers(text):
 )
 class QuotePdfPagesTest(unittest.TestCase):
     def print_quote(self, layout, brief, lines):
-        """Write and print one quote, check every page against the workbook and return its zoom and page count."""
+        """Write and print one quote, check every page against the workbook and return its zoom and page count. Two items
+        on page 1 give the zoom; with one it is None."""
         import pypdfium2 as pdfium
 
         work = tempfile.TemporaryDirectory()
@@ -183,6 +185,8 @@ class QuotePdfPagesTest(unittest.TestCase):
 
         # Every item sits where the workbook's row heights put it, at one zoom for the whole quote.
         first = [place for (number, _), place in positions.items() if number == 0]
+        if len(first) < 2:
+            return None, len(workbook.pages)
         zoom = (first[-1][1] - first[0][1]) / (first[-1][0] - first[0][0])
         base = first[0][1] - zoom * first[0][0]
         for (number, item), (offset, printed) in positions.items():
@@ -224,15 +228,39 @@ class QuotePdfPagesTest(unittest.TestCase):
 
     def test_standard_template_quotes_keep_their_rows_and_size(self):
         seen = set()
-        for rows, sections, terms in ((3, 1, 0), (12, 3, 2), (33, 10, 2), (60, 12, 2), (130, 10, 2)):
+        for rows, sections, terms in ((1, 1, 0), (12, 3, 2), (20, 5, 2), (33, 10, 2), (130, 10, 2)):
             with self.subTest(rows=rows, sections=sections):
                 zoom, pages = self.print_quote(
                     qt.load_standard_quote_template(), made_up_brief(terms=terms, notes=min(terms, 1)), made_up_lines(rows, sections),
                 )
                 seen.add(pages)
-                # Fit to width prints Standard at 59 %; its pages hold their rows, so nothing shrinks it.
-                self.assertAlmostEqual(zoom, 0.59, delta=0.005)
+                # Fit to width prints Standard at 70 %, as it does the bundled workbook; its pages hold their rows, so nothing shrinks it.
+                if rows > 1:
+                    self.assertAlmostEqual(zoom, 0.70, delta=0.005)
         self.assertTrue({1, 2, 3, 4} <= seen and max(seen) > 4, seen)
+
+    def test_a_saved_copy_of_the_earlier_standard_keeps_its_size(self):
+        zoom, _ = self.print_quote(standard_in_calibri_13(), made_up_brief(), made_up_lines(33, 10))
+        self.assertAlmostEqual(zoom, 0.59, delta=0.005)
+
+    def test_no_word_of_a_description_prints_under_its_amount(self):
+        """A description in capitals, or in an item table with larger type of its own, lost its last letters beside the amount."""
+        capitals = "SUPPLY AND INSTALLATION OF MAIN BACK WALL WITH WOODEN FRAME WORKS AND WHITE MATT LAMINATE FINISH"
+        larger = in_calibri_13(lambda definition: next(
+            block for block in definition["blocks"] if block["type"] == "item_table").update(style={"size_pt": 16}))
+        for name, layout in (("standard", qt.load_standard_quote_template()), ("a saved template with larger type", larger)):
+            lines = made_up_lines(4, 1, capitals)
+            lines[3].amount, lines[3].display_price, lines[3].unit_price_override = None, "Price to be discussed", None
+            with self.subTest(template=name):
+                self.print_quote(layout, made_up_brief(), lines)  # every line of the workbook is in the PDF
+                printed = [word for word, _ in self.first_page_words]
+                for word in set(capitals.split()):
+                    self.assertEqual(printed.count(word), capitals.split().count(word) * len(lines), word)
+                for amount in ("100.00", "101.00", "102.00", "Price"):
+                    left, bottom, _, top = self.first_page_place(amount)
+                    beside = [place for _, place in self.first_page_words if place[1] < (bottom + top) / 2 < place[3] and place[0] < left]
+                    self.assertGreater(len(beside), 4, amount)
+                    self.assertLess(max(place[2] for place in beside), left, f"a word runs into {amount}")
 
     def test_a_square_logo_and_long_client_lines_stay_apart_on_paper(self):
         """The logo's 18.1 mm box ends 2.9 mm below the start of the first Header details line, and a square logo filled it; a
@@ -298,7 +326,7 @@ class QuotePdfPagesTest(unittest.TestCase):
 
 def narrow_number_template():
     """Every number of the quote stands in a column 4 wide, the narrowest the reader takes."""
-    definition = copy.deepcopy(qt.load_standard_quote_template())
+    definition = standard_in_calibri_13()
     definition["grid"]["columns"] = [{"width": width} for width in (4, 40, 4, 4, 12, 40)]
     definition["page"].update(first_page_rows=45, page_rows=45)
     logo = next(block for block in definition["blocks"] if block["type"] == "logo")
@@ -395,9 +423,9 @@ class PdfConversionCopyTest(unittest.TestCase):
     def test_only_the_page_count_changes(self):
         original, copied, excel_pages = self.sheet_parts()
         pages = len(original.findall(f"{M}rowBreaks/{M}brk")) + 1
-        self.assertEqual(pages, 4)
-        self.assertEqual(copied.find(f"{M}pageSetup").get("fitToHeight"), "4")
-        self.assertEqual(excel_pages, 4)
+        self.assertEqual(pages, 5)
+        self.assertEqual(copied.find(f"{M}pageSetup").get("fitToHeight"), "5")
+        self.assertEqual(excel_pages, 5)
         copied.find(f"{M}pageSetup").set("fitToHeight", "0")
         self.assertEqual(ET.tostring(copied), ET.tostring(original))
 

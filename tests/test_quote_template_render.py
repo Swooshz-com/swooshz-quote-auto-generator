@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import generate_quote as quote  # noqa: E402
 import quote_template as qt  # noqa: E402
+from tests.quote_template_support import standard_in_calibri_13  # noqa: E402
 
 M = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 XDR = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
@@ -295,8 +296,9 @@ def custom_template():
 
 
 def standard_with_theme(font, size, rows, logo_width_mm):
-    """Standard in another theme font with both page lengths at `rows` and the logo `logo_width_mm` wide."""
-    definition = copy.deepcopy(STANDARD_RAW)
+    """The earlier Standard in another theme font, which all its text but the smallest follows, with both page lengths at
+    `rows` and the logo `logo_width_mm` wide."""
+    definition = standard_in_calibri_13()
     definition["theme"].update({"font": font, "size_pt": size})
     definition["page"].update({"first_page_rows": rows, "page_rows": rows})
     next(block for block in definition["blocks"] if block["type"] == "logo")["logo"]["width_mm"] = logo_width_mm
@@ -427,7 +429,8 @@ def item_rows(summary, prefix="Printed panel"):
 class StandardTemplateEquivalenceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.standard = qt.load_standard_quote_template()
+        # The bundled workbook's own grid, pages and text sizes; the built-in Standard differs from it only as named there.
+        cls.standard = qt.read_quote_template(standard_in_calibri_13())
         cls.grid_columns = len(cls.standard["grid"]["columns"])
         cls.legacy = {}
         cls.legacy_details = {}
@@ -820,8 +823,8 @@ class TemplateRenderTest(unittest.TestCase):
 
 
 def narrow_company_column(box, **theme):
-    """Standard with the company details column (I) narrowed to 8 width units and the given box."""
-    definition = copy.deepcopy(qt.load_standard_quote_template())
+    """The earlier Standard with the company details column (I) narrowed to 8 width units and the given box."""
+    definition = standard_in_calibri_13()
     definition["grid"]["columns"][8]["width"] = 8
     definition["page"].update({"first_page_rows": 41, "page_rows": 41})
     definition["theme"].update(theme)
@@ -909,8 +912,14 @@ class LogoFitTest(unittest.TestCase):
         self.assertEqual(caught.exception.path, "blocks[0].logo.width_mm")
         self.assertIn("(at most 39.1 mm)", caught.exception.message)
         qt.read_quote_template(standard_with_theme("Calibri", 9, 42, 39.1))
-        # Standard itself keeps its logo: at Calibri 13 column I is placed at 193 px (51.1 mm).
-        qt.load_standard_quote_template()
+        # At Calibri 13 column I is placed at 193 px (51.1 mm); the built-in Standard has a wider one for its Calibri 11,
+        # 181 px (47.9 mm), for the same logo.
+        qt.read_quote_template(standard_in_calibri_13())
+        standard = copy.deepcopy(STANDARD_RAW)
+        standard["blocks"][0]["logo"]["width_mm"] = 48
+        with self.assertRaises(qt.QuoteTemplateError) as caught:
+            qt.read_quote_template(standard)
+        self.assertIn("(at most 47.8 mm)", caught.exception.message)
 
     def test_a_right_aligned_wide_logo_stays_inside_column_i(self):
         definition = standard_with_theme("Calibri", 9, 42, 39)
@@ -1039,7 +1048,7 @@ class LogoAboveTextTest(unittest.TestCase):
             with self.subTest(logo=f"{width}x{height}"):
                 logos, _ = self.logos(STANDARD_RAW, width, height, 45)
                 self.assertEqual({wide for _, _, wide in logos}, {round(47.8 * EMU_PER_MM)})
-                self.assertEqual(len(logos), 4)
+                self.assertEqual(len(logos), 5)
 
     def test_a_blank_first_header_line_leaves_the_logo_its_room(self):
         logos, _ = self.logos(STANDARD_RAW, 250, 100, 45, header_lines=["", "1 Example Way"])
@@ -1067,7 +1076,7 @@ class LogoAboveTextTest(unittest.TestCase):
     def test_every_page_of_standard_shows_a_square_logo_as_large_as_the_space_above_the_details(self):
         logos, _ = self.logos(STANDARD_RAW, 100, 100, 45)
         self.assertEqual({bottom - top for top, bottom, _ in logos}, {2 * self.ROW_EMU + round(2.01 * EMU_PER_MM)})
-        self.assertEqual(len(logos), 4)
+        self.assertEqual(len(logos), 5)
 
 
 class QuantityColumnTest(unittest.TestCase):
@@ -1121,9 +1130,9 @@ class QuantityColumnTest(unittest.TestCase):
 class NumberRoomTest(unittest.TestCase):
     """A number that its column has no room for is set to shrink to fit; every other cell keeps its own style (#167)."""
 
-    def shrunk(self, narrow=None, **brief):
-        """What the cells set to shrink hold in a Standard quote whose column `narrow` is 4 wide."""
-        definition = copy.deepcopy(STANDARD_RAW)
+    def shrunk(self, narrow=None, standard=None, **brief):
+        """What the cells set to shrink hold in a quote on the earlier Standard whose column `narrow` is 4 wide."""
+        definition = copy.deepcopy(standard or standard_in_calibri_13())
         columns = definition["grid"]["columns"]
         if narrow:
             columns[3]["width"] += columns[narrow - 1]["width"] - 4  # an empty column, so the page keeps its size
@@ -1143,7 +1152,8 @@ class NumberRoomTest(unittest.TestCase):
 
     def test_only_the_numbers_without_room_shrink(self):
         terms = [f"Term {number}" for number in range(1, 11)]
-        self.assertEqual(self.shrunk(payment_terms=terms), set(), "Standard has room for all of them")
+        for standard in (STANDARD_RAW, standard_in_calibri_13()):
+            self.assertEqual(self.shrunk(standard=standard, payment_terms=terms), set(), "Standard has room for all of them")
         self.assertEqual(self.shrunk(1, payment_terms=terms), {"10.00"}, "the tenth is the first term's number too wide")
         amount = next(
             column["col"] for block in STANDARD_RAW["blocks"] if block["type"] == "item_table"
@@ -1196,20 +1206,21 @@ class PrintedRowFitTest(unittest.TestCase):
         # Owner UAT, 26 Nov (#167): with Excel margins other than Normal, a page of the quote held a single
         # row. The page breaks are written into the file, and Excel keeps fitting the sheet to one page wide
         # when someone picks another margin preset, so Standard's rows must still fit at those margins:
-        # Normal 62 and Wide 65 rows at the 61 a page needs (Narrow, 0.25 in at the sides, prints larger
-        # and holds 55; not covered).
-        standard = qt.load_standard_quote_template()
+        # Normal 51 and Wide 53 rows at the 49 a page needs; the earlier Standard 62 and 65 at its 61 (Narrow,
+        # 0.25 in at the sides, prints larger and holds fewer; not covered).
         inch = 25.4
         presets = {
             "Normal": {"top": 0.75, "bottom": 0.75, "left": 0.7, "right": 0.7, "header": 0.3, "footer": 0.3},
             "Wide": {"top": 1, "bottom": 1, "left": 1, "right": 1, "header": 0.5, "footer": 0.5},
         }
-        needed = max(standard["page"]["first_page_rows"], standard["page"]["page_rows"])
-        for name, margins in presets.items():
-            page = {**standard["page"], "margins_mm": {key: value * inch for key, value in margins.items()}}
-            with self.subTest(margins=name):
-                self.assertGreaterEqual(qt.printable_rows_per_page(page, standard["grid"], standard["theme"]), needed)
-                qt.read_quote_template({**standard, "page": page})
+        for definition in (STANDARD_RAW, standard_in_calibri_13()):
+            standard = qt.read_quote_template(definition)
+            needed = max(standard["page"]["first_page_rows"], standard["page"]["page_rows"])
+            for name, margins in presets.items():
+                page = {**standard["page"], "margins_mm": {key: value * inch for key, value in margins.items()}}
+                with self.subTest(margins=name, rows=needed):
+                    self.assertGreaterEqual(qt.printable_rows_per_page(page, standard["grid"], standard["theme"]), needed)
+                    qt.read_quote_template({**standard, "page": page})
 
     def test_a_small_font_at_full_size_keeps_a_row_spare(self):
         # Calibri 7 prints the custom layout's 104 units at 100 %: 44 rows of 16 pt; with 19 mm margins
@@ -1248,7 +1259,7 @@ class PrintedRowFitTest(unittest.TestCase):
         # sheet needing under 13 % is refused. Standard's 7 visible columns at 60 units on a 130 mm wide
         # page: Arial 20 (11 pt a unit) needs 8 %; Calibri 7 (3.4 pt) needs 26 %.
         def wide(font, size):
-            definition = copy.deepcopy(STANDARD_RAW)
+            definition = standard_in_calibri_13()
             definition["theme"].update({"font": font, "size_pt": size})
             definition["page"]["margins_mm"].update({"left": 40, "right": 40})
             for column in definition["grid"]["columns"]:

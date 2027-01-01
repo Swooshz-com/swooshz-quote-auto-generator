@@ -789,5 +789,5 @@ def quote_template_fingerprint(definition: dict[str, Any]) -> str:
 
 
 def load_standard_quote_template() -> dict[str, Any]:
-    """The built-in read-only Standard template that mirrors the bundled quotation layout."""
+    """The built-in read-only Standard template that follows the bundled quotation layout."""
     return read_quote_template(STANDARD_TEMPLATE_PATH.read_bytes())

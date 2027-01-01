@@ -64,7 +64,7 @@ export class StaffsApp {
     // Their default template is no copy of Standard: it has a unit column in place of a quantity, and a description so narrow
     // that the service row "Lump sum for project management" takes two lines.
     const definition = { ...structuredClone(templates[0].definition), name: "Planted template" };
-    [definition.grid.columns[2].width, definition.page.first_page_rows, definition.page.page_rows] = [32, 48, 50];
+    [definition.grid.columns[2].width, definition.page.first_page_rows, definition.page.page_rows] = [32, 42, 42];
     const table = definition.blocks.find(({ type }) => type === "item_table");
     table.columns = table.columns.filter(({ key }) => key !== "quantity");
     table.columns.find(({ key }) => key === "description").span = 1;

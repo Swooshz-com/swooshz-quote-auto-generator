@@ -307,9 +307,9 @@ const scenarios = {
         [LIGHTING, "nos. synthetic spotlight 6 inch", "5 nos", "12.35", "61.75"],
         MANAGEMENT, WASTE,
       ];
-      await flow.checkQuote({ rows: rows(["-", "Price to be discussed"]), subtotal: "740.96", tax: "66.69", total: "807.65", later: 2, details: DETAILS, pages: 2 });
+      await flow.checkQuote({ rows: rows(["-", "Price to be discussed"]), subtotal: "740.96", tax: "66.69", total: "807.65", later: 2, details: DETAILS, pages: 2, tablePages: 2 });
       await flow.typePrice("Outdoor flagpole with base", "1234.56");
-      const priced = { rows: rows(["1,234.56", "1,234.56"]), subtotal: "1,975.52", tax: "177.80", total: "2,153.32", later: 1, details: DETAILS, pages: 2 };
+      const priced = { rows: rows(["1,234.56", "1,234.56"]), subtotal: "1,975.52", tax: "177.80", total: "2,153.32", later: 1, details: DETAILS, pages: 2, tablePages: 2 };
       await flow.checkQuote(priced);
       const quoteId = await flow.quoteId();
       await flow.toDashboard();
@@ -770,7 +770,7 @@ const scenarios = {
     },
   },
 
-  // A long quote of three pages: its price table runs over two, its totals are on the third, and both files hold them all.
+  // A long quote of four pages: its price table runs over three, its totals are on the fourth, and both files hold them all.
   "several-pages": {
     seconds: 26,
     draft: cannedDraft(longLines.map(({ section, words, quantity, unit, keyword }, index) => ({ id: "line-" + index, section, text: words, quantity, unit, keyword }))),
@@ -782,7 +782,7 @@ const scenarios = {
       await flow.confirmPricing();
       await flow.checkQuote({
         rows: [...longLines.map(({ section, words, quantity, unit, price, amount }) => [section, words, `${quantity} ${unit}`, price, amount]), MANAGEMENT, WASTE],
-        subtotal: "9,999.68", tax: "899.97", total: "10,899.65", details: DETAILS, pages: 3, tablePages: 2,
+        subtotal: "9,999.68", tax: "899.97", total: "10,899.65", details: DETAILS, pages: 4, tablePages: 3,
       });
     },
   },
