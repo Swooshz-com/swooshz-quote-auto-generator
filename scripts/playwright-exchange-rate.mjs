@@ -222,6 +222,8 @@ const parts = {
     };
     const dashboardIsHeld = async (when) => {
       await page.locator("#backToDashboardButton").click();
+      // Leaving drops what is picked, so that is asked first (#209).
+      await page.locator("#confirmResetDraftButton").click({ timeout: 15000 });
       await page.waitForFunction(() => !appIsBusy() && (state.activeAppView === "dashboard" || !elements.excelGeneratingModal.hidden), null, { timeout: 60000 });
       const words = await page.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingModal.innerText.replace(/\s+/g, " ")));
       assert(words.includes(RATE_IS_FOR_THE_PICKED), "leaving for the Dashboard does not say what to do " + when, words);

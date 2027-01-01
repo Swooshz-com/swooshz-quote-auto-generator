@@ -4519,7 +4519,7 @@ function syncQuoteCommercialContextPills() {}
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage",
   "hasOwnValue", "hasMeaningfulQuoteDetailValue", "normalizeTaxLabel", "normalizeTaxRate", "taxRatePercentText", "commercialTaxRateOrNull",
   "normalizeCurrencyLabel", "isStandardCurrencyCode", "normalizedCustomCurrencyInput", "customCurrencyInputIsValid",
   "setQuoteCurrencyControls", "syncQuoteCurrencyCustomInput", "quoteCurrencyControlValue", "emptyQuoteCommercialTouched",
@@ -27253,7 +27253,7 @@ function queueQuoteSessionDraftStateSave() { saved = true; }
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "revisionNumber",
   "markOutputRowsDirty",
   "emptyQuoteCommercialTouched",
@@ -27380,7 +27380,7 @@ function linesValue(value) { return Array.isArray(value) ? value.join("\n") : St
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27615,7 +27615,7 @@ function setInputValue(element, value = "") { if (element) element.value = Strin
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27809,7 +27809,7 @@ function setInputValue(element, value = "") { if (element) element.value = Strin
 // No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
 function pendingPricingReferenceSelectionChanged() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -28066,7 +28066,7 @@ function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 function updateSidePanelNav() {}
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -29644,9 +29644,9 @@ const pricingReferenceShouldWarnBeforeUnload = () => false;
 // What a kept analysis was started with (#209) has its own tests (KeptAnalysisInputsTest, tests.test_analysis_recovery_browser);
 // here the files and details stay the same.
 const analysisInputSignature = () => "synthetic-analysis-inputs";
-if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "workLostByLeaving", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "quoteIsSavedToLeave", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
+if (scenario.kind === "dashboard-failure") required.push("returnToDashboard", "workLostByLeaving", "keptQuoteIsOnDashboard", "untakenPricingReference", "pendingPricingReferenceSelectionChanged", "pendingPricingReferenceSelection", "pricingReferenceChoiceIsOwed", "pickedPricingReference", "pricingReferenceFromSelectionValue", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "quoteIsSavedToLeave", "restoredQuoteSessionHasChanged", "handleTopbarBrandClick", "setDashboardLoadingState", "showDashboard", "loadQuoteDashboard", "appIsBusy");
 if (scenario.kind === "excel") { constantNames.push(); required.push("signInIsBeingRecovered", "downloadCurrentExcelFile", "sessionAllowsDownload", "downloadFileIsFresh", "pdfFileIsFresh", "quoteSessionHasFreshOutputExports", "markOutputRowsDirty", "revisionNumber", "setDownloadFiles", "pollJob", "isInterruptedJobPoll", "handleInterruptedJobPoll", "postCommitProjectionWarningFrom", "postCommitProjectionWarningMessage", "handleGeneratedExportReadyAction", "downloadSavedFile", "fetchFile", "downloadBlobFile", "filenameFromContentDisposition"); }
-if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "workLostByLeaving", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "quoteIsSavedToLeave", "restoredQuoteSessionHasChanged");
+if (scenario.kind === "dashboard-order") required.push("returnToDashboard", "workLostByLeaving", "keptQuoteIsOnDashboard", "untakenPricingReference", "pendingPricingReferenceSelectionChanged", "pendingPricingReferenceSelection", "pricingReferenceChoiceIsOwed", "pickedPricingReference", "pricingReferenceFromSelectionValue", "askToLeaveQuote", "reMessageIsTyped", "saveQuoteBeforeLeaving", "quoteIsSavedToLeave", "restoredQuoteSessionHasChanged");
 // Optional only so the SAME regression executes against the unchanged baseline.
 for (const name of ["heldBecause", "quoteSessionSaveFailureFrom", "safeQuoteSessionErrorReference", "validQuoteDraftVersion",
   "validPricingLedgerReceipt", "unchangedDraftLedgerMatches", "requireQuoteDraftReopen", "acknowledgeGeneratedQuoteDraft", "generationFailureMessages", "rememberPricingSelectionAcknowledgement",

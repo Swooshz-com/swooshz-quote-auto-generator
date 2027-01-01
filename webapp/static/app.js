@@ -3284,6 +3284,12 @@ function pickedPricingReference() {
   return pricingReferenceId && source ? pricingReferenceFromSelectionValue(`${source}::${pricingReferenceId}`) : null;
 }
 
+// The same while it is not the quote's: another one than the quote has, or any while a choice is owed. No save holds it, so it goes
+// with the page's quote.
+function untakenPricingReference() {
+  return pendingPricingReferenceSelectionChanged() || pricingReferenceChoiceIsOwed() ? pickedPricingReference() : null;
+}
+
 // What the list shows as chosen: what staff picked until Next takes it, else the quote's own reference, or none while a
 // choice is owed.
 function shownPricingReferenceValue() {
@@ -3424,6 +3430,8 @@ let committedOutputCurrency = "";
 let activeOutputEditor = null;
 let browserRecoveryEpoch = 0;
 let authenticationRecoveryPromise = null;
+// The sign-in recovery that runs now says it when this page has to stay.
+let signInMessageIsWanted = false;
 let blockedOutputDraftSaveOptions = null;
 const outputRowIdentities = new WeakMap();
 
@@ -4443,7 +4451,7 @@ function exchangeRateKey() {
 // The two currencies on the screen, which the rate box is for. They are not the quote's yet while Next has not taken the
 // pricing reference staff picked, or while a custom currency has no three letters.
 function shownExchangeRateKey() {
-  const picked = pendingPricingReferenceSelectionChanged() || pricingReferenceChoiceIsOwed() ? pickedPricingReference() : null;
+  const picked = untakenPricingReference();
   const pricesIn = picked ? normalizeCurrencyLabel(picked.currency) : quotePricesCurrency();
   // The quote goes to the picked one's currency with it, except one staff chose (takePricingReferenceCurrency).
   return `${pricesIn} ${picked && !quoteCommercialFieldIsTouched("quoteCurrency") ? pricesIn : quoteCurrencyControlValue()}`;
@@ -5442,7 +5450,8 @@ class BrowserTabRecovery {
   // isHeldQuote(record, tabId): the quote record holds work its quote lacks; the idle clean-up keeps it.
   // isHalfDone(scope): this page holds something under that sign-in that no record has.
   // onSignIn(scope): a page of this browser opened under this sign-in's scope. onSignOut(scope): one signed out of it.
-  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, isHalfDone = () => false, onSignIn = () => {}, onSignOut = () => {}, windowRef = window, now = () => Date.now() }) {
+  // onSignOutStep(tabId, step): that tab's Logout has "started", "failed" or "signed out".
+  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, isHalfDone = () => false, onSignIn = () => {}, onSignOut = () => {}, onSignOutStep = () => {}, windowRef = window, now = () => Date.now() }) {
     this.recordKeys = recordKeys;
     this.legacyKeys = legacyKeys;
     this.quoteRecordKey = quoteRecordKey;
@@ -5451,6 +5460,7 @@ class BrowserTabRecovery {
     this.isHalfDone = isHalfDone;
     this.onSignIn = onSignIn;
     this.onSignOut = onSignOut;
+    this.onSignOutStep = onSignOutStep;
     this.window = windowRef;
     this.now = now;
     this.tabId = "";
@@ -5736,6 +5746,7 @@ class BrowserTabRecovery {
       this.channel.onmessage = (event) => {
         const message = event.data;
         if (message?.type === "signed-in" && typeof message.scope === "string") this.onSignIn(message.scope);
+        if (message?.type === "sign-out-step" && typeof message.from === "string") this.onSignOutStep(message.from, message.step);
         if (message?.type === "signed-out" && typeof message.scope === "string") this.onSignOut(message.scope);
         if (message?.type === "tab-probe" && message.id === this.tabId && typeof message.nonce === "string") {
           this.channel.postMessage({ type: "tab-live", id: this.tabId, nonce: message.nonce });
@@ -5756,7 +5767,12 @@ class BrowserTabRecovery {
   }
 
   announceSignOut(scope) {
+    this.announceSignOutStep("signed out");
     this.announce({ type: "signed-out", scope });
+  }
+
+  announceSignOutStep(step) {
+    this.announce({ type: "sign-out-step", from: this.tabId, step });
   }
 
   announce(message) {
@@ -5915,59 +5931,87 @@ const browserTabRecovery = new BrowserTabRecovery({
   onSignOut: (scope) => {
     if (scope && scope === currentBrowserRecoveryScope()) signInElsewhere.signedOut();
   },
+  // Whoever it was: a sign-out clears this browser's copies under every window.
+  onSignOutStep: (tabId, step) => (step === "started" ? signOutsElsewhere.started(tabId) : signOutsElsewhere.ended(tabId, step)),
 });
 
 // What this window does when another window of this browser signs out, or the same person signs in again there (#209): it
-// asks who is signed in until the server says. Each word of the other windows ends the question about the one before, so a
+// asks who is signed in until it leaves or goes on. Each word of the other windows ends the question about the one before, so a
 // window never asks two at once, and an answer that comes after a newer word is not taken.
 class SignInElsewhere {
-  // The wait before each further question. It grows, as a server that is down has every open window asking.
+  // The wait before each further question. It grows, as a server that is down has every open window asking, and so has a
+  // browser without room for their copies.
   static ASK_AGAIN_MS = [3000, 6000, 12000, 30000];
 
   constructor() {
     this.words = 0;
+    // The word whose question goes on now, or 0.
+    this.asking = 0;
+    this.heardSignOut = false;
   }
 
-  // Whether this is still the last word, on a page that stays.
   newWord() {
     this.words += 1;
-    const word = this.words;
-    return () => word === this.words && !state.isPageUnloading;
+    return this.words;
   }
 
-  // What session() says once it has an answer, or "" when isCurrent ended the question. Nothing is asked while waits().
-  async whoIsSignedIn(isCurrent, waits = () => false) {
+  // Asks who is signed in until this page leaves, which an answer makes it do by itself, or goes on: the same person is signed
+  // in. Whatever keeps a signed-out page here, such as no room for its copy, it is asked again after a wait. Once signed out,
+  // nothing is asked while something here is half done. after: how many questions the first one counts as.
+  async ask(word, { after = 0 } = {}) {
     const { ASK_AGAIN_MS } = SignInElsewhere;
-    for (let asked = 0; isCurrent();) {
-      const waiting = waits();
-      if (!waiting) {
-        const now = await logout.session({ isCurrent });
-        if (now) return now;
+    const isCurrent = () => word === this.words && !state.isPageUnloading;
+    const pause = (asked) => delay(ASK_AGAIN_MS[Math.min(asked, ASK_AGAIN_MS.length) - 1]);
+    let isOut = state.signedOutElsewhere;
+    this.asking = word;
+    try {
+      if (after) await pause(after);
+      for (let asked = after; isCurrent();) {
+        if (state.isSigningOut || (isOut && entryIsHalfDone())) {
+          await pause(1);
+          continue;
+        }
+        const now = await logout.session({ isCurrent, unasked: true });
+        if (now === "signed in") this.goOn();
+        if (now === "signed in" || now === "somebody else") return;
+        isOut ||= now === "signed out";
         asked += 1;
+        await pause(asked);
       }
-      await delay(ASK_AGAIN_MS[waiting ? 0 : Math.min(asked, ASK_AGAIN_MS.length) - 1]);
+    } finally {
+      if (this.asking === word) this.asking = 0;
     }
-    return "";
   }
 
-  // The answer takes this page to the Signed out page, once nothing here is half done. Something started between the question
-  // and its answer keeps the page here, so it is asked again once that is done.
+  // The answer takes this page to the Signed out page, once nothing here is half done.
   async signedOut() {
-    const isCurrent = this.newWord();
+    this.heardSignOut = true;
     state.signedOutElsewhere = true;
-    while (await this.whoIsSignedIn(isCurrent, entryIsHalfDone) === "signed out" && entryIsHalfDone());
+    await this.ask(this.newWord());
   }
 
-  // Nothing here still says that nobody is signed in: Logout's Cancel stays on the quote, and a window that stayed open with
-  // something half done sends again, which a request refused while signed out had stopped. What was changed meanwhile is saved.
+  // Nothing here still says that nobody is signed in: Logout's Cancel stays on the quote, and a request refused while signed out
+  // no longer stops this page (goOn).
   async signedIn() {
-    const isCurrent = this.newWord();
+    const word = this.newWord();
     state.signedOutElsewhere = false;
     state.signInEndedAtLogout = false;
     // A request refused just now may still be finding out whether this page can go to the sign-in.
     await authenticationRecoveryPromise;
-    if (!state.authenticationRecoveryRequested || state.isSigningOut) return;
-    if (await this.whoIsSignedIn(isCurrent) !== "signed in") return;
+    if (state.authenticationRecoveryRequested && word === this.words) await this.ask(word);
+  }
+
+  // A request was refused and this page is still here. One that heard of a sign-out asks by itself from now on, as the refusal may
+  // be older than the same person's new sign-in. An ended sign-in that no other window had a part in waits for staff.
+  refused() {
+    if (this.asking === this.words && this.asking || !(this.heardSignOut || state.signedOutElsewhere)) return;
+    void this.ask(this.newWord(), { after: 1 });
+  }
+
+  // The same person is signed in: a window that stayed open with something half done sends again, which a request refused while
+  // signed out had stopped. What was changed meanwhile is saved.
+  goOn() {
+    if (!state.authenticationRecoveryRequested) return;
     state.authenticationRecoveryRequested = false;
     renderMessages([], "", { source: "sign_in" });
     if (logout.quoteIsUnsent()) queueQuoteSessionDraftStateSave();
@@ -5984,6 +6028,41 @@ class SignInElsewhere {
 }
 
 const signInElsewhere = new SignInElsewhere();
+
+// The Logouts that other windows of this browser say they have started, until each says how it ended (#209). The browser's lock
+// for it (Logout.LOCK) tells the same, but a window that stayed open over a Logout sees no lock that is taken after it.
+class SignOutsElsewhere {
+  constructor() {
+    // What ends the wait for each, by the tab it is in.
+    this.underWay = new Map();
+    // How each so far ended: "signed out", "failed", or "unknown".
+    this.ends = [];
+  }
+
+  // A window closed halfway never says the end, so its word counts for the longest time that a sign-out takes.
+  started(tabId) {
+    this.ended(tabId, "unknown");
+    const sign = {};
+    sign.end = new Promise((resolve) => { sign.ended = resolve; });
+    sign.timer = window.setTimeout(() => this.ended(tabId, "unknown"), Logout.ELSEWHERE_LIMIT_MS);
+    this.underWay.set(tabId, sign);
+  }
+
+  ended(tabId, how) {
+    const sign = this.underWay.get(tabId);
+    if (!sign) return;
+    window.clearTimeout(sign.timer);
+    this.underWay.delete(tabId);
+    this.ends.push(how);
+    sign.ended();
+  }
+
+  async settled() {
+    while (this.underWay.size) await Promise.all([...this.underWay.values()].map(({ end }) => end));
+  }
+}
+
+const signOutsElsewhere = new SignOutsElsewhere();
 
 // A stored quote copy that QuoteSaveConflict.held() would hold once restored.
 function recoveryRecordIsHeld(record) {
@@ -8439,12 +8518,12 @@ function showOlderRecoveryCopyHoldNotice() {
 }
 
 // The quote this tab kept is on the server as it is here, and nothing of it waits: no job, reply, half-typed entry or file,
-// and no save without an answer.
+// no save without an answer, and no pricing reference picked that Next has not taken.
 function keptQuoteIsSettled() {
   const version = state.pricingDraftVersion;
   return validQuoteDraftVersion(version) && recoveryCleanDraftVersion() === version && !ownQuoteSaves.unanswered()
     && !quoteSaveConflict.held() && !entryNotKept && !halfTypedReMessage.now() && !basisChatReplyWaits(state.basisChat, state.activeJob)
-    && !draftFileContents.listIsOwed();
+    && !draftFileContents.listIsOwed() && !untakenPricingReference();
 }
 
 function keptQuoteIsOnDashboard() {
@@ -21304,7 +21383,8 @@ const halfDoneMark = {
   },
 };
 
-async function recoverRequiredAuthentication(status, data = {}) {
+// unasked: this page's own question found it out (SignInElsewhere), not something staff did.
+async function recoverRequiredAuthentication(status, data = {}, { unasked = false } = {}) {
   if (status !== 401 || data?.status !== "auth_required") return false;
   if (state.isSigningOut || state.isRecoveryScopeTransitioning || state.isPageUnloading) return true;
   if (state.isAskingToLogOut) {
@@ -21312,6 +21392,9 @@ async function recoverRequiredAuthentication(status, data = {}) {
     state.signInEndedAtLogout = true;
     return true;
   }
+  // Each try of staff says that a sign-in is needed, also when they closed the last one's. This page's own say it once.
+  const asksAgain = unasked && state.authenticationRecoveryRequested;
+  signInMessageIsWanted ||= !asksAgain;
   if (authenticationRecoveryPromise) { await authenticationRecoveryPromise; return true; }
   // Keep the rejected-session write barrier after a blocked checkpoint, while
   // allowing local edits and an explicit retry through the existing Dashboard.
@@ -21342,6 +21425,8 @@ async function recoverRequiredAuthentication(status, data = {}) {
         && !state.quoteBasisSections.length && !state.activeJob && !activeOutputEditor && !state.browserRecoveryFileOperations
         && !["clientName", "projectTitle", "showName", "projectNumber"].some(name => String(elements[name]?.value || "").trim());
       if (cleanBoot) state.authenticationRecoveryBoot = true;
+      // The first time this page is about to leave. A page that stayed asks again and again, which takes nothing that staff are typing.
+      else if (asksAgain && entryIsOpen()) throw new Error("An entry is open.");
       else if (!state.isBooting && !appIsBusy()) keepOpenEntries();
       if (!cleanBoot && (state.isBooting || !scope || entryIsHalfDone() || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
       clearQuoteSessionDraftSaveTimer();
@@ -21381,13 +21466,14 @@ async function recoverRequiredAuthentication(status, data = {}) {
       window.location.assign(signedOutElsewhere ? "/signed-out" : "/login");
       return true;
     } catch (_error) {
-      if (isCurrent()) {
-        // Each try says it, also when staff closed the last one's.
+      if (isCurrent() && signInMessageIsWanted) {
         renderMessages([], "", { source: "sign_in" });
         renderMessages([withErrorCode("Sign in is required. Keep this page open, resolve pending edits or browser storage, then try Dashboard again.", "AUTH_REQUIRED")], "error", { source: "sign_in", anyView: true });
       }
+      if (isCurrent()) signInElsewhere.refused();
       return false;
     } finally {
+      signInMessageIsWanted = false;
       clearQuoteSessionDraftSaveTimer();
     }
   })();
@@ -21500,7 +21586,7 @@ async function getJson(url, options = {}) {
   }
 
   const data = await jsonFromResponse(response, options);
-  if (response.status === 401 && data?.status === "auth_required" && await recoverRequiredAuthentication(response.status, data)) return { ok: false, data, status: response.status };
+  if (response.status === 401 && data?.status === "auth_required" && await recoverRequiredAuthentication(response.status, data, options)) return { ok: false, data, status: response.status };
   await adoptServerQuoteCommercialReview(data, options);
   // A caller that expects a status (a lookup that may find nothing) handles it without an error log.
   if (!response.ok && response.status !== options.expectedStatus) {
@@ -22396,6 +22482,12 @@ function recoveryReMessage({ reMessage, quoteSessionId }) {
     && reMessage.sessionId === safeQuoteSessionId(quoteSessionId || "") ? reMessage : null;
 }
 
+// Staff have a box open that the quote has only once it is done, which keepOpenEntries would close: an Output cell, a size, or a
+// custom currency still without its three letters.
+function entryIsOpen() {
+  return Boolean(activeOutputEditor || openBasisQuantityBox() || unusedCurrencyReason());
+}
+
 // What staff are typing as the page is left counts as entered, as when they click elsewhere.
 function keepOpenEntries() {
   const notKept = (box) => {
@@ -22876,9 +22968,10 @@ function askToLeaveQuote(lost, actions) {
 }
 
 // What Back to Dashboard and the app's name would drop of the open quote, in words, or null. A new quote still on Upload is
-// saved nowhere; one saved whose files were all taken out is deleted.
+// saved nowhere; one saved whose files were all taken out is deleted. Of any other only a picked pricing reference goes that Next
+// has not taken: in the first two it is no work by itself.
 function workLostByLeaving() {
-  if (quoteDraftShouldPersistToDashboard() || currentQuoteSessionIsRestoredFromDashboard()) return null;
+  if (keptQuoteIsOnDashboard()) return untakenPricingReference() ? { loss: Logout.NOT_SAVED } : null;
   if (!state.quoteSessionDraftSaveStarted) {
     return newQuoteHasWork(state.images, elements.knownDetails?.value) ? { loss: Logout.NOT_SAVED, detail: Logout.NEW_QUOTE_NOT_SAVED } : null;
   }
@@ -29012,6 +29105,7 @@ class Logout {
     const add = (kind, text, reason = "") => losses.push({ kind, text, reason });
     const notSaved = !quoteSaveConflict.held() ? unsaved : quoteSaveConflict.holdsNoChange() ? "" : withErrorCode(quoteHeldMessage(), quoteHeldCode());
     if (notSaved) add("unsaved", ownQuoteSaves.unanswered() ? Logout.MAY_NOT_BE_SAVED : Logout.NOT_SAVED, notSaved);
+    else if (!quoteSaveConflict.held() && keptQuoteIsOnDashboard() && untakenPricingReference()) add("unsaved", Logout.NOT_SAVED);
     const { activeJob, basisChat } = state;
     // A Re message also counts as a running analysis for the page.
     const reIsAnswered = activeJob?.type === "basis_chat" || Boolean(basisChat?.busyOwnerId);
@@ -29050,18 +29144,26 @@ class Logout {
 
   // Resolves once no other window of this browser is signing out, so the copy a window then keeps is not cleared with it.
   // False when one still is after ELSEWHERE_LIMIT_MS. The word of that sign-out (onSignOut) may come only after the wait, so
-  // the wait itself tells of it: signOut alone holds the lock shared.
+  // the wait itself tells of it: signOut alone holds the lock shared, and that window says it too (SignOutsElsewhere).
   static async settledElsewhere() {
     const locks = window.navigator?.locks;
-    if (!locks) return true;
-    try {
-      const { held } = await locks.query();
-      if (held.some(({ name, mode }) => name === Logout.LOCK && mode === "shared")) state.signedOutElsewhere = true;
-      await locks.request(Logout.LOCK, { signal: AbortSignal.timeout(Logout.ELSEWHERE_LIMIT_MS) }, () => {});
-      return true;
-    } catch (error) {
-      return error?.name !== "TimeoutError";
+    const { signedOutElsewhere } = state;
+    const endsBefore = signOutsElsewhere.ends.length;
+    if (signOutsElsewhere.underWay.size) state.signedOutElsewhere = true;
+    if (locks) {
+      try {
+        const { held } = await locks.query();
+        if (held.some(({ name, mode }) => name === Logout.LOCK && mode === "shared")) state.signedOutElsewhere = true;
+        await locks.request(Logout.LOCK, { signal: AbortSignal.timeout(Logout.ELSEWHERE_LIMIT_MS) }, () => {});
+      } catch (error) {
+        if (error?.name === "TimeoutError") return false;
+      }
     }
+    await signOutsElsewhere.settled();
+    // One that failed signed nobody out.
+    const ends = signOutsElsewhere.ends.slice(endsBefore);
+    if (ends.length && ends.every((how) => how === "failed")) state.signedOutElsewhere &&= signedOutElsewhere;
+    return true;
   }
 
   // Other windows wait for this one's clearing (settledElsewhere); it waits for none.
@@ -29075,6 +29177,7 @@ class Logout {
     state.isSigningOut = true;
     state.isAskingToLogOut = false;
     state.signInEndedAtLogout = false;
+    browserTabRecovery.announceSignOutStep("started");
     // Each try says its own outcome, also when staff closed the last one's.
     renderMessages([], "", { source: "logout" });
     whatsNewPanel.rememberSeen();
@@ -29082,8 +29185,12 @@ class Logout {
     let tried = await this.attempt(signal);
     // Signing in again in another window changed the sign-in's token, as postJson finds too. session() took the new one.
     if (tried.status === 403 && tried.now === "signed in") tried = await this.attempt(signal);
-    if (tried.now === "signed out") await this.leave(tried.location || "/signed-out");
-    else if (tried.now !== "somebody else") {
+    if (tried.now === "signed out") {
+      await this.leave(tried.location || "/signed-out");
+      return;
+    }
+    browserTabRecovery.announceSignOutStep("failed");
+    if (tried.now !== "somebody else") {
       state.isSigningOut = false;
       showLogoutFailure(tried.data, { known: tried.now === "signed in" });
     }
@@ -29115,8 +29222,8 @@ class Logout {
   // What the server says of this page's sign-in: "signed in", which is taken as it is now; "signed out"; "somebody else", for
   // whom this page then leaves, as their sign-in is not this page's to end; or "" without an answer, or with one that comes
   // when isCurrent says it no longer counts.
-  async session({ isCurrent = () => true } = {}) {
-    const { ok, status, data } = await getJson("/api/session", { logFetchFailure: false, signal: AbortSignal.timeout(Logout.SESSION_LIMIT_MS) });
+  async session({ isCurrent = () => true, unasked = false } = {}) {
+    const { ok, status, data } = await getJson("/api/session", { unasked, logFetchFailure: false, signal: AbortSignal.timeout(Logout.SESSION_LIMIT_MS) });
     if (status === 401 && data?.status === "auth_required") return "signed out";
     if (!isCurrent() || !ok || !String(data?.browser_recovery_scope || "").trim() || !data.csrf_token) return "";
     return await applySessionData(data, { entriesStayOpen: true }) ? "signed in" : "somebody else";
@@ -29830,8 +29937,9 @@ async function boot() {
     // A draft too early to be listed on the Dashboard stays open instead,
     // because leaving would discard it. So does a quote this page cannot save:
     // it says so below, so its work is never dropped by Modify later (#209).
-    // And so does a copy that was refused just now: leaving would close what says why (#445).
-    if (newSignIn && !goesOn && !resumesAnalysis && !quoteSaveConflict.held() && keptQuoteIsOnDashboard()) {
+    // And so does a copy that was refused just now: leaving would close what says why (#445). A picked pricing reference that
+    // Next has not taken would go too.
+    if (newSignIn && !goesOn && !resumesAnalysis && !quoteSaveConflict.held() && keptQuoteIsOnDashboard() && !untakenPricingReference()) {
       await returnToDashboard();
     }
   } else {

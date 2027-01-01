@@ -65,6 +65,7 @@ async function check(mode, kept = {}) {
     restoredWorkspaceViewState: () => (kept.view ? { activeAppView: kept.view, signInId: kept.newSignIn ? 'before' : 'now' } : null),
     clearDashboardOperation() { action = null; }, saveWorkspaceViewState() {}, overlayKeptForSignIn: () => '',
     keptQuoteIsSettled: () => kept.settled === true, keptQuoteIsOnDashboard: () => kept.onDashboard !== false,
+    untakenPricingReference: () => kept.picked || null,
     returnToDashboard: async () => calls.push(['return-to-dashboard']),
     authenticationRecoveryMarkerPresent: () => false,
     restoredDashboardOperation: () => JSON.parse(action),
@@ -166,6 +167,7 @@ async function checkKeptQuote() {
     [{ view: 'quote', settled: true }, ['reconcile']],
     [{ view: 'quote', settled: true, newSignIn: true }, ['load-view false']],
     [{ view: 'quote', newSignIn: true }, ['reconcile', 'return-to-dashboard']],
+    [{ view: 'quote', newSignIn: true, picked: { id: 'another' } }, ['reconcile']],
     [{ view: 'quote', settled: true, newSignIn: true, onDashboard: false }, ['reconcile']],
   ];
   for (const [kept, expected] of cases) {
@@ -176,12 +178,13 @@ async function checkKeptQuote() {
   const settled = (change = {}) => {
     const c = vm.createContext({ state: { pricingDraftVersion: 'v1', basisChat: {}, activeJob: null }, validQuoteDraftVersion: (value) => value === 'v1',
       recoveryCleanDraftVersion: () => 'v1', ownQuoteSaves: { unanswered: () => null }, quoteSaveConflict: { held: () => false }, entryNotKept: null,
-      halfTypedReMessage: { now: () => null }, basisChatReplyWaits: () => false, draftFileContents: { listIsOwed: () => false }, ...change });
+      halfTypedReMessage: { now: () => null }, basisChatReplyWaits: () => false, draftFileContents: { listIsOwed: () => false }, untakenPricingReference: () => null, ...change });
     return vm.runInContext(extract('keptQuoteIsSettled') + ';keptQuoteIsSettled()', c);
   };
   const waits = [{ state: { pricingDraftVersion: 'create' } }, { state: { pricingDraftVersion: false } }, { recoveryCleanDraftVersion: () => '' },
     { ownQuoteSaves: { unanswered: () => ({ change: false }) } }, { quoteSaveConflict: { held: () => true } }, { entryNotKept: { text: '7' } },
-    { halfTypedReMessage: { now: () => ({ text: 'Re' }) } }, { basisChatReplyWaits: () => true }, { draftFileContents: { listIsOwed: () => true } }];
+    { halfTypedReMessage: { now: () => ({ text: 'Re' }) } }, { basisChatReplyWaits: () => true }, { draftFileContents: { listIsOwed: () => true } },
+    { untakenPricingReference: () => ({ id: 'another' }) }];
   assert.strictEqual(settled(), true);
   waits.forEach((change, index) => assert.strictEqual(settled(change), false, 'waiting work ' + index));
   return cases.length + waits.length;

@@ -289,6 +289,7 @@
   "tests/test_service_unsure_lines.py": 19.0,
   "tests/test_shared_settings_browser.py": 25.3,
   "tests/test_signed_out_elsewhere_browser.py": 215.0,
+  "tests/test_signed_out_elsewhere_goes_on_browser.py": 207,
   "tests/test_smoke_harness_lifecycle.py": 0.1,
   "tests/test_smoke_wiring.py": 0.4,
   "tests/test_staff_and_api_same_quote.py": 2.9,
