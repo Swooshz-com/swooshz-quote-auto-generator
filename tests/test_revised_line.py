@@ -62,7 +62,7 @@ class RevisedLineTests(unittest.TestCase):
                 else:
                     wrong.add((own, words))
         self.assertEqual(wrong, KNOWN_WRONG)
-        self.assertEqual(dict(counts), {"right": 515, "asked": 83})
+        self.assertEqual(dict(counts), {"right": 520, "asked": 83})
 
     def test_no_other_line_takes_an_item_whose_name_is_broken_carried_on_or_taken_away(self):
         entry = LISTS["names broken, carried on or taken away"]
@@ -80,7 +80,7 @@ class RevisedLineTests(unittest.TestCase):
                       "take the frame away", "frame was wanted", "frames were wanted", "formerly framed", "previously framed", "now a banner", "a banner instead", "a banner rather", "omit the frame", "delete frame",
                       "cancel frame", "frame cancelled", "drop the frame", "skip the frame", "scrap the frame", "discard frame", "ditch the frame", "strike the frame", "eliminate the frame", "frame unwanted",
                       "frame unneeded", "frame unnecessary", "changed from canvas", "replaces the canvas", "swapped for canvas", "switched to canvas", "becomes a banner", "remove the frame", "frame to be removed",
-                      "isn't framed", "frame n/a", "frame by others", "frame not supplied", "frame no longer needed", "w/o frame"):
+                      "isn't framed", "frame n/a", "frame by others", "frame not supplied", "frame no longer needed", "w/o frame", "framed or unframed"):
             with self.subTest(words):
                 self.assertEqual(prices.after("a1", f"Poster A1, {words}").outcome, ALIKE)
         for words in ("off-white", "pull-out stand", "free-standing", "with a light switch", "2 no. frames", "No.3 on the plan"):

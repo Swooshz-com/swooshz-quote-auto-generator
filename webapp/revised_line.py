@@ -42,22 +42,23 @@ ONE_FORM = (
     (re.compile(r"(?<=\d)(mm|cm|m|in)?(?:\s*[x\u00d7*]\s*|\s+by\s+)(?=\d)", re.IGNORECASE), "\\1\u00d7"),
     (re.compile(r"\bw/o\b", re.IGNORECASE), "without"),
     (re.compile(r"\b(?:c/w\b|w/|incl(?:uding\b|\b\.?))", re.IGNORECASE), "with "),
+    (re.compile(r"(?<=\w)\+(?!\s*\w)"), "-above"),  # "Grade A+" is another grade.
     (re.compile(r"[&+]|\bplus\b", re.IGNORECASE), " and "),
     (re.compile(r"\bn/a\b", re.IGNORECASE), "none"),
     (re.compile(NOT_SUPPLIED, re.IGNORECASE), "none"),
 )
-# What denies, removes or replaces a thing where staff ask for a change, whatever it belongs to. A part of a word with a hyphen is
+# What denies, removes or replaces a thing where staff ask for a change, or leaves it open, whatever it belongs to. A part of a word with a hyphen is
 # none of these: "off-white", "pull-out", "free-standing".
 TAKES_AWAY = re.compile(
-    rf"(?:{DENIALS}|[a-z]+n['\u2019]t|non|none|nil|zero|less|minus|free|out|off|away|was|were|formerly|previously|now|instead|rather"
+    rf"(?:{DENIALS}|[a-z]+n['\u2019]t|non|none|nil|zero|less|minus|free|out|off|away|was|were|formerly|previously|now|instead|rather|or"
     r"|(?:remov|omit|delet|cancel|drop|skip|scrap|discard|ditch|strik|eliminat|unwanted|unneeded|unnecessar|chang|replac|swap|switch(?=ed|ing)|becom)[a-z]*)", re.IGNORECASE)
 NEVER_A_PART = re.compile(r"non|less|free", re.IGNORECASE)  # "non-lockable", "handle-less" and "storage-free" deny all the same.
-TAKES_AWAY_IN_CHINESE = re.compile("[\u975e\u514d\u6539\u6362\u63db]|\u4e0d[\u5e26\u5e36\u7528\u53ef]|\u53d6\u6d88|\u53bb\u6389|\u79fb\u9664|\u62c6\u9664|\u5220\u9664|\u522a\u9664")
+TAKES_AWAY_IN_CHINESE = re.compile("[\u6216\u975e\u514d\u6539\u6362\u63db]|\u4e0d[\u5e26\u5e36\u7528\u53ef]|\u53d6\u6d88|\u53bb\u6389|\u79fb\u9664|\u62c6\u9664|\u5220\u9664|\u522a\u9664")
 LETTER_MARKS = "".join(chr(code) for code in range(0x300, 0x10000) if unicodedata.category(chr(code)).startswith("M"))  # Thai vowels, accents
 # A code or a size with its decimals is one word: "P3.9", "1/2in", "3m\u00d76m".
 PIECE_RE = re.compile(rf"(?P<word>[a-z]+n['\u2019]t\b|(?:[^\W_]|(?<=\d)[./](?=\d)|(?<=\w)\u00d7(?=\d)|[{LETTER_MARKS}])+)|(?P<mark>{PHRASE_MARK})", re.IGNORECASE)
 ARTICLES = frozenset({"the", "an"})
-JOINING = frozenset({"and", "or", "to"})
+JOINING = frozenset({"and", "to"})
 
 
 @dataclass(frozen=True)
@@ -102,7 +103,7 @@ class Wording:
                 after_mark = True
                 continue
             said, glued, holds_on = piece["word"], between in {"-", "/"}, bool(re.match(r"[-/]\w", text[end:]))
-            if said.casefold() in ARTICLES:
+            if said.casefold() in ARTICLES or said == "a" and re.match(r"\s+[^\W\d]{2}", text[end:]):
                 continue
             # "2 no." and "No.3" count.
             counts = said.casefold() == "no" and (re.match(r"\.\s*\d", text[end:]) or text[end:end + 1] == "." and re.search(r"\d\s*$", text[:piece.start()]))

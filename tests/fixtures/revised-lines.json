@@ -868,7 +868,12 @@
    ["r19", "Truss 3m incl. base plate", "r19"],
    ["r19", "Truss 3m including base plate", "r19"],
    ["r19", "Truss 3m plus base plate", "r19"],
-   ["r19", "Truss 3m plus 6m", "ask"]
+   ["r19", "Truss 3m plus 6m", "ask"],
+   ["r17", "Counter with a storage, 1.2m long", "r17"],
+   ["r17", "Counter with storage or drawer", "ask"],
+   ["r30", "圆桌 或 方桌", "ask"],
+   ["r1", "LED screen P3+", "ask"],
+   ["r24", "Podium type B+, white", "ask"]
   ]
  }
 }
