@@ -756,7 +756,8 @@
    ["r31", "Carpet 500 g/m2", "nos"],
    ["r32", "TV 55 inch", "nos"],
    ["r33", "Deck without edging", "nos"],
-   ["r34", "Shelf, glass and steel", "nos"]
+   ["r34", "Shelf, glass and steel", "nos"],
+   ["ra1", "Paint grade A", "nos"]
   ],
   "lines": [
    ["r1", "LED screen P3.9", "ask"],
@@ -873,7 +874,12 @@
    ["r17", "Counter with storage or drawer", "ask"],
    ["r30", "圆桌 或 方桌", "ask"],
    ["r1", "LED screen P3+", "ask"],
-   ["r24", "Podium type B+, white", "ask"]
+   ["r24", "Podium type B+, white", "ask"],
+   ["r19", "Truss 3m to 6m", "ask"],
+   ["r1", "LED screen P3 to P2", "ask"],
+   ["r30", "圆桌, 或方桌", "ask"],
+   ["r24", "podium type b, white", "r24"],
+   ["ra1", "paint grade a, white", "ra1"]
   ]
  }
 }

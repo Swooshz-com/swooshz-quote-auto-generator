@@ -62,7 +62,7 @@ class RevisedLineTests(unittest.TestCase):
                 else:
                     wrong.add((own, words))
         self.assertEqual(wrong, KNOWN_WRONG)
-        self.assertEqual(dict(counts), {"right": 520, "asked": 83})
+        self.assertEqual(dict(counts), {"right": 525, "asked": 83})
 
     def test_no_other_line_takes_an_item_whose_name_is_broken_carried_on_or_taken_away(self):
         entry = LISTS["names broken, carried on or taken away"]
@@ -105,7 +105,7 @@ class RevisedLineTests(unittest.TestCase):
                     if found.outcome in (SAME, TAKEN):
                         self.assertEqual(found.item_ids, [other], (own, found))
                     counts[found.outcome in (SAME, TAKEN)] += 1
-        self.assertEqual(dict(counts), {True: 3114, False: 50})
+        self.assertEqual(dict(counts), {True: 3182, False: 50})
 
     def test_the_owners_own_case(self):
         found = self.alike.after("p100a", "100mm raised platform with wooden edging, full floor coverage beneath carpet and turf finishes")
