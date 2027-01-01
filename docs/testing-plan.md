@@ -1204,8 +1204,9 @@ the owner-approved CI lane.
 - Words beside the amounts: run `python -m unittest tests.test_quote_words_beside_amounts`
   after any change to how a description or a section title is broken into lines. It
   checks that a first line too wide for its room is broken so that every word is
-  there, and that saved templates give the same workbook as before wherever
-  nothing was cut (recorded digests). `tests/quote_template_support.py` holds
+  there, that a line in Russian, Greek, Thai or another measured script keeps its
+  rows when it fits, and that saved templates give the same workbook as before
+  wherever nothing was cut (recorded digests). `tests/quote_template_support.py` holds
   Standard as it was saved in copies made before it printed at 70 %.
 - PDF pages: run `python -m unittest tests.test_quote_pdf_pages` after any change
   to the PDF export, page breaks, row heights or page settings. It prints made-up

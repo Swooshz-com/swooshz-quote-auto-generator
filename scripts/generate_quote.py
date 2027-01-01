@@ -18,6 +18,7 @@ import datetime as dt
 import hashlib
 import html
 import io
+import itertools
 import json
 import math
 import os
@@ -2892,16 +2893,19 @@ def wrapped_description(description: str, width: int = 58) -> list[str]:
     return textwrap.wrap(description, width=width) or [description]
 
 
-def lines_that_fit(text: str, characters: int, fits: Callable[[str], bool]) -> list[str]:
-    """Break a text anew so that every line holds at most `characters` and fits; each line takes as many words as both allow."""
+def lines_that_fit(text: str, characters: int, room: float, letter_width: Callable[[str], float]) -> list[str]:
+    """Break a text anew so that every line holds at most `characters` and fits `room`; each line takes as many words as both
+    allow. Each letter of a line is measured once."""
     lines = []
     while text:
-        longest = characters
-        while True:
-            line = textwrap.wrap(text[:3 * characters], width=longest)[0]  # The line looks no further ahead than that.
-            if longest == 1 or fits(line):
-                break
-            longest = max(1, len(line) - 1)
+        ahead = text[:3 * characters]  # The line looks no further ahead than that.
+        ends = itertools.accumulate(map(letter_width, text[:characters]))
+        fitting = max(1, sum(1 for _ in itertools.takewhile(lambda end: end <= room, ends)))
+        line = textwrap.wrap(ahead, width=characters)[0]
+        while len(line) > fitting:
+            shorter = textwrap.wrap(ahead, width=len(line) - 1)[0]
+            # A word too long for a line of its own is cut where the room ends.
+            line = shorter if len(shorter) < len(line) - 1 else textwrap.wrap(ahead, width=fitting)[0]
         lines.append(line)
         text = text[len(line):].lstrip()
     return lines
@@ -4709,14 +4713,12 @@ class TemplateQuoteRenderer:
             align = columns["description"]["align" if section else "item_align"]
             room = max(own + self._spill(col, align, filled, taken) - padding, 2 * size)  # At least one letter a line.
 
-            def fits(words: str) -> bool:
-                return self._words_width(words, font, size, bold) <= room
-
-            if section and not fits(entry["section"]):
-                title = clean_text(entry["section"])
-                entry["section_lines"] = lines_that_fit(title, len(title), fits)
-            elif not section and not fits(entry["description_lines"][0]):
-                entry["description_lines"] = lines_that_fit(entry["description"], description_width, fits)
+            first = entry["section"] if section else entry["description_lines"][0]
+            if self._words_width(first, font, size, bold) <= room:
+                continue
+            text, characters = (clean_text(first), len(first)) if section else (entry["description"], description_width)
+            entry["section_lines" if section else "description_lines"] = lines_that_fit(
+                text, characters, room, lambda letter: quote_template.text_em(letter, font, bold) * size)
 
     def _render_item_table(self, block: dict[str, Any], start: int) -> tuple[int, int]:
         columns = self._table_columns()

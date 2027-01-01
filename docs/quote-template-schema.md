@@ -142,7 +142,13 @@ capitals, or larger type in the item table). Such a description is broken anew s
 that each line fits, and a section title beside its amount is broken over rows by
 the same rule (`_break_words_cut_beside`); every other description keeps its
 lines. The room is counted at the narrowest width Excel shows (`width_unit_points`),
-so a line that only just fits on another display is broken too.
+so a line that only just fits on another display is broken too. Letters count at
+their measured widths (`text_em`): Latin, Greek, Cyrillic, Hebrew and Arabic ones
+in the cell's font, Thai, Devanagari and Tamil ones in the fonts Excel borrows
+them from, and Chinese, Japanese and Korean ones as a full type size. Letters of
+any other script count as a full type size too: no word of them is lost, but a
+line can be broken that would have fitted. The top section's lines are broken by
+the same widths.
 A line item taller than a later page is refused at render time too. Both refusals
 name the row and what to shorten, so staff can correct it
 (`scripts/quote_line_refusal.py`, [Error codes](error-codes.md)); a template

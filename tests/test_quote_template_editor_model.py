@@ -349,8 +349,9 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
                 self.assertEqual(self.cut_headings(before, **labels), cut)
 
     def test_the_editor_measures_a_heading_as_the_excel_does(self):
+        more_letters = "".join(chr(code) for start, end in ((0xA1, 0x17F), (0x370, 0x4FF), (0x5D0, 0x66C), (0x900, 0x97F), (0xB80, 0xBFF), (0xE00, 0xE5F), (0x2010, 0x2270)) for code in range(start, end))
         printable = "".join(chr(code) for code in range(32, 127))
-        samples = [[text, font] for font in ("Calibri", "Arial") for text in (*printable, "Pos.\u00a0No", "Gr\u00f6\u00dfe", "e\u0301", "\u6570\u91cf", "\U0001f600", "")]
+        samples = [[text, font] for font in ("Calibri", "Arial") for text in (*printable, "Pos.\u00a0No", "Gr\u00f6\u00dfe", "e\u0301", "\u6570\u91cf", "\U0001f600", "", *more_letters)]
         completed = subprocess.run(
             [shutil.which("node"), "tests/quote_template_editor_harness.cjs"],
             input=json.dumps({"definition": self.standard, "scenarios": [], "textEm": samples}),
