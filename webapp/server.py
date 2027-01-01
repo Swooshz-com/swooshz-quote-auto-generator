@@ -7118,9 +7118,13 @@ def canonical_pricing_authority_text(value: Any) -> str:
 
 
 def pricing_authority_words(value: Any) -> str:
-    """A row's words as its price is kept for them: a colon before a number counts as a space. Quotes saved before colons
-    were kept hold "22 00" where a name or a line says "22:00"; both are the same words (app.js `pricingAuthorityWords`)."""
-    return canonical_pricing_authority_text(re.sub(r":\s*(?=[0-9])", " ", canonical_pricing_authority_text(value)))
+    """A row's words as its price is kept for them: a colon before a number counts as a space, and so do two or more. Quotes
+    saved before colons were kept hold "22 00" where a name or a line says "22:00"; both are the same words (app.js
+    `pricingAuthorityWords`). Kept words are read again, so a second reading gives the same. Each run of colons is read once:
+    a pattern that also looks for the number takes seconds on a long run."""
+    text = canonical_pricing_authority_text(value)
+    return canonical_pricing_authority_text(re.sub(
+        r":[: ]*", lambda run: " " if "0" <= text[run.end():run.end() + 1] <= "9" else run[0], text))
 
 
 def canonical_pricing_authority_unit(value: Any) -> str:
@@ -29786,9 +29790,14 @@ def project_deferred_pricing(
         if len(linked) != 1:
             continue
         section_title, line = linked[0]
+        raw_context = pricing_authority_context(raw)
+        for held in (context, raw_context):
+            # Capitals alone make no other section. An offer is signed with the line's title, as the list had it then.
+            own_title = normalize_catalog_section(held["section"])
+            if own_title != section_title and own_title.lower() == section_title.lower():
+                held["section"] = section_title
         line_size = pricing_ledger_quantity(line.get("quantity")), canonical_pricing_authority_unit(line.get("unit"))
         tag = normalize_basis_tag(line.get("tag"))
-        raw_context = pricing_authority_context(raw)
         if no_one_picks_a_match:
             size = line.get("quantity"), line.get("unit")
             same_words = (same_basis_line_wording(row.get("description"), line.get("text"), *size)
@@ -29806,7 +29815,7 @@ def project_deferred_pricing(
             or line_size[0] is None or not line_size[1]
             # Only staff type a size in Output: an offer, and a quote without staff, have the line's.
             or ((offer or no_one_picks_a_match) and line_size != (quantity, context["unit"]))
-            or section_title != normalize_catalog_section(row.get("section"))
+            or section_title != normalize_catalog_section(context["section"])
             or tag == "Exclude" or clean_text(line.get("pricing_keyword"))
             or (offer and not no_one_picks_a_match and line.get("possible_pricing_matches"))
             # Nor is an undecided line priced later, or one whose size staff still have to type: its offer is for the size it shows.

@@ -1227,6 +1227,13 @@ function setup(count, ordinary = 0, version = baseline) {
         def renamed(*_args, **_kwargs):
             return {**changed('USD')(), 'id': 'another-reference'}
 
+        # #334 row 72: Confirm gives the row the section's title as the changed reference has it. Capitals alone are no other section.
+        for title, stands in ((row['section'].upper(), True), (row['section'] + '.', False)):
+            request = copy.deepcopy(payload)
+            edited({'section': title}, {})(request)
+            with self.subTest(section=title):
+                self.assertEqual(bool(later(request, changed('USD'))), stands)
+
         # Each of these passes every check of a new offer: only the receipt says no.
         unproven = {
             'both receipts forged': forged,
