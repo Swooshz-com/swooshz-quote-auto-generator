@@ -1088,6 +1088,42 @@ class StaffDesignReadingTest(QuoteWithDesign):
         self.drafted([named("blend")])
         self.assertEqual(self.read_log()["how"], "converted")
 
+    def test_a_copy_that_waits_goes_on_with_its_own_file_when_the_first_quote_lost_it(self):
+        self.save_files([model("blend"), logo()])
+        copied = {**copy.deepcopy(self.quote.saved), "session_id": "quote-one-list-copy"}
+        self.quote.call("POST", SAVE, {**copied, "copied_from_session_id": self.quote.session, "draft_files": [named("blend"), logo()],
+                                       "expected_draft_version": ""})
+        jobs = []
+        for changes in ({}, {"quote_session": copied}):
+            self.assertEqual(self.start("draft", [named("blend")], **changes)[0], 202)
+            jobs.append(self.handed[0])
+        self.save_files([logo()])
+        loading, waiting, go_on, real = threading.Event(), threading.Event(), threading.Event(), s.SavedReferenceFiles.design_bytes
+        sign = s.reading_design_stage
+
+        def slow(files, *given):
+            loading.set()
+            go_on.wait(20)
+            return real(files, *given)
+
+        def shown(job_id):
+            waiting.set()
+            return sign(job_id)
+        with (mock.patch.object(s.urllib.request, "urlopen", side_effect=SentToTheAi(reply())),
+              mock.patch.object(s.SavedReferenceFiles, "design_bytes", slow), mock.patch.object(s, "reading_design_stage", shown)):
+            threads = [threading.Thread(target=self.worker, args=job) for job in jobs]
+            try:
+                for thread, reached in zip(threads, (loading, waiting)):
+                    thread.start()
+                    self.assertTrue(reached.wait(20))
+            finally:
+                go_on.set()
+                for thread in threads:
+                    thread.join(20)
+        lost, kept = (self.quote.call("GET", f"{JOBS}/{job[1]}") for job in jobs)
+        self.assertEqual((lost["status"], lost["result"]["limit_message"]), ("failed", model_intake.IntakeRefused("staff_model_not_held").message))
+        self.assertEqual((kept["status"], len(self.helper.calls)), ("completed", 1))
+
     def test_a_fourth_file_is_told_busy_before_its_bytes_are_read(self):
         self.set_up_helper(Helper(), places=1)
         working, go_on = threading.Event(), threading.Event()
