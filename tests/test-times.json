@@ -148,7 +148,7 @@
   "tests/test_libreoffice_workbook_values.py": 3.4,
   "tests/test_line_item_answer.py": 0,
   "tests/test_line_texts.py": 0.1,
-  "tests/test_lines_keep_their_listed_item.py": 51.0,
+  "tests/test_lines_keep_their_listed_item.py": 76.3,
   "tests/test_live_db_object_backup_restore_verifier.py": 1.0,
   "tests/test_live_object_storage_provider_verifier.py": 0.0,
   "tests/test_live_retention_delete_verifier.py": 0.5,

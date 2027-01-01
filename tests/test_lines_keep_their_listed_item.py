@@ -47,11 +47,13 @@ PARTITIONS = tuple(listed(item_id, name, "sqm", price, object_families=["partiti
     ("a-white", "Partition wall, white, with window", 80), ("blue", "Partition wall, blue, with door", 75)))
 TABLES = (listed("table", "Table", "nos", 40), listed("round", "Round table", "nos", 55))
 GLASS, WOOD = "\u73bb\u7483", "\u6728\u677f"
-# Pairs of names, and whether they are one name: every dash a word processor writes is a hyphen, or a minus sign in front of a number.
+# Pairs of names, and whether they are one name: every dash a word processor or a Chinese keyboard writes is a hyphen, or a minus sign in
+# front of a number.
 ALIKE = (*((f"{thing} {dash} blue", f"{thing} - blue", True) for thing, dash in zip(
-             ("Sofa", "Chair", "Stool", "Bench", "Shelf", "Plinth"), "\u2010\u2011\u2012\u2013\u2014\u2015")),
+             ("Sofa", "Chair", "Stool", "Bench", "Shelf", "Plinth", "Ottoman", "Armchair"), "\u2010\u2011\u2012\u2013\u2014\u2015\ufe63\uff0d")),
          ("Pop\u2011up wall", "Pop up wall", True), ("Truss F34-300", "Truss F34 300", True), ("Panel 5\u201310", "Panel 5 10", True), ("Tent peg (steel)", "Tent peg steel", True),
-         ("Freezer -5 deg", "Freezer 5 deg", False), ("Chiller \u22125 deg", "Chiller 5 deg", False), ("Cooler \u22125 deg", "Cooler -5 deg", True))
+         ("Freezer -5 deg", "Freezer 5 deg", False), ("Chiller \u22125 deg", "Chiller 5 deg", False), ("Cooler \u22125 deg", "Cooler -5 deg", True),
+         ("Icebox \uff0d5 deg", "Icebox 5 deg", False))
 LIGHTS = (listed("arm", "LED arm light", "nos", 15), listed("counter", "Reception counter", "nos", 300, object_families=["counter"]))
 
 
@@ -323,6 +325,24 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual(self.excel(drafted), [("Two seater sofa", "3 nos", "240.0"), ("Two seater sofa", "2 nos", "160.0"),
                                                ("Woven floor mat", "20 sqm", "240.0"), ("Woven floor mat", "5 sqm", "60.0")])
 
+    # Row 84: an area written out
+
+    def test_an_area_written_out_reads_sqm_on_the_page_and_in_the_excel(self):
+        self.list_items(listed("turf", "Turf mat 6 square metres", "nos", 40), listed("rug", "Rug sold by the square metre", "sqm", 30))
+        lines = {"metres": ("Mesh ceiling, 24 square metres, white", "", 24, "sqm"), "meters": ("Net ceiling, 25 Square Meters", "", 25, "sqm"), "short": ("Silk ceiling (26 sq metres)", "", 26, "sqm"),
+                 "stays": ("Power cable, 4 sq mm", "", 3, "nos"), "size": ("[ Turf mat 6 square metres ] - 6 square metres each", "turf", 2, "nos"),
+                 "name": ("Rug sold by the square metre, 27 square metres", "rug", 27, "sqm")}
+        words = {"metres": "Mesh ceiling, 24 sqm, white", "meters": "Net ceiling, 25 sqm", "short": "Silk ceiling (26 sqm)", "stays": "Power cable, 4 sq mm",
+                 "size": "[ Turf mat 6 square metres ] - 6 square metres each", "name": "[ Rug sold by the square metre ] - 27 sqm"}
+        drafted = self.staff_draft(lines)
+        for path, draft in (("staff", drafted), ("api", self.api_draft(lines))):
+            with self.subTest(path):
+                self.assertEqual({line_id: said[:2] for line_id, said in self.as_drafted(draft).items()}, {line_id: (lines[line_id][1], text) for line_id, text in words.items()})
+        output = {row["source_basis_line_id"]: row["description"] for row in self.page(drafted)[0]["raw"]["line_items"]}
+        self.assertEqual([output[line_id] for line_id in ("metres", "meters", "short", "stays")], [words[line_id] for line_id in ("metres", "meters", "short", "stays")])
+        self.assertEqual({name for name, _size, _amount in self.excel(drafted)},
+                         {*(words[line_id] for line_id in ("metres", "meters", "short", "stays")), "Turf mat 6 square metres", "Rug sold by the square metre"})
+
     # Row 60: words of place
 
     def test_a_word_of_place_does_not_cost_a_line_its_item(self):
@@ -368,8 +388,9 @@ class ListedLinesTest(unittest.TestCase):
                         listed("clean", "Booth cleaning", "lot", 60, object_families=["booth_cleaning"]), listed("clean-show", "Daily during show booth cleaning", "lot", 90, object_families=["event_cleaning"]),
                         listed("stool", "Bar stool", "nos", 23, object_families=["bar_stool"]))
         lines = {"wall": ("Wall light, outside, by entrance", "light", 4, "nos"), "night": ("Labour after hours", "day", 3, "nos"),
-                 "show": ("Booth cleaning during show", "clean", 2, "lot"), "cover": ("White outside cover for bar stool", "stool", 5, "nos")}
-        offers = {"wall": ["light", "light-out"], "night": ["day", "late"], "show": ["clean", "clean-show"], "cover": ["stool"]}
+                 "show": ("Booth cleaning during show", "clean", 2, "lot"), "cover": ("White outside cover for bar stool", "stool", 5, "nos"),
+                 "two": ("White outside cover beneath bar stool", "stool", 6, "nos")}  # Row 83: two rarer words, and only a colour in front of the first.
+        offers = {"wall": ["light", "light-out"], "night": ["day", "late"], "show": ["clean", "clean-show"], "cover": ["stool"], "two": ["stool"]}
         drafted, api = self.staff_draft(lines), self.api_draft(lines)
         for path, draft in (("staff", drafted), ("api", api)):
             with self.subTest(path):
@@ -426,6 +447,18 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual({line_id: (item, offers) for line_id, (item, _words, _unit, offers) in self.as_drafted(drafted).items()},
                          {"cover": ("", ["truss"]), "raft": ("raft", []), "shelf": ("shelf", [])})
         self.assertEqual({(name, amount) for name, _size, amount in self.excel(drafted, {"cover": "truss"})}, {("Truss 300mm", "336.0"), ("Rigging raft", "540.0"), ("Shelf", "120.0")})
+
+    def test_a_line_that_says_its_own_item_is_not_there_waits_for_staff(self):
+        # Row 71.
+        self.list_items(listed("gazebo", "Gazebo", "nos", 90), listed("sign", "No smoking sign", "nos", 8))
+        lines = {"not": ("[ Gazebo ] - Not a gazebo", "gazebo", 2, "nos"), "without": ("Gazebo not included", "gazebo", 3, "nos"),
+                 "sides": ("[ Gazebo ] - No sides", "gazebo", 4, "nos"), "colour": ("Gazebo, not white", "gazebo", 5, "nos"), "sign": ("No smoking sign, A4", "sign", 6, "nos")}
+        drafted = self.assert_drafted(lines, {
+            "not": ("", "Not a gazebo", "nos", ["gazebo"]), "without": ("", "Gazebo not included", "nos", ["gazebo"]),
+            "sides": ("gazebo", "[ Gazebo ] - No sides", "nos", []), "colour": ("gazebo", "[ Gazebo ] - Not white", "nos", []), "sign": ("sign", "[ No smoking sign ] - A4", "nos", [])})
+        self.assertEqual({row["source_basis_line_id"] for row in drafted["line_items"] if row.get("effective_unit_price")}, {"sides", "colour", "sign"})
+        self.assertEqual(sorted(size_and_amount for _name, *size_and_amount in self.excel(drafted, {"not": "gazebo", "without": "gazebo"})),
+                         [["2 nos", "180.0"], ["3 nos", "270.0"], ["4 nos", "360.0"], ["5 nos", "450.0"], ["6 nos", "48.0"]])
 
     def test_a_line_waits_where_only_its_row_leaves_the_item_open(self):
         lookup = s.pricing_catalog_runtime_lookup({"items": [TILE]})
@@ -522,6 +555,36 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual(sorted(self.excel(drafted, {"screen": "tv-stand", "wall": "a-white"})), sorted(
             [("LED TV on mobile floor stand", "2 nos", "640.0"), ("Partition wall, white, with window", "9 sqm", "720.0")]))
 
+    def test_a_longer_item_is_offered_where_a_word_of_relation_stands_in_front_of_the_thing(self):
+        # Row 81. The labels differ, as an import may give them: with the longer name as a label the words rule the shorter item out.
+        self.list_items(listed("curtain", "Curtain", "nos", 12, object_families=["curtain"]), listed("made", "Made to measure curtain", "nos", 30, object_families=["tailored_drape"]),
+                        listed("spot", "Spotlight", "nos", 25, object_families=["spotlight"]), listed("lit-shelf", "Display shelf with spotlight", "nos", 90, object_families=["lit_shelf"]))
+        drafted = self.assert_drafted(
+            {"plain": ("Curtain, made to measure", "curtain", 2, "nos"), "hyphen": ("[ Curtain ] - Made-to-measure, grey", "curtain", 3, "nos"),
+             "right": ("Curtain, white, made in one piece", "curtain", 4, "nos"), "place": ("Spotlight over display shelf", "spot", 5, "nos"),
+             "colour": ("Curtain in grey, made to measure", "curtain", 6, "nos")},
+            {"plain": ("", "Curtain, made to measure", "nos", ["curtain", "made"]), "hyphen": ("", "Curtain - Made-to-measure, grey", "nos", ["curtain", "made"]),
+             "right": ("curtain", "[ Curtain ] - White, made in one piece", "nos", []), "place": ("spot", "[ Spotlight ] - Over display shelf", "nos", []),
+             "colour": ("", "Curtain in grey, made to measure", "nos", ["curtain", "made"])})
+        self.assertEqual({row["source_basis_line_id"] for row in drafted["line_items"] if row.get("effective_unit_price")}, {"right", "place"})
+        self.assertEqual(sorted(self.excel(drafted, {"plain": "made", "hyphen": "curtain", "colour": "made"})), sorted(
+            [("Made to measure curtain", "2 nos", "60.0"), ("Curtain", "3 nos", "36.0"), ("Curtain", "4 nos", "48.0"), ("Spotlight", "5 nos", "125.0"), ("Made to measure curtain", "6 nos", "180.0")]))
+
+    def test_a_line_that_names_a_listed_part_of_its_item_keeps_its_price(self):
+        # "Cushion for bar stool" is a thing for the stool, no longer name of it.
+        self.list_items(listed("stool", "Bar stool", "nos", 25, object_families=["bar_stool"]), listed("cushion", "Cushion for bar stool", "nos", 6, object_families=["seat_pad"]),
+                        listed("table", "Round table", "nos", 45, object_families=["round_table"]), listed("cloth", "Cloth for round table", "nos", 9, object_families=["tablecloth"]),
+                        listed("wall", "Partition wall", "sqm", 60, object_families=["partition"]), listed("laminate", "Laminate finish to partition wall", "sqm", 35, object_families=["surface"]))
+        lines = {"no": ("Bar stool, no cushion", "stool", 2, "nos"), "others": ("Round table, cloth by others", "table", 3, "nos"), "without": ("Partition wall, no laminate", "wall", 4, "sqm"),
+                 "front": ("White laminate partition wall", "wall", 5, "sqm"), "bracket": ("[ Bar stool ] - No cushion", "stool", 6, "nos"), "part": ("Bar stool cushion, grey", "stool", 7, "nos")}
+        drafted = self.staff_draft(lines)
+        for path, draft in (("staff", drafted), ("api", self.api_draft(lines))):
+            for line_id, (item_id, words, _unit, offers) in self.as_drafted(draft).items():
+                with self.subTest(path, words=words):
+                    self.assertEqual((item_id, offers), ("", ["stool", "cushion"]) if line_id == "part" else (lines[line_id][1], []))
+        self.assertEqual(sorted(size_and_amount for _name, *size_and_amount in self.excel(drafted, {"part": "cushion"})),
+                         [["2 nos", "50.0"], ["3 nos", "135.0"], ["4 sqm", "240.0"], ["5 sqm", "300.0"], ["6 nos", "150.0"], ["7 nos", "42.0"]])
+
     def test_a_line_whose_words_rule_the_shorter_item_out_is_still_priced_later(self):
         # Where the longer item's labels hold its whole name, the words rule the shorter one out, as they did before.
         self.list_items(*SCREENS_BY_NAME)
@@ -596,10 +659,12 @@ class ListedLinesTest(unittest.TestCase):
     def drafted_before_these_rules(self):
         """A quote of an earlier release, with the lines it priced and those whose words ruled their item out."""
         self.list_items(TILE, *SCREENS, *TABLES, listed("gaz", "Gazebo", "nos", 10), listed("gaz-caps", "GAZEBO", "nos", 24),
-                        listed("glass", f"sqm {GLASS}", "sqm", 11), listed("wood", f"sqm {WOOD}", "sqm", 25))
+                        listed("glass", f"sqm {GLASS}", "sqm", 11), listed("wood", f"sqm {WOOD}", "sqm", 25),
+                        listed("curtain", "Curtain", "nos", 12, object_families=["curtain"]), listed("made", "Made to measure curtain", "nos", 30, object_families=["tailored_drape"]))
         priced = {"work": ("Removal of synthetic carpet tile, night", "tile", 40, "sqm"), "supply": ("Supply of synthetic carpet tile", "tile", 41, "sqm"),
                   "longer": ("LED TV on stand", "tv", 1, "nos"), "caps": ("Gazebo, grey", "gaz-caps", 32, "nos"), "script": (GLASS, "wood", 20, "sqm"),
-                  "bare": ("Supply of round table", "round", 17, "nos")}
+                  "bare": ("Supply of round table", "round", 17, "nos"), "without": ("Round table not included", "round", 18, "nos"),
+                  "cover": ("White outside cover beneath round table", "round", 19, "nos"), "made": ("Curtain, made to measure", "curtain", 21, "nos")}
         refused = {"part": ("[ LED TV on mobile floor stand ] - LED TV on stand", "tv-stand", 3, "nos"), "words": ("[ Round table ] - Round meeting table", "round", 5, "nos"),
                    "again": ("[ Round table ] - Supply of round table", "round", 7, "nos"), "denied": ("[ LED TV on mobile floor stand ] - LED TV w/o stand", "tv-stand", 8, "nos")}
         with as_before_these_rules():
@@ -610,7 +675,7 @@ class ListedLinesTest(unittest.TestCase):
 
     def assert_priced_as_drafted(self, printed):
         self.assertEqual(sorted((size, amount) for _words, size, amount in printed), sorted(
-            [("40 sqm", "560.0"), ("41 sqm", "574.0"), ("1 nos", "200.0"), ("32 nos", "768.0"), ("20 sqm", "500.0"), ("17 nos", "935.0"),
+            [("40 sqm", "560.0"), ("41 sqm", "574.0"), ("1 nos", "200.0"), ("32 nos", "768.0"), ("20 sqm", "500.0"), ("17 nos", "935.0"), ("18 nos", "990.0"), ("19 nos", "1045.0"), ("21 nos", "252.0"),
              ("3 nos", LATER), ("5 nos", LATER), ("7 nos", LATER), ("8 nos", LATER)]))
 
     def test_a_quote_confirmed_before_these_rules_is_made_again_as_it_was(self):
@@ -744,7 +809,8 @@ class LeftOpenTest(unittest.TestCase):
 
     def test_which_refused_lines_staff_can_pick_the_named_item_for(self):
         lookup = s.pricing_catalog_runtime_lookup({"items": [
-            *self.ITEMS, *LONGER[:2], listed("banner", "Roll up banner", "nos"), listed("plain-stool", "Bar stool", "nos", object_families=["stool"])]})
+            *self.ITEMS, *LONGER[:2], listed("banner", "Roll up banner", "nos"), listed("plain-stool", "Bar stool", "nos", object_families=["stool"]),
+            listed("laminate", "Laminate finish to partition wall", "sqm")]})
         evidence = quote_engine.CatalogEvidence(list(lookup.values()))
         for words, item_id, picked in (
                 ("[ Direct print on 5mm board ] - Direct print on 5mm foam", "on-board", True),
@@ -757,6 +823,8 @@ class LeftOpenTest(unittest.TestCase):
                 ("[ Bar stool ] - Bar stool, no backrest", "plain-stool", False),
                 ("[ Bar stool ] - Bar stool with lock", "plain-stool", False),
                 ("[ Bar stool ] - Bar with backrest", "plain-stool", False),
+                # It is another listed item, whose name ends in this one's (row 81).
+                ("[ Partition wall ] - Laminate finish to partition wall", "wall", False),
                 # It names one more listed item.
                 ("[ Direct print on 5mm board ] - Direct print on 5mm foam and roll up banner", "on-board", False),
                 # It says nothing that the longer name has more, or is about another thing.
@@ -801,6 +869,7 @@ class LeftOpenTest(unittest.TestCase):
         lookup = s.pricing_catalog_runtime_lookup({"items": [
             *self.ITEMS, listed("finish", "Laminate finish", "sqm"), listed("raft-9", "Raft 8m x 9m", "nos"), listed("raft-12", "Raft 8m x 12m", "nos"), listed("raft", "Raft", "nos"),
             listed("glass", f"sqm {GLASS}", "sqm"), listed("wood", f"sqm {WOOD}", "sqm"), CHINESE[0], *(item for item in PARTITIONS if item["id"] != "wall"),
+            listed("show-labour", "Labour during show days", "nos"), listed("wall-light", "LED outside wall light", "nos"),
             listed("store", "Lockable store room door", "nos"), listed("cladding", "Acrylic cladding to counter", "sqm")]})
         evidence = quote_engine.CatalogEvidence(list(lookup.values()))
         for words, item_id, items in (
@@ -809,6 +878,11 @@ class LeftOpenTest(unittest.TestCase):
                 ("Round cloth for round table", "round", ["round"]),
                 # Some of the item's own words in front, or no more than a colour and a material.
                 ("Door to store room", "store", []), ("White acrylic on counter", "cladding", []),
+                # Nor is one in front of a rarer relation word, where the next part says what the line is about (row 83) or is the item itself.
+                ("Black within reach tray underneath table", "table", ["table"]), ("White outside round table", "round", []), ("White table outside entrance", "table", []),
+                # Row 82 stays as it is: words cannot tell another name for the item from another thing, so both wait.
+                ("Security during show days", "show-labour", ["show-labour"]), ("Manpower during show days", "show-labour", ["show-labour"]),
+                ("Cover outside wall light", "wall-light", ["wall-light"]),
                 # A hyphenated word holds no relation word.
                 ("Built-in synthetic carpet tile", "tile", []),
                 # Nor is "off" one: it is part of what a thing is called.
@@ -827,6 +901,58 @@ class LeftOpenTest(unittest.TestCase):
                 (GLASS, "wood", ["wood", "glass"]), (f"{WOOD}, {GLASS}", "wood", []), ("White", "wood", [])):
             with self.subTest(words=words, item=item_id):
                 self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup[item_id], evidence), items)
+
+    def test_which_lines_call_their_item_by_a_longer_name_with_a_word_of_relation_in_front(self):
+        for item, longer, waits, kept in (
+                # The longer name describes the item: the line says so as the name does, in one phrase, and does not deny it.
+                ("Curtain", "Made to measure curtain", ("Curtain made to measure", "Curtain for stage, made-to-measure", "Curtain\uff08made to measure\uff09", "[ Curtain ] - In grey, made to measure",
+                                                         "Curtain made to measure without lining"),
+                 ("Curtain, not made to measure", "Curtain, to measure, made in one piece", "Curtain isn't made to measure")),
+                ("Banner", "Ready to hang banner", ("Banner for entrance, ready to hang",), ("Banner, ready for use, to hang at 3m",)),
+                ("Banner on stand", "Ready to hang banner on stand", ("Banner on stand, ready to hang",), ()),
+                # It is a thing for the item: the line names that only right behind the item.
+                ("Bar stool", "Cushion for bar stool", ("Bar stool cushion", "White bar stool cushion grey 40cm", "Bar stool cushions for lounge", "[ Bar stool ] - Bar stool cushion", "Bar stool cushion\uff0cgrey"),
+                 ("Bar stool, no cushion", "Bar stool\uff0cno cushion", "Bar stool, cushion included", "Bar stool, white cushion", "[ Bar stool ] - White cushion", "Bar stool c/w cushion", "Bar stool w/ cushion",
+                  "Bar stool including cushion", "Bar stool excluding cushion", "White cushion bar stool", "Bar stool, cushion to one side", "Bar stool cushion mounted")),
+                ("Bar stool", "Cushion for high bar stool", ("High bar stool cushion",), ("High bar stool, no cushion",)),
+                ("Bar stool", "Cushion with zip for bar stool", (), ("Bar stool, cushion with zip", "Bar stool, no cushion with zip")),
+                ("Bar stool", "Cushion for bar stool and table", (), ("Bar stool and table, no cushion",)),
+                ("Bar stool on base", "Cap for bar stool on base", ("Bar stool on base cap",), ("Bar stool on base, no cap",)),
+                ("Counter, curved, 2m", "Skirting to counter, curved, 2m", ("Counter, curved, 2m skirting",), ("Counter, curved, 2m, skirting by others",)),
+                ("Counter", "Laminate finish to counter top", (), ("Counter, no laminate to top", "Counter, white laminate to top")),
+                ("Partition wall", "Laminate finish to partition wall", ("Partition wall laminate finish",), ("White laminate partition wall",))):
+            lookup = s.pricing_catalog_runtime_lookup({"items": [listed("item", item, "nos", object_families=["own_label"]), listed("longer", longer, "nos", object_families=["another_label"]),
+                                                                 listed("third", f"Zip for {longer.lower()}", "nos", object_families=["third_label"])]})
+            evidence = quote_engine.CatalogEvidence(list(lookup.values()))
+            for words, offered in (*((words, ["item", "longer"]) for words in waits), *((words, []) for words in kept)):
+                with self.subTest(longer=longer, words=words):
+                    self.assertFalse(quote_engine.catalog_line_contradicts_item(words, lookup["item"], catalog_items=evidence))
+                    self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup["item"], evidence), offered)
+
+    def test_which_lines_say_their_own_item_is_not_there(self):
+        lookup = s.pricing_catalog_runtime_lookup({"items": [
+            listed("gazebo", "nos gazebo", "nos"), listed("sign", "No smoking sign", "nos"), listed("counter", "Curved counter, 2m", "nos", object_families=["curved_counter"]),
+            listed("stool", "Bar stool with backrest", "nos", object_families=["stool"])]})
+        evidence = quote_engine.CatalogEvidence(list(lookup.values()))
+        for item_id, denied, kept in (
+                ("gazebo", ("No gazebo", "Not a gazebo", "[ nos gazebo ] - Without any gazebos", "[ nos gazebo ] - This isn't a gazebo", "White, no gazebo for stage", "No gazebo required",
+                            "[ nos gazebo ] - Not included", "Gazebos (not required)", "White gazebo by others", "Gazebo excluded from scope",
+                            # Where the phrase ends, and only the phrase that names the item counts.
+                            "Gazebo by others - see plan", "Gazebo not included. White.", "Lights over stage, gazebo not included", "For stage: gazebo by others", "For stage - gazebo not included", "No gazebo: open corner", "Gazebo excluded:",
+                            # The marks of a Chinese keyboard.
+                            "Gazebo\uff08by others\uff09", "Gazebo\uff0cby others", "Gazebo\uff1aby others", "No gazebo\uff0cwhite", "Gazebo not included\u3002White", "\u3010Gazebo\u3011not required"),
+                 # Something else is denied, or "no" counts.
+                 ("Gazebo, no gazebo weights", "Gazebo, not in white", "Gazebo, not only a gazebo", "Gazebo, sides not included", "Gazebo with sides by others", "Gazebo, excluded sides",
+                  "Gazebo (excluded: transport)", "[ nos gazebo ] - Excluded: delivery", "Gazebo - not included: sides", "Gazebo\uff08not required\uff1alighting\uff09",  # Behind the colon stands what is left out.
+                  "Gazebo, cover for gazebo not included", "Gazebo weights not included", "Gazebo printed by others", "2 no gazebo", "No. gazebo")),
+                # A "no" or a comma in the item's own name says nothing.
+                ("sign", ("No smoking sign not included", "[ No smoking sign ] - Not a no smoking sign"), ("No smoking sign", "[ No smoking sign ] - No smoking sign, A4", '[ No smoking sign ] - "No smoking" in red')),
+                ("counter", ("[ Curved counter, 2m ] - Not a counter, 2m", "Curved counter, 2m, by others"), ("[ Curved counter, 2m ] - No counter top", "[ Curved counter, 2m ] - Not 2m")),
+                ("stool", ("[ Bar stool with backrest ] - Not a bar stool",), ("Bar stool with backrest, no backrest",))):
+            for words, waits in (*((words, True) for words in denied), *((words, False) for words in kept)):
+                with self.subTest(words):
+                    self.assertFalse(quote_engine.catalog_line_contradicts_item(words, lookup[item_id], catalog_items=evidence))
+                    self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup[item_id], evidence), [item_id] if waits else [])
 
     def test_a_line_waits_wherever_a_word_of_relation_stands_in_a_name_or_a_line(self):
         words = "toward towards within outside upon atop underneath beneath alongside opposite beyond via throughout before during after".split()

@@ -8,6 +8,7 @@ import subprocess
 import unittest
 
 from tests import test_webapp as existing
+from webapp import server as webapp
 
 ITEM = {"id": "synthetic-stool", "description": "nos. synthetic stool", "section": "Floors", "unit": "nos", "catalog_unit_price": 6}
 REFERENCE = {"id": "synthetic", "source": "company", "currency": "SGD", "digest_sha256": "sha256:" + "1" * 64, "items": [ITEM]}
@@ -76,6 +77,29 @@ class ConfirmRowsTest(unittest.TestCase):
         self.assertLessEqual({sent["price"] for confirm in result for sent in confirm["sent"]}, {"none", "historical"})
         # A refused Confirm leaves the quote as staff had it, without rows they deleted.
         self.assertEqual([[sent["id"] for sent in confirm["after_a_refusal"]] for confirm in result], [["row-1"], [], ["row-1", "row-2", "row-3"]])
+
+    def test_a_line_whose_words_hold_tags_is_read_once_everywhere(self):
+        """The first tag of its words decides the line and the rest are its words (#334): on the card, in its count, for Confirm, in
+        Output and on the server. Read again, the next tag would decide: a ticked line lost its row, one left out got a row."""
+        decision = {"Include": "Include", "Exclude": "Exclude", "Extra": "Custom", "Custom": "Custom", "Confirm": "Confirm", "Note": "Confirm"}
+        tags = [*decision, *map(str.upper, decision)]
+        cases = [("", "")] + [(first, "") for first in tags] + [(first, f"{second}: ") for first in tags for second in tags]
+        cases += [(first, f"{first}: {second}: ") for first in tags for second in tags]
+        given, expected = [], []
+        for own, accepted in (("Include", False), ("Exclude", False), ("Confirm", False), ("Custom", True)):
+            for first, rest in cases:
+                words = f"{rest}socket"
+                given.append({"id": "row-1", "tag": own, "text": f"{first}: {words}" if first else words, "quantity": 2, "unit": "nos", "custom_confirmed": accepted})
+                tag = decision[first.capitalize()] if first else own
+                rows = ["row-1"] if tag == "Include" or (tag == "Custom" and accepted) else []
+                expected.append({"shown": [[tag, words]], "card_count": len(rows), "count": len(rows), "rows": rows, "made": rows, "missing": rows,
+                                 "waits": int(tag == "Confirm" or (tag == "Custom" and not accepted))})
+        server = webapp.BASIS_CONFIRMATION
+        for saved, page, wanted in zip(given, self.page(read=given)["read"], expected, strict=True):
+            with self.subTest(tag=saved["tag"], words=saved["text"]):
+                self.assertEqual(page, wanted)
+                read = server.lines({"quoteBasisSections": [{"id": "floors", "title": "Floors", "lines": [saved]}]})
+                self.assertEqual(([[each["tag"], each["text"]] for each in read], sum(map(server.line_is_undecided, read))), (wanted["shown"], wanted["waits"]))
 
     def test_a_row_of_an_older_quote_that_names_no_line_still_counts_as_its_lines(self):
         old = {key: value for key, value in row("").items() if key != "source_basis_line_id"}
