@@ -4864,7 +4864,7 @@ function renderFiles() {
             <span></span>
             <div class="sr-only"></div>
           </div>
-          <button class="file-remove" type="button" ${index < state.images.length ? `data-remove-image="${index}"` : `data-remove-waiting="${index - state.images.length}"`} aria-label="Remove ${escapeHtml(image.name)}">x</button>
+          <button class="file-remove" type="button" data-remove-image="${index}" aria-label="Remove ${escapeHtml(image.name)}">x</button>
         </div>
       `;
     })
@@ -29699,10 +29699,12 @@ function wireEvents() {
   });
 
   elements.fileList.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-remove-image], [data-remove-waiting]");
+    const button = event.target.closest("[data-remove-image]");
     if (!button) return;
-    if (button.dataset.removeWaiting) filesWaiting.remove(filesWaiting.here()[Number(button.dataset.removeWaiting)]);
-    else removeImageAt(Number(button.dataset.removeImage));
+    const index = Number(button.dataset.removeImage);
+    const waiting = filesWaiting.here()[index - state.images.length];
+    if (waiting) filesWaiting.remove(waiting);
+    else removeImageAt(index);
   });
 
   document.querySelectorAll("button[data-side-panel]").forEach((button) => {
