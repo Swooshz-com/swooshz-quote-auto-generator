@@ -270,7 +270,8 @@ class OwnerUatContractTest(unittest.TestCase):
                 manual['pricing_authority']['price_currency'] = 'AUD'
                 for section in original['quote_basis_sections']:
                     for line in section['lines']:
-                        line.update(tag='Include' if line['id']=='cat-row' else 'Custom', custom_pricing=line['id']!='cat-row')
+                        line.update(tag='Include' if line['id']=='cat-row' else 'Custom', custom_pricing=line['id']!='cat-row',
+                                    custom_confirmed=line['id']!='cat-row')
 
                 def sync(payload):
                     f._ledger_sync(payload)
@@ -282,7 +283,7 @@ class OwnerUatContractTest(unittest.TestCase):
                         for key,value in webapp.quote_commercial_snapshot_raw_values(details).items()}
                     draft.update(quoteDetails=details, pricingReferenceId=payload['pricing_reference_id'],
                         pricingReferenceSource=payload['pricing_reference_source'], outputRevision=0,
-                        outputRows=copy.deepcopy(payload['line_items']))
+                        outputRows=copy.deepcopy(payload['line_items']), basisConfirmed=True)
                     payload.update(quote_exchange_rate=1.37)
                     payload['quote_session']['commercials'].update(currency='AUD', exchange_rate=1.37)
                     return payload

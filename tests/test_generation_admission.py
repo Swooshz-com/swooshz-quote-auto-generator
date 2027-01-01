@@ -390,6 +390,22 @@ class GenerationAdmissionCases:
                 self.assert_refused(earlier, refused, "superseded_generation")
                 self.assertEqual(self.storage.quote_session_export_artifact(self.session_id, "pdf")["content"], later.content[1])
 
+    def test_a_request_refused_for_an_undecided_line_does_not_stop_a_run_under_way(self):
+        for mode in self.modes:
+            with self.subTest(mode=mode), self.case(mode):
+                earlier = AdmissionRun(self, "k").admit()
+                honest = self.payload
+                self.payload = copy.deepcopy(honest)
+                self.payload["quote_session"]["draft_state"].update(basisConfirmed=False, quoteBasisSections=[
+                    {"id": "floor", "title": "Floor", "lines": [{"id": "carpet", "tag": "Confirm", "text": "Synthetic carpet", "quantity": 9, "unit": "sqm"}]}])
+                refused = AdmissionRun(self, "undecided")
+                self.payload = honest
+                answer = refused.start().finish()
+                self.assert_refused(refused, answer, "quote_draft_stale")
+                self.assertIs(answer["result"]["basis_undecided"], True)
+                self.assertFalse(refused.rendering.is_set(), "a file was made")
+                self.assert_published(earlier, earlier.finish())
+
     def test_admission_is_refused_when_the_quote_changed_before_it(self):
         for mode in self.modes:
             with self.subTest(mode=mode), self.case(mode):
