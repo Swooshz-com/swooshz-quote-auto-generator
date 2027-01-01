@@ -8,8 +8,7 @@
   "test_long_quote_browser: added up from the times of its tests in those runs, when one file held them otherwise",
   "test_long_quote_kept_browser: added up from the times of its tests in those runs, when one file held them otherwise",
   "test_prices_kept_browser: 1.3 x its time on a developer's PC, until its first CI run",
-  "test_copy_opens_browser: its time in those runs, plus what its new sign-in cases took on a PC",
-  "test_signed_out_elsewhere_browser: its time in those runs, plus what its new cases took on a PC"
+  "test_signed_out_elsewhere_browser: its time in those runs, plus what its new cases took on a PC; test_copy_opens_browser the same, for its new sign-in cases"
  ],
  "leg_budget_seconds": 900,
  "file_budget_seconds": 300,
