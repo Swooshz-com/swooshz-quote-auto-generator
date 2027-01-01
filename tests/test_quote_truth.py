@@ -13,6 +13,7 @@ import zipfile
 
 from tests import test_generate_quote as files
 from tests import test_quote_template_render as templates
+from tests.quote_template_support import standard_in_calibri_13
 from tests.test_webapp import ROOT, require_node, webapp
 
 
@@ -239,12 +240,12 @@ class UnitWordsStayWholeTest(unittest.TestCase):
                 cells[value] = alignment is not None and alignment.get("shrinkToFit") == "1" and alignment.get("wrapText") != "1"
         return cells
 
-    def files_of(self, lines):
+    def files_of(self, lines, template=None):
         layout = files.QuantityLayoutTest("test_unrepresentable_numeric_quantity_token_is_rejected")
         self.addCleanup(layout.doCleanups)
         lines = [layout.line(f"Item {index}", quantity, unit, 10.0) for index, (quantity, unit) in enumerate(lines)]
         yield "bundled layout", layout.workbook(lines)[0]
-        tmp, path = templates.render(templates.qt.load_standard_quote_template(), templates.synthetic_brief(), lines)
+        tmp, path = templates.render(template or templates.qt.load_standard_quote_template(), templates.synthetic_brief(), lines)
         with tmp:
             yield "quote template", path
 
@@ -262,13 +263,17 @@ class UnitWordsStayWholeTest(unittest.TestCase):
                 self.assertEqual([cells.get(words) for words in ("41 nos", "42 sqm", "43 lot")], [False, False, False])
 
     def test_the_column_counts_for_what_it_prints_at(self):
-        # Standard's columns print in its own Calibri 13, wider than the bundled layout's: the word is 7 points there, under 6 here.
-        cells = {how: self.quantity_cells(path) for how, path in self.files_of([(41, "telecommunications")])}
+        # A copy of the earlier Standard prints its columns in its own Calibri 13, wider than the bundled layout's and Standard's:
+        # the word is 7 points there, under 6 here.
+        lines = [(41, "telecommunications")]
+        self.assertEqual([self.quantity_cells(path).get("telecommunications") for _, path in self.files_of(lines)], [None, None])
+        cells = {how: self.quantity_cells(path) for how, path in self.files_of(lines, standard_in_calibri_13())}
         self.assertEqual({how: column.get("telecommunications") for how, column in cells.items()}, {"bundled layout": None, "quote template": True})
 
     def test_the_table_s_own_font_counts(self):
-        # Standard's table is Calibri, not bold: the unit prints at 6.1 points there. In Arial it would be 5.7, in bold 5.95.
-        [cells] = [self.quantity_cells(path) for how, path in self.files_of([(41, "telecommunications-kits")]) if how == "quote template"]
+        # This template's table is Calibri, not bold: the unit prints at 6.1 points there. In Arial it would be 5.7, in bold 5.95.
+        files_of = self.files_of([(41, "telecommunications-kits")], standard_in_calibri_13())
+        [cells] = [self.quantity_cells(path) for how, path in files_of if how == "quote template"]
         self.assertIs(cells.get("telecommunications-kits"), True)
 
     def test_a_word_too_long_to_be_read_in_smaller_type_is_cut_as_before(self):
@@ -301,6 +306,18 @@ class UnitWordsStayWholeTest(unittest.TestCase):
         with tmp:
             cells = self.quantity_cells(path, "C")
         self.assertEqual([cells.get(unit) for unit in units], [True] * 5 + [None])
+
+    def test_a_narrow_unit_column_keeps_most_of_a_digit_free(self):
+        # A tenth of a column this narrow is too little: with that alone the second unit of each was let in, and Excel printed such
+        # units at 5.56 points in the column 5 wide (#445).
+        for width, units in ((5, ("banners", "drawings")), (6, ("drawings", "showcases"))):
+            definition = templates.custom_template()
+            definition["grid"]["columns"][2]["width"] = width
+            lines = [dataclasses.replace(line, unit=unit) for line, unit in zip(templates.synthetic_lines(len(units)), units, strict=True)]
+            tmp, path = templates.render(definition, templates.synthetic_brief(), lines)
+            with tmp, self.subTest(width=width):
+                cells = self.quantity_cells(path, "C")
+                self.assertEqual([cells.get(unit) for unit in units], [True, None])
 
     def test_a_wider_unit_column_keeps_more_free_and_none_breaks_what_was_whole(self):
         # A tenth of the column stays free. With 0.8 of a digit, as at 8 wide, this unit was let in at 10 and Excel printed it at 5.84 points.

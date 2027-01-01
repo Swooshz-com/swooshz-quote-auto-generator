@@ -1116,11 +1116,11 @@ the owner-approved CI lane.
   tick that sets Output aside on a confirmed quote: that one may save it whole,
   once. On a reopened quote the byte budgets are its own sizes plus an allowance
   read from its own lines and Output rows (what a tick writes on a line, in the
-  basis text and in the browser copy's restore key, a line's entry in the save, a
-  row's price checks, a second one where the row no longer has the words its price
-  was given for), never as large as the quote, so one extra copy fails whatever its
-  size; the job confirms its quote, measures what the ticks wrote and what the price
-  checks cost, and makes the page check every price once more, which must fail.
+  basis text and in the browser copy's restore key, a line's entry in the save, and in
+  a whole-quote save a row's price checks, a second one where the row no longer has
+  the words its price was given for), never as large as the quote, so one extra copy fails whatever its
+  size; the job confirms its quote, measures what the ticks wrote, holds a
+  click to no price check, and makes a click check them for Output's hidden buttons, which must fail.
   Serialised bytes, text encoding, long frames and
   input-to-paint have budgets. The build before this check was added fails it.
   The quote is then grown, reopened from the dashboard and probed as Pass A
@@ -1162,7 +1162,8 @@ the owner-approved CI lane.
   table and totals and the layout rules in `docs/quote-template-schema.md`. It
   also checks the Standard template against the bundled quotation layout
   (widths, hidden columns, margins, logo repeat, page rows, labels, exclusions
-  text and body font), so changing either one alone fails. The rendered output
+  text and sheet font) and pins what differs on purpose (page rows, columns F and
+  I, the company box margin), so changing either one alone fails. The rendered output
   is compared with the bundled layout by `tests.test_quote_template_render`.
   Page-fit cases check each font's row limit at its boundary (small and large
   Calibri and Arial sizes) and the company details box room.
@@ -1201,13 +1202,21 @@ the owner-approved CI lane.
   without LibreOffice and fails in CI if LibreOffice is missing. Changes to the
   legacy layout path also run `tests.test_generate_quote`,
   `tests.test_profile_layout_safety` and `tests.test_quote_exclusions`.
+- Words beside the amounts: run `python -m unittest tests.test_quote_words_beside_amounts`
+  after any change to how a description or a section title is broken into lines. It
+  checks that a first line too wide for its room is broken so that every word is
+  there, that a line in Russian, Greek, Thai or another measured script keeps its
+  rows when it fits, and that saved templates give the same workbook as before
+  wherever nothing was cut (recorded digests). `tests/quote_template_support.py` holds
+  Standard as it was saved in copies made before it printed at 70 %.
 - PDF pages: run `python -m unittest tests.test_quote_pdf_pages` after any change
   to the PDF export, page breaks, row heights or page settings. It prints made-up
   quotes with the installed LibreOffice (bundled layout, Standard, admin templates
   with other fonts, row heights, margins, logos and columns, long and rich text)
   and checks in the real PDF that each page holds exactly the rows between two
   manual breaks, with its table header and logo, at the workbook's positions and
-  one zoom. It skips locally without LibreOffice and fails in CI if it is missing.
+  one zoom: 70 % for Standard, from one page to more than four, and 59 % for a copy
+  saved earlier; and that no word of a description prints under its amount. It skips locally without LibreOffice and fails in CI if it is missing.
 - Saved quote templates: run `python -m unittest
   tests.test_quote_template_storage tests.test_quote_template_permissions
   tests.test_quote_template_generation tests.test_profile_quote_template_fields

@@ -351,10 +351,10 @@ export class QuoteFlow {
     let wanted = [column, row, 0, 0, ...size], by = [0, 0, 0, 0, 0.2, 0.2];
     if (kind === "pdf") {
       // The PDF is the sheet made smaller to fit the paper. The customer's name in row 6 and the table's headings in row 20 tell
-      // how much; the logo's column starts 1.084 table widths from the table's left edge. Excel prints pictures a little smaller.
+      // how much; the logo's column starts 1.071 table widths from the table's left edge. Excel prints pictures a little smaller.
       const [customer, headings] = read.lines_down, [left, right] = read.table;
       const rowHeight = (headings - customer) / 14, shrunk = rowHeight / 18.7;
-      wanted = [left + 1.084 * (right - left), headings - (20.5 - row) * rowHeight, ...size.map((side) => side * shrunk)];
+      wanted = [left + 1.071 * (right - left), headings - (20.5 - row) * rowHeight, ...size.map((side) => side * shrunk)];
       by = [8, 8, 0.1 * wanted[2], 0.1 * wanted[3]];
     }
     assert(pages.length === read.pages && pages.every((page, index) => page === index + 1) && places.every((place) => allNear(place, wanted, by)),

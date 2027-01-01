@@ -1059,11 +1059,13 @@ const probedQuotes = [
   const read = (sizes) => sizes && { basis_flags_bytes: 0, restored_ticks_bytes: 0, ...sizes };
   return { ...quote, sizes: read(quote.sizes), after: read(quote.after) };
 });
-const probedSamples = ({ sizes, setAsideAt = Infinity, after, clicks }) => clicks.map(([click, changing, serialisedBytes, saved], index) => {
+const probedSamples = ({ sizes, setAsideAt = Infinity, after, clicks }) => clicks.map(([click, changing, recordedBytes, saved], index) => {
   const [group, action] = click.split(":");
   const outputSetAside = index === setAsideAt ? 1 : 0;
   // As probeOpenQuote judges them: the tick that sets Output aside is judged on the sizes after it.
   const held = index < setAsideAt ? sizes : after;
+  // The page these were probed on still checked each priced Output row at every click that changed something (#445 row 87).
+  const serialisedBytes = recordedBytes - changing * clickProbe.PRICE_CHECKS * held.price_check_bytes;
   return { click, held, outputSetAside, posts: saved ? [{ files: 0, lineSave: saved < held.quote_bytes / 2, bytes: saved }] : [],
     sample: { group, action, clicks: action === "burst" ? 5 : 1, changingClicks: changing, serialisedBytes, outputSetAside } };
 });
@@ -1081,13 +1083,12 @@ test("every click of quotes of many shapes fits its budget, and one extra copy o
   }
 });
 
-test("a price the page looks at twice where it need not goes over, on a quote where some prices take a second look", () => {
+test("a click that checks the prices of Output's rows goes over, on a quote where some prices take a second look", () => {
   const { sizes, clicks } = probedQuotes.at(-1);
   const budget = clickProbe.quoteClickBudget(sizes);
+  // As recorded: the page checked them for Output's hidden buttons then.
   for (const [click, changing, serialisedBytes, saved] of clicks.slice(0, 4)) {
-    // One more look at every price each time the page checks them: the same characters again.
-    const again = clickProbe.PRICE_CHECKS * sizes.price_check_bytes;
-    assert.deepEqual(judged({ changingClicks: changing, serialisedBytes: serialisedBytes + again }, [{ files: 0, lineSave: true, bytes: saved }], budget), ["serialised too much data"], click);
+    assert.deepEqual(judged({ changingClicks: changing, serialisedBytes }, [{ files: 0, lineSave: true, bytes: saved }], budget), ["serialised too much data"], click);
   }
 });
 
