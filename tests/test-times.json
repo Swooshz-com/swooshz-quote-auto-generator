@@ -255,6 +255,7 @@
   "tests/test_quote_truth.py": 0.6,
   "tests/test_quote_truth_browser.py": 48.2,
   "tests/test_quote_upload_storage.py": 43.2,
+  "tests/test_quote_words_beside_amounts.py": 7.0,
   "tests/test_reanalysed_output_browser.py": 73.0,
   "tests/test_reference_image_limits.py": 53.8,
   "tests/test_refused_press_browser.py": 67.0,

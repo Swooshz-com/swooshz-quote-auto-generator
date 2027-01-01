@@ -69,6 +69,214 @@ TEXT_WIDTHS = {
         1251, 1251, 1251, 1251, 797, 1139, 682, 1251, 1139, 1593, 1139, 1139, 1024, 797, 573, 797, 1196,
     )),
 }
+# The same for other letters and signs of those fonts, from the font files: signs, Latin letters that are no accented form of a
+# plain one, Greek, Cyrillic, Hebrew and Arabic (each letter as it stands alone, its widest form). Runs of letters from the
+# first one's code, three hex digits a letter; 000 is a letter the font lacks or a mark over a letter.
+MORE_TEXT_WIDTHS = {
+    "Calibri": ({
+        0x00A1: (
+            "29b3fc40e3fc40e3fc3fc3246ad3384193fc27340e3272b63fc2b02ad2564664b02052751f836141951755f5673b54a14a14a14a1"
+            "4a14a161b4443e83e83e83e82042042042044ff52a54c54c54c54c54c3fc54f5225225225223e64224383d53d53d53d53d53d562f"
+            "3623fb3fb3fb3fb1d61d61d61d64344344384384384384383fc43c43443443443439f43439f"
+        ),
+        0x0110: "4ff46a",
+        0x0131: "1d6",
+        0x0141: "3701fb",
+        0x0152: "6ef6cc",
+        0x0391: (
+            "4a145a3534843e83bf4fc54c2044284956d752a3ef54c4fc4220003ab3e63e66134276005502043e648a3a544c23245548a440392"
+            "4303a52c844c4412323a33b446639730243846c4123494413194555363695a9592"
+        ),
+        0x0400: (
+            "3e83e84ff3704613ad20420428d6fa7034f24585224384f54a144d45a3705273e86683ca5225224584e36d74fc54c4f94224443e6"
+            "43859442751c4726f271e4eb6184404627084713d54433d52c44773fb5833624534533b641556944743842a43436231939f4fe377"
+            "4553c05d45fe44a5543c238b5c63cb3fb3fb4532c438d3211d61d61ea6026284433b645339f433"
+        ),
+        0x0490: "3762d5",
+        0x05D0: "44b3f32f338f48f1da25349d46e1da3903ce3784ae4a51da2eb48b43142745437a3e244b39058c4d7",
+        0x060C: "266",
+        0x061B: "266",
+        0x061F: "3ca",
+        0x0621: (
+            "30127617937a18555b1856692c66696694ca4ca4ca34734735835872b72b84684661c61c4b54b572072055b55b55b05f6c84f9556"
+            "45f36e45b52437a55b55b"
+        ),
+        0x0660: "410410410410410410410410410410",
+        0x2010: "27300040e3fc73e73e3293fc1ff1ff1ff1ff3593593593583fc3fc3fc000205000586",
+        0x2032: "1c4334",
+        0x2039: "2b62b6",
+        0x20AC: "40e",
+        0x2122: "5a4",
+        0x2212: "3fc",
+        0x2248: "3fc",
+        0x2260: "3fc",
+        0x2264: "3fc3fc",
+    }, {
+        0x00A1: (
+            "29b3fc40e3fc40e3fc3fc3516ad35444f3fc27340e31f2bd3fc2b42b02684824c822426d20537b44f54358759d3b54d94d94d94d9"
+            "4d94d963443c3e73e73e73e722222222222251d5455695695695695693fc5725395395395394284424703f33f33f33f33f33f3633"
+            "3594074074074071f71f71f71f744b44b44d44d44d44d44d3fc45a44b44b44b44b3ca44b3ca"
+        ),
+        0x0110: "51d48d",
+        0x0131: "1f7",
+        0x0141: "37621c",
+        0x0152: "6fe6be",
+        0x0391: (
+            "4d947c34749f3e73d350c5692224604c06fe5453f056950c4420003c23f64286694686765722224284ba3a945a24a4634ba45d3bd"
+            "4433a92ea45a45c24a3d73e44823c531544d4a243e34145b32446359839b5e75be"
+        ),
+        0x0400: (
+            "3e73e751637544f3c82222222a672a72c50f4815374615074d947247c3755623e76a93db5375374815086fe50c56950a44243c3f6"
+            "4615ca46854348e72d76a51d66346d44f74f4983f34423f52d64a84075e536a4744743f54355b545d44d44644b35931e3ca5673ad"
+            "47f3e861b6504775b23f537f6063fc40740746d2d63803311f71f720b63665a4613f54743ca44c"
+        ),
+        0x0490: "3792f0",
+        0x05D0: "4653fb30839c4991ff2794ab4881ff3923cf3804bb4b81ff2fc4b044f4404673b240a47a3925c84e9",
+        0x060C: "283",
+        0x061B: "283",
+        0x061F: "3ca",
+        0x0621: (
+            "30c27a18a39b18255d1826842e16846844f04f04f037f37f3723727727728788786526524cd4cd75d75d55d55d55d06a6fe5165a3"
+            "47e3a047456439b55d55d"
+        ),
+        0x0660: "410410410410410410410410410410",
+        0x2010: "27300040e3fc73e73e3d93fe21021021021037b37b37b37b3fc3fc3fc0002230005b1",
+        0x2032: "1b7343",
+        0x2039: "2c12c1",
+        0x20AC: "40e",
+        0x2122: "5c3",
+        0x2212: "3fc",
+        0x2248: "3fc",
+        0x2260: "3fc",
+        0x2264: "3fc3fc",
+    }),
+    "Arial": ({
+        0x00A1: (
+            "2aa4734734734732144732aa5e52f64734ac2aa5e546b3334642aa2aa2aa49c44c2aa2aa2aa2ec4736ac6ac6ac4e3556556556556"
+            "5565568005c75565565565562392392392395c75c76396396396396394ac6395c75c75c75c75565564e347347347347347347371d"
+            "4004734734734732392392392394734734734734734734734644e3473473473473400473400"
+        ),
+        0x0110: "5c7473",
+        0x0131: "239",
+        0x0141: "4731c7",
+        0x0152: "80078d",
+        0x0391: (
+            "5565564685585564e35c76392395565586aa5c75336395c75560004f24e35566625566af5fb2395564a03914731c74604a049a400"
+            "4743913874734731c740040049c40039547358548d3db4f03294605304335b463f"
+        ),
+        0x0400: (
+            "5565576eb4555c05562392394008758156d54a95c05155c055654055645556b5567634d55c05c04a95406aa5c76395c05565c74e3"
+            "5156155565eb5557557806557155405c08155c74734954402eb4ab47355a3ab4784783804ab58046b4734554734003aa400695400"
+            "49542b66b6955005c042b4156004554734734732eb4154001c72391c774068047338047840046b"
+        ),
+        0x0490: "3e934a",
+        0x05D0: "4814563314114d11f930f4ca4b81f94133b03b44ca4cf1f92d249843c48845f3b13d446641358e524",
+        0x060C: "28d",
+        0x061B: "28d",
+        0x061F: "2da",
+        0x0621: (
+            "34d1a81a83751a851b1a85b52425b55b54814814812b32b33e93e96926928c98c94a74a745a45a67f67f51b51b51b1a864f4a74cf"
+            "40d2b443524237551b51b"
+        ),
+        0x0660: "435435435435435435435435435435",
+        0x2010: "00000047347380080034e46b1c71c71c71c72aa2aa2aa2aa4734732cd000000000800",
+        0x2032: "1802d5",
+        0x2039: "2aa2aa",
+        0x20AC: "473",
+        0x2122: "800",
+        0x2212: "4ac",
+        0x2248: "464",
+        0x2260: "464",
+        0x2264: "464464",
+    }, {
+        0x00A1: (
+            "2aa47347347347323d4732aa5e52f64734ac2aa5e546b3334642aa2aa2aa49c4732aa2aa2aa2ec4736ac6ac6ac4e35c75c75c75c7"
+            "5c75c78005c75565565565562392392392395c75c76396396396396394ac6395c75c75c75c75565564e347347347347347347371d"
+            "4734734734734732392392392394e34e34e34e34e34e34e34644e34e34e34e34e34734e3473"
+        ),
+        0x0110: "5c74e3",
+        0x0131: "239",
+        0x0141: "4e3239",
+        0x0152: "80078d",
+        0x0391: (
+            "5c75c74cf5c05564e35c76392395c75566aa5c75266395c75560004cd4e355669155667966a2395564eb39c4e32394a84eb4e2473"
+            "4da3cc3af4e34532394764734e54733904e36204f34295793924a85b949b6076c2"
+        ),
+        0x0400: (
+            "55655a7154895b15562392354738c08807004e25c04fa5c05c75c05c74895b355673b5035c05c04e259d6aa5c76395c05565c74e3"
+            "4fa6d45565d859f80a8276f57d55c05b18405c04734f14eb3555144735ac3fa4eb4eb4015155eb4d54e34d54e34733eb473700473"
+            "4eb4a56ab6c05d56d54eb46b6d54ab4734734e335546b4732392402397c07404e34014eb4734d5"
+        ),
+        0x0490: "3e5393",
+        0x05D0: "4a949b3a74664ea22f34e4ed50322f42c3ed3f84e350a22f3164e84594c04b23ff41849542c5b8563",
+        0x060C: "28d",
+        0x061B: "28d",
+        0x061F: "2da",
+        0x0621: (
+            "3c01e81bc39c1bc5281bc5322be53253249e49e49e2be2be37637673273288088043043045445460e60e5285285281966104e6454"
+            "39c2e24542be39c528528"
+        ),
+        0x0660: "47e47e47e47e47e47e47e47e47e47e",
+        0x2010: "0000004734738008003fb46b2392392392394004004004004734732cd000000000800",
+        0x2032: "1eb3d5",
+        0x2039: "2aa2aa",
+        0x20AC: "473",
+        0x2122: "800",
+        0x2212: "4ac",
+        0x2248: "464",
+        0x2260: "464",
+        0x2264: "464464",
+    }),
+}
+# Neither font has Thai, Devanagari or Tamil letters. Excel prints them from Tahoma and Nirmala UI, whichever of the two fonts
+# the cell asks for: regular, then bold.
+BORROWED_TEXT_WIDTHS = ({
+    0x0E01: (
+        "4c34e753d4ec4ec5623f04734f65045816e56a84f84f84736796fa6d34ec4ec4ae5ba4524e550a50a50e50e5aa5964f84cb4a236f"
+        "4894ee4f83e14ec5f44dd55c5b84c34c343b3960003e13e10000000000000000000000000000000004b62a84bc3f03894173e13fe"
+        "0000000000000000000000004d14d150e57b5815dd5dd52b6316315b858d885"
+    ),
+    0x0903: (
+        "0016906908a44884885a37a37496014904904904908a48a48a48a46e86c44fd5236c05696545fd6206534ba56f5b95215ee4e5519"
+        "4fb5124dc4dc4d17284fc5bc5634fa3e93e95b770b70b4b46424da5c34d10002140004b8214214214000000000000000000000000"
+        "21421421421400021e2148870000000000000000000006e86c44fd5fd5b95217285047496010000003755124263b04614324b44e2"
+        "4e75404a3487"
+    ),
+    0x0B83: (
+        "60100092fa9786c6968f4bec0000000006da6da788000770770fff71500000000088167800079a00093e6cf000000000d7f6f2000"
+        "00000066da0b6ce0000000007ad8305aa7358048a27a583f9dbadca94cfe0000000000005ad21600000100100000000071d5d69c6"
+        "000fffffffff00000000078a0000000000000000008a20000000000000000000000000000000000000000004777158e082f7e6927"
+        "9186da98e93e"
+    ),
+}, {
+    0x0E01: (
+        "5715985be5805805db45a4f05605f462b7937a85935934d56be80e8395805805715d34c756f5735735d75d766866859355e552433"
+        "57152559343f5815aa5255ae6935105104813cf00043f43f00000000000000000000000000000000057d2be50c3d93d943143f458"
+        "0000000000000000000000004f250e5ba6375a863d63d5737ba6316cb63d85a"
+    ),
+    0x0903: (
+        "0016d96d994f4e24e25b07cd76a6a44c94c950250294f94f94f94f73f7ad5705737085a96c96746c66e85125db5ef51068c53b5af"
+        "5125b758a58a51a7765446635bd5564414416207957955176ca542662511000276000503276276276000000000000000000000000"
+        "27627627627600028027696400000000000000000000073f7ad5706745e551077655175f67c0000003d95cb48a3ff4ba45b52c4e6"
+        "52b5c34f94d9"
+    ),
+    0x0B83: (
+        "63c0009ddb3f8e36fc91fc390000000007137137e4000822822fff7540000000008e96b60007e20009d06c8000000000e7c742000"
+        "000000704abb75e0000000007fe8876127ac8a392e7ea8f7a43b71b84dac00000000000061c266000001001000000000799619a13"
+        "000fffffffff00000000081e00000000000000000092e0000000000000000000000000000000000000000004c175493f88d885959"
+        "9637139db9a2"
+    ),
+})
+
+
+def _letter_widths(font: str, bold: int) -> dict[str, int]:
+    runs = {ord(" "): TEXT_WIDTHS[font][bold]}
+    for start, packed in (*MORE_TEXT_WIDTHS[font][bold].items(), *BORROWED_TEXT_WIDTHS[bold].items()):
+        runs[start] = tuple(int(packed[at:at + 3], 16) for at in range(0, len(packed), 3))
+    return {chr(start + index): width for start, widths in runs.items() for index, width in enumerate(widths) if width}
+
+
+LETTER_WIDTHS = {font: tuple(_letter_widths(font, bold) for bold in (0, 1)) for font in TEXT_WIDTHS}
 # Page fit is a model with a measured margin, not an exact copy of Excel. Excel for Windows sizes the
 # digit from the font hinted at a whole-pixel size on its display, so the unit below is the narrowest of
 # the exact width and its whole-pixel width at each Windows scaling preset. Excel prints rows taller than
@@ -461,14 +669,13 @@ def _visible_width_units(grid: dict[str, Any], first: int, span: int) -> float:
 
 
 def text_em(character: str, font: str, bold: bool) -> float:
-    """Advance of a character as a fraction of its font size: the font's own for the letters from the space to "~", their
-    accented forms and the no-break space, none for a mark over a letter, and a full em for any other."""
+    """Advance of a character as a fraction of its font size: as measured for the letters of LETTER_WIDTHS, their accented
+    forms and the no-break space, and none for a mark over a letter. Any other counts as a full em, which Chinese, Japanese
+    and Korean letters are; most others are narrower, so a line of them is broken too early rather than cut."""
     if unicodedata.category(character) in {"Mn", "Me"}:
         return 0.0
     letter = " " if character == "\u00a0" else unicodedata.normalize("NFD", character)[0]
-    widths = TEXT_WIDTHS[font][1 if bold else 0]
-    index = ord(letter) - ord(" ")
-    return widths[index] / FONT_UNITS_PER_EM if 0 <= index < len(widths) else 1.0
+    return LETTER_WIDTHS[font][1 if bold else 0].get(letter, FONT_UNITS_PER_EM) / FONT_UNITS_PER_EM
 
 
 def width_unit_points(theme: dict[str, Any]) -> float:
@@ -789,5 +996,5 @@ def quote_template_fingerprint(definition: dict[str, Any]) -> str:
 
 
 def load_standard_quote_template() -> dict[str, Any]:
-    """The built-in read-only Standard template that mirrors the bundled quotation layout."""
+    """The built-in read-only Standard template that follows the bundled quotation layout."""
     return read_quote_template(STANDARD_TEMPLATE_PATH.read_bytes())
