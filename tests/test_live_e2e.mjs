@@ -284,7 +284,7 @@ test("the first Ctrl+C lets a check end by itself, a second one ends it at once"
   assert.deepEqual([said, exit], [["ready", "stopping"], 130]);
 });
 
-test("after Ctrl+C no step starts, and the step in hand fails at once, whatever it waits for", async () => {
+test("after Ctrl+C no step starts, and the step in hand fails at once, whatever it waits for", { timeout: 10000 }, async () => {
   for (const before of [true, false]) {
     const stop = new AbortController();
     const press = () => stop.abort(new Error("stopped by hand"));

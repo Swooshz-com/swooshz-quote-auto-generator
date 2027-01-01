@@ -1534,13 +1534,18 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      judged and sent by one guard, which refuses a write that is not to one of
      the run's own items and then stops the run. Exit code 0 is a pass, 1 a
      failure or something left behind, 2 a run that did not start.
-   - **Ctrl+C** stops it after the step in hand, and it then takes its items away
-     itself. A second Ctrl+C ends it at once.
-   - **If it was stopped half way** (a crash, a closed laptop, a second Ctrl+C),
-     run the line it printed first. It needs no OK, works after a rollback too,
-     and can be run again until it reports nothing left. If it says that an item
-     may still appear (its save was never answered), run it once more before step
-     9:
+   - **Ctrl+C ends it at once** when it was started on Windows through
+     `toolkit env run`, as above: its items stay on the app until the clean line
+     below has been run. Closing the window or stopping the task does the same,
+     however it was started. Started straight, the run ends the step in hand at
+     Ctrl+C and then takes its items away itself; a second Ctrl+C ends it at once.
+   - **If it was stopped half way** (Ctrl+C as above, a closed window, a stopped
+     task, a crash, a closed laptop), run the clean line it printed first, started
+     as here. So do it whenever the window is back at its prompt and the run has
+     not said how many lines pass. The line needs no OK, works after a rollback
+     too, and can be run again until it reports nothing left. If it says that an
+     item may still appear (its save was never answered), run it once more before
+     step 9:
 
      ```powershell
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD -- node scripts\live-feature-run.mjs clean --run "_logs\live-run\<tag>\items.jsonl"

@@ -38,7 +38,9 @@
 // analysed (a second paid analysis). Stopping and starting the helper stays the operator's: the script says when, and goes on
 // at Enter or at the file it names. A run that ends before its last analysis passed says helper_left_off. Live has no such
 // case: like every writing profile, this one refuses a live host.
-// Ctrl+C fails the step in hand and the check still writes its result and says what is left; a second one ends it at once.
+// Started straight, Ctrl+C fails the step in hand and the check still writes its result and says what is left; a second one
+// ends it at once. Started through `toolkit env run` on Windows, as live-readonly on live is, the first one ends it at once,
+// with no result.
 // live-readonly with --manifest is the live-data walk (Pass A on the copy of
 // live, Pass B on live): it reopens the manifest quotes and the newest quotes
 // the login owns, checks their files, blocks, booth box and quantity boxes,
@@ -1758,7 +1760,7 @@ async function main(argv) {
   const playwright = await import("playwright");
   const stop = new AbortController();
   onCtrlC(() => {
-    console.error("rehearsal-check: stopped by hand. It writes its result and ends; press Ctrl+C again to end at once.");
+    console.error("rehearsal-check: stopped by hand. Wait for the line with its result; press Ctrl+C again to end at once. If this window is back at its prompt without that line, the check was ended before it wrote one.");
     stop.abort(new Error("stopped by hand"));
   });
   const result = await runChecks({ ...options, stop: stop.signal }, playwright);

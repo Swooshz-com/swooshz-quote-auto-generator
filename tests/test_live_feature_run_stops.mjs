@@ -79,14 +79,26 @@ const STOP_WAIT_MS = STOPPED_RUN_TEST_MS - 50000;
 const app = await StaffsApp.start();
 test.after(() => app.close());
 
+// What a stopped run has on the screen to clean up with: the list file its command names, once the words beside it are all
+// there. A person may have nothing else when the window is back at its prompt.
+function cleanLineIn(printed) {
+  const [, list] = printed.match(/node scripts\/live-feature-run\.mjs clean --run "([^"]+)" --allow-loopback-http/) ?? [];
+  assert.ok(list, `no clean command in: ${printed}`);
+  assert.match(printed, /still on the app/);
+  assert.match(printed, /how many lines pass/);
+  return path.resolve(list);
+}
+
 test("stopped half way: cleaning up twice takes away the run's items only", { timeout: STOPPED_RUN_TEST_MS }, async () => {
   const before = await app.everything();
   const settings = app.settings();
   const file = path.join(settings.work, "settings.json");
   fs.writeFileSync(file, JSON.stringify(settings));
-  const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "live_run_driver.mjs"), file], { stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "live_run_driver.mjs"), file], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  let screen = "";
+  child.stdout.setEncoding("utf8").on("data", (text) => { screen += text; });
   const logs = path.join(settings.work, "live-run");
-  const list = () => path.join(logs, fs.readdirSync(logs)[0], "items.jsonl");
+  const list = () => cleanLineIn(screen);
   // The moment the first company profile is listed: its request is only just leaving, and one of each other kind is already there.
   await stopWhen(child, () => linesSoFar(logs).some((line) => /"planned"/.test(line) && /"kind":"profile"/.test(line)), STOP_WAIT_MS);
   const during = await app.everything();
@@ -122,7 +134,10 @@ test("Ctrl+C half way: the run ends by its own clean-up, and nothing of it is le
   const settings = app.settings();
   const file = path.join(settings.work, "settings.json");
   fs.writeFileSync(file, JSON.stringify(settings));
-  const { child, ctrlC } = startForCtrlC([path.join(path.dirname(fileURLToPath(import.meta.url)), "live_run_driver.mjs"), file], { stdio: "ignore" });
+  const { child, ctrlC } = startForCtrlC([path.join(path.dirname(fileURLToPath(import.meta.url)), "live_run_driver.mjs"), file], {});
+  let screen = "";
+  child.stdout.setEncoding("utf8").on("data", (text) => { screen += text; });
+  child.stderr.resume();
   const logs = path.join(settings.work, "live-run");
   // Its first quote is there, beside its price list.
   const quoteMade = () => {
@@ -136,6 +151,29 @@ test("Ctrl+C half way: the run ends by its own clean-up, and nothing of it is le
   const { result } = outputOf(settings);
   assert.deepEqual([result.stopped, result.result, result.clean_up.ok, result.clean_up.left], ["stopped by hand", "fail", true, []]);
   assert.ok(result.clean_up.removed.some(({ kind }) => kind === "quote"), "there was no quote to take away");
+  // Something else can end the run right after the press, as toolkit env run does on Windows: what it says at once must do then.
+  const said = screen.split("\n").find((line) => line.startsWith("Stopped by hand."));
+  assert.equal(cleanLineIn(said), path.join(logs, fs.readdirSync(logs)[0], "items.jsonl"));
+});
+
+test("Ctrl+C while the run signs in: it ends as stopped by hand, and the clean line was there before anything was made", { timeout: STOPPED_RUN_TEST_MS }, async () => {
+  const before = await app.everything();
+  const settings = app.settings();
+  const printed = [];
+  const code = await drive(settings, (line) => {
+    printed.push(line);
+    // The run's own answer to the signal, and not the test runner's.
+    if (/^(PASS|PART) /.test(line) && !printed.some((text) => text.startsWith("Stopped by hand."))) process.listeners("SIGINT").at(-1)();
+  });
+  const { out, result } = outputOf(settings);
+  assert.deepEqual([code, result.result, result.stopped, result.clean_up.ok, result.clean_up.removed], [1, "fail", "stopped by hand", true, []]);
+  assert.ok(printed.includes("The run stopped: stopped by hand"), printed.join("\n"));
+  const made = printed.findIndex((line) => /^(PASS|PART|FAIL|NOT RUN) /.test(line));
+  const first = printed.slice(0, made).join("\n");
+  assert.equal(cleanLineIn(first), path.join(out, "items.jsonl"));
+  for (const name of Object.keys(settings.env)) assert.ok(first.includes(name), `the clean line needs ${name}, and nothing says so`);
+  assertNothingPrivate(out, settings, printed);
+  assert.deepEqual(await app.everything(), before);
 });
 
 test("no staff sign-in, no paid AI, a save over the request limit, one answered 502, and steps that go for a staff quote: refused, stopped, cleaned up", { timeout: 200000 }, async () => {
