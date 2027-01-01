@@ -122,7 +122,7 @@ const cases = {
     box = await openBox(page, "crew");
     // The page clears the message as soon as the browser has shown it.
     await box.evaluate((input) => input.addEventListener("invalid", () => { input.dataset.said = input.validationMessage; }));
-    for (const refused of ["3", "6x3", "6 1/2 sqm", "1 lot and 3 days", "3 and a half days", "2 and three-quarters days"]) {
+    for (const refused of ["3", "6x3", "6 1/2 sqm", "1 lot and 3 days", "3 and a half days", "2 and three-quarters days", "6 m of three", "1 lot with three-days", "3 days plus-a-half"]) {
       await box.fill(refused);
       await box.evaluate((input) => { delete input.dataset.said; });
       await box.press("Enter");
