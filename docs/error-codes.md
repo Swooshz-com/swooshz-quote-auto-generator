@@ -303,6 +303,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Ask an admin to add a pricing reference, then start a new quote in a new tab.` | 1 | Its code is added where it is shown |
 | `The new quote was not made: this quote's pricing reference is no longer available. Nothing was changed. Start a new quote with another pricing reference instead.` | 1 | Its code is added where it is shown |
 | `The old price could not be restored for .... Exclude the line, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
+| `This is the last saved version. Another tab holds changes to this quote that are not saved. Finish or save them there first.` | 1 | Information; nothing failed |
 | `This quote no longer uses the currency of the price typed in Output for ..., so it no longer counts. Confirm again to go on, then enter its price in Output.` | 1 | Its code is added where it is shown |
 | `This quote no longer uses the currency of the prices typed in Output for ..., so they no longer count. Confirm again to go on, then enter their prices in Output.` | 1 | Its code is added where it is shown |
 | `The pricing reference may have been deleted, but the list could not be read to check. Press Delete to check again.` | 1 | Its code is added where it is shown |

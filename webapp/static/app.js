@@ -18,6 +18,7 @@ const LEGACY_TAB_RECORD_KEYS = Object.freeze({
   [AUTH_RECOVERY_STORAGE_KEY]: "swooshz_auth_recovery_v1",
 });
 const TAB_SEEN_STORAGE_KEY = "swooshz_tab_seen_v1";
+const TAB_HALF_DONE_STORAGE_KEY = "swooshz_tab_half_done_v1";
 const TAB_ID_SESSION_KEY = "swooshz_tab_id_v1";
 const TAB_LIVE_SESSION_KEY = "swooshz_tab_live_v1";
 // The closed tab whose quote copy this tab takes over as it loads again.
@@ -32,6 +33,8 @@ const ONLY_COPY_MAX_IDLE_MS = 30 * TAB_RECORD_MAX_IDLE_MS;
 const TAB_SEEN_INTERVAL_MS = 10 * 60 * 1000;
 // A tab seen this short a time ago may be one that loads again, on a line too slow for even its first script.
 const TAB_JUST_SEEN_MS = 5000;
+// How often a page that holds something half done looks whether it still does (halfDoneMark).
+const TAB_HALF_DONE_CHECK_MS = 500;
 // How long a page that loads again to take a closed tab's quote waits for another page that is taking it.
 const TAB_TAKE_OVER_WAIT_MS = 2000;
 const DASHBOARD_OPERATION_MAX_AGE_MS = 15 * 60 * 1000;
@@ -4584,9 +4587,9 @@ function rateOfOneIsAnswered(press) {
 }
 
 // What staff should know of an opened quote, such as what it shows otherwise than it was saved: one popup holds it all, a new
-// copy's own notes (copyNotes) first.
-function saySavedQuoteDiffers({ referencesRead = true, copyNotes = [] } = {}) {
-  const messages = [...copyNotes, untypedRateOfOneMessage(), replacedExchangeRateMessage(), referencesRead ? pricingReferenceTaxChangedMessage() : ""].filter(Boolean);
+// copy's own notes (copyNotes) first. changesElsewhere: another open tab holds changes to it that are not saved.
+function saySavedQuoteDiffers({ referencesRead = true, changesElsewhere = false, copyNotes = [] } = {}) {
+  const messages = [changesElsewhere ? CHANGES_IN_ANOTHER_TAB_MESSAGE : "", ...copyNotes, untypedRateOfOneMessage(), replacedExchangeRateMessage(), referencesRead ? pricingReferenceTaxChangedMessage() : ""].filter(Boolean);
   if (messages.length) renderMessages(messages, "warn", { source: "saved_quote_differs" });
 }
 
@@ -5408,14 +5411,21 @@ class BrowserTabRecovery {
     const session = this.sessionStore();
     let id = BrowserTabRecovery.validId(this.read(session, TAB_ID_SESSION_KEY));
     let duplicate = false;
-    // A tab whose page unloaded (a refresh) left "0"; a copied tab still says "1" while its source page runs.
-    if (id && this.read(session, TAB_LIVE_SESSION_KEY) === "1" && await this.answeredElsewhere(id)) {
+    // A tab whose page unloaded (a refresh) left "0"; a copied tab still says "1" while its source page runs. A source too busy to
+    // answer, or asleep, holds the tab's lock. That is asked after the silence: the lock of a page that crashed may take a moment to go.
+    if (id && this.read(session, TAB_LIVE_SESSION_KEY) === "1"
+      && (await this.answeredElsewhere(id) || await this.window.openTabLock?.isElsewhere(id))) {
       id = "";
       duplicate = true;
     }
     this.tabId = id || BrowserTabRecovery.newId(this.window);
     this.window.openTabLock?.hold(this.tabId);
-    this.window.addEventListener("pagehide", () => this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "0"));
+    // What a page held half done goes with it, also one that crashed.
+    this.markHalfDone("");
+    this.window.addEventListener("pagehide", () => {
+      this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "0");
+      this.markHalfDone("");
+    });
     this.window.addEventListener("pageshow", (event) => {
       if (event.persisted) this.touch();
     });
@@ -5442,11 +5452,22 @@ class BrowserTabRecovery {
     return held === null || (since >= 0 && since < TAB_JUST_SEEN_MS) ? "unsure" : "closed";
   }
 
+  // As find, and a tab that is unsure only because it was seen just now is looked at again once TAB_JUST_SEEN_MS have passed:
+  // one that loads again is open by then. Where the browser cannot tell, waiting would not help.
+  async findForSure(id) {
+    const found = await this.find(id);
+    const wait = Number(this.seenAt(id)) + TAB_JUST_SEEN_MS - this.now();
+    const canTell = async () => typeof await this.window.openTabLock?.isHeld(id) === "boolean";
+    if (found !== "unsure" || !(wait > 0 && wait <= TAB_JUST_SEEN_MS) || !await canTell()) return found;
+    await new Promise((resolve) => { this.window.setTimeout(resolve, wait + 50); });
+    return this.find(id);
+  }
+
   // True once this page alone may take a closed tab's quote, until letGoOfClosed. onlyIfSure: not while the tab may be open. A
   // page that takes one marks the tab as seen: that tells a page that looked before it, also while the first one loads again.
   async claimClosed(id, { onlyIfSure = false } = {}) {
     const seen = this.seenAt(id);
-    const found = await this.find(id);
+    const found = onlyIfSure ? await this.findForSure(id) : await this.find(id);
     if (found === "open" || (onlyIfSure && found === "unsure") || !await this.claim(id)) return false;
     if (this.seenAt(id) !== seen) {
       this.letGoOfClosed();
@@ -5513,6 +5534,18 @@ class BrowserTabRecovery {
     this.write(this.sessionStore(), TAB_ID_SESSION_KEY, this.tabId);
     this.write(this.sessionStore(), TAB_LIVE_SESSION_KEY, "1");
     try { this.window.localStorage.setItem(this.key(TAB_SEEN_STORAGE_KEY), String(this.now())); } catch { /* Best-effort mark. */ }
+  }
+
+  // Marks that this page holds something half done under that sign-in's scope, which no copy has, or ("") that it holds nothing:
+  // another window's Logout reads it while this page cannot answer (halfDoneElsewhere).
+  markHalfDone(scope) {
+    const key = this.key(TAB_HALF_DONE_STORAGE_KEY), mark = scope ? JSON.stringify({ browserRecoveryScope: scope }) : "";
+    try {
+      const storage = this.window.localStorage;
+      if ((storage.getItem(key) ?? "") === mark) return;
+      if (mark) storage.setItem(key, mark);
+      else storage.removeItem(key);
+    } catch { /* Best-effort mark. */ }
   }
 
   // This tab goes on as a new one: what is stored under its earlier id stays there, files included.
@@ -5673,13 +5706,19 @@ class BrowserTabRecovery {
     return this.askOpenTabs({ type: "tab-probe", id }, (answer) => answer.type === "tab-live" && answer.id === id);
   }
 
-  // True when another open tab of this sign-in answers that it holds something half done. Without the record of another tab
-  // there is nobody to wait for.
-  halfDoneElsewhere(scope) {
+  // True when another open tab of this sign-in holds something half done: it answers so, or it is marked so and not closed, as
+  // one that is busy or asleep. Without the record of another tab there is nobody to wait for.
+  async halfDoneElsewhere(scope) {
+    let marked = [];
     try {
-      if (![...this.keysByTab(this.window.localStorage).keys()].some((tabId) => tabId !== this.tabId)) return Promise.resolve(false);
+      const storage = this.window.localStorage;
+      const others = [...this.keysByTab(storage).keys()].filter((tabId) => tabId !== this.tabId);
+      if (!others.length) return false;
+      marked = others.filter((tabId) => BrowserTabRecovery.scopeOf(storage, `${TAB_HALF_DONE_STORAGE_KEY}:${tabId}`) === scope);
     } catch { /* Without the records the tabs are asked all the same. */ }
-    return this.askOpenTabs({ type: "half-done-probe", scope, from: this.tabId }, (answer) => answer.type === "half-done");
+    const found = Promise.all(marked.map((tabId) => this.find(tabId)));
+    return await this.askOpenTabs({ type: "half-done-probe", scope, from: this.tabId }, (answer) => answer.type === "half-done")
+      || (await found).some((tab) => tab !== "closed");
   }
 
   // Asks this browser's open tabs. True once one gives the wanted answer, false when none has by TAB_DUPLICATE_PROBE_MS.
@@ -5798,7 +5837,7 @@ function savedQuoteCopyIsUnsaved(record, tabId) {
 }
 
 const browserTabRecovery = new BrowserTabRecovery({
-  recordKeys: [QUOTE_SESSION_STORAGE_KEY, WORKSPACE_VIEW_STORAGE_KEY, DASHBOARD_OPERATION_STORAGE_KEY, AUTH_RECOVERY_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
+  recordKeys: [QUOTE_SESSION_STORAGE_KEY, WORKSPACE_VIEW_STORAGE_KEY, DASHBOARD_OPERATION_STORAGE_KEY, AUTH_RECOVERY_STORAGE_KEY, OWN_SAVES_STORAGE_KEY, TAB_HALF_DONE_STORAGE_KEY],
   legacyKeys: LEGACY_TAB_RECORD_KEYS,
   quoteRecordKey: QUOTE_SESSION_STORAGE_KEY,
   quoteRecordKeys: [QUOTE_SESSION_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
@@ -8916,6 +8955,7 @@ function openProfileNameModal(options = {}) {
     elements.profileNameInput.value = state.profileNameMode === "import" ? profileNameFallbackLabel(options.profile) : "";
   }
   renderProfileNameModal();
+  halfDoneMark.look();
   window.setTimeout(() => {
     elements.profileNameInput?.focus();
     elements.profileNameInput?.select();
@@ -9519,7 +9559,8 @@ function resetImagesDraft() {
 async function startNewQuote() {
   if (commitActiveOutputEditor() === "blocked") return false;
   if (appIsBusy()) return;
-  // Nobody asked for that quote by name, so one that may still be open in its tab is not taken: this one starts empty.
+  // Nobody asked for that quote by name, so one that may still be open in its tab is not taken: this one starts empty. One closed
+  // just now is waited for (findForSure).
   if (await openClosedTabCopy(newQuoteCopyHasWork, { onlyIfSure: true })) return;
   clearSessionState();
   resetCurrentQuoteDraftState();
@@ -19095,6 +19136,7 @@ const halfTypedReMessage = {
     if (!kept || kept.sectionId !== state.basisChat.sectionId || kept.lineIndex !== state.basisChat.lineIndex) return;
     this.kept = null;
     elements.basisChatPrompt.value = kept.text;
+    halfDoneMark.look();
   },
 
   // Called once the page has opened again.
@@ -19342,7 +19384,10 @@ async function handleBasisChatSubmit(event) {
   if (aiResult?.superseded || aiResult?.preserved) return;
   // Refused while nobody is signed in: the words go back into the box, which holds the window until they can be sent (#209).
   if (aiResult?.errorDisplayed && state.authenticationRecoveryRequested && !elements.basisChatOverlay.hidden
-    && !elements.basisChatPrompt.value) elements.basisChatPrompt.value = text;
+    && !elements.basisChatPrompt.value) {
+    elements.basisChatPrompt.value = text;
+    halfDoneMark.look();
+  }
   if (submissionToken && !basisChatRuntimeTokenIsCurrent(submissionToken) && !aiResult?.noticeDisplayed) return;
   if (aiResult?.proposal) {
     setBasisChatProposal(aiResult.proposal, aiResult.lineage, aiResult.token || submissionToken);
@@ -21004,6 +21049,39 @@ function entryIsHalfDone() {
   return Boolean(state.browserRecoveryFileOperations || pricingReferenceShouldWarnBeforeUnload() || reMessageIsTyped()
     || (elements.profileNameModal?.hidden === false && elements.profileNameInput.value.trim()));
 }
+
+// Keeps the tab's mark (markHalfDone) in step with entryIsHalfDone. Something half done starts with a press, a key or a file, so
+// that is when it is looked for; from then on the page looks now and then until it is done, as a save or a file ends by itself.
+// So nothing is compared on each key while something is half done: for the prices in Settings that takes time. A press can end it,
+// such as the X of an open box, so after one the page looks again at once.
+const halfDoneMark = {
+  timer: 0,
+
+  bind() {
+    window.addEventListener("input", () => this.look(), true);
+    for (const type of ["change", "click", "drop"]) window.addEventListener(type, () => this.lookNow(), true);
+    window.addEventListener("keydown", (event) => { if (["Enter", "Escape"].includes(event.key)) this.lookNow(); }, true);
+  },
+
+  // Once what was pressed or typed has done its work.
+  look() {
+    this.timer ||= window.setTimeout(() => this.keep(), 0);
+  },
+
+  lookNow() {
+    window.clearTimeout(this.timer);
+    this.timer = 0;
+    this.look();
+  },
+
+  keep() {
+    this.timer = 0;
+    const halfDone = entryIsHalfDone();
+    if (halfDone) this.timer = window.setTimeout(() => this.keep(), TAB_HALF_DONE_CHECK_MS);
+    // A Logout clears the marks, here or in another window; one that goes on under the same sign-in is marked again.
+    if (!state.isSigningOut && !state.signedOutElsewhere && !state.isRecoveryScopeTransitioning) browserTabRecovery.markHalfDone(halfDone ? currentBrowserRecoveryScope() : "");
+  },
+};
 
 async function recoverRequiredAuthentication(status, data = {}) {
   if (status !== 401 || data?.status !== "auth_required") return false;
@@ -23346,11 +23424,13 @@ async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
   return loadsAgain;
 }
 
-// Whether another tab of this browser holds changes to the quote that the server lacks: a copy of the quote is made without them.
-async function otherTabHoldsChangesOf(sessionId) {
+// Whether another tab of this browser holds changes to the quote that the server lacks: a copy of the quote is made without them,
+// and Modify quote opens it without them. onlyOpen: a closed tab does not count, as nobody can finish them there.
+async function otherTabHoldsChangesOf(sessionId, { onlyOpen = false } = {}) {
   try {
     const copies = browserTabRecovery.otherTabCopies((record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === sessionId && savedQuoteCopyIsUnsaved(record, tabId));
-    return (await Promise.all(copies.map(askAboutOtherTabCopy))).some((said) => said === "unsaved");
+    const holds = async (copy) => !(onlyOpen && await browserTabRecovery.find(copy.tabId) === "closed") && await askAboutOtherTabCopy(copy) === "unsaved";
+    return (await Promise.all(copies.map(holds))).includes(true);
   } catch {
     return false; // A browser that refuses its storage kept no copy.
   }
@@ -23373,7 +23453,8 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   try {
     // A browser left open may hold the pricing references as they were. Once the quote is on the page their answer no longer
     // counts, so it is waited for; unread, the quote opens with those the page has.
-    const [detailedSession, referencesRead] = await Promise.all([loadQuoteSessionDetail(safeSessionId, { picturesFollow: true }), readReferencesToOpenQuote()]);
+    const [detailedSession, referencesRead, changesElsewhere] = await Promise.all([loadQuoteSessionDetail(safeSessionId, { picturesFollow: true }),
+      readReferencesToOpenQuote(), otherTabHoldsChangesOf(safeSessionId, { onlyOpen: true })]);
     if (!detailedSession) {
       finishDashboardOperation();
       return false;
@@ -23397,7 +23478,7 @@ async function modifyDashboardQuote(sessionId, options = {}) {
     rememberRestoredQuoteSessionBaseline(safeSessionId);
     clearDashboardOperation();
     showQuoteFlow();
-    saySavedQuoteDiffers({ referencesRead });
+    saySavedQuoteDiffers({ referencesRead, changesElsewhere });
     void saySavedQuoteLostFiles(safeSessionId);
     return true;
   } finally {
@@ -23629,6 +23710,8 @@ function copiedQuoteBasis(draftState) {
     : { quoteBasis: canonicalQuoteBasis(quoteBasisFromSections(quoteBasisSections)), quoteBasisSections };
 }
 
+// Modify quote opened a quote that an open tab of this browser holds unsaved changes to: the owner's words (#209 row 97).
+const CHANGES_IN_ANOTHER_TAB_MESSAGE = "This is the last saved version. Another tab holds changes to this quote that are not saved. Finish or save them there first.";
 // Another tab of this browser holds changes to the source that never reached the server.
 const DUPLICATE_LEAVES_OUT_MESSAGE = "Some changes to the quote you copied are not saved, so the copy does not have them. They are in another tab. If that tab is closed, press Modify quote on that quote in the Dashboard.";
 const DUPLICATE_HAS_NO_FILES_MESSAGE = "Quote copied. The copy has the same Output but no Excel or PDF yet: on the Output step, press Download Excel or View PDF to make them.";
@@ -28728,8 +28811,8 @@ class Logout {
     if (elsewhere.length || this.halfDoneElsewhere) {
       const ways = [
         elsewhere.some((copy) => savedQuoteCopyIsUnsaved(copy.record, copy.tabId) && saidOf(copy) !== "gone") && "press Modify quote on its quote in the Dashboard",
-        // Without locks the browser cannot tell that the tab is closed, so New Quote leaves the quote where it is.
-        window.navigator?.locks && elsewhere.some(({ record }) => newQuoteCopyHasWork(record)) && "press New Quote on the Dashboard: it opens again",
+        // Without locks the page cannot tell that the tab is closed, so New Quote leaves the quote where it is.
+        window.navigator?.locks && window.openTabLock && elsewhere.some(({ record }) => newQuoteCopyHasWork(record)) && "press New Quote on the Dashboard: it opens again",
       ].filter(Boolean);
       add("other tab", "Work in another tab is not saved and may be lost.",
         `Finish or save it in that tab first.${ways.length ? ` If that tab is closed, ${ways.join(", or ")}.` : ""}`);
@@ -28833,6 +28916,7 @@ function wireEvents() {
   viewOnlyQuoteGuard.bind();
   stepMessagePopup.bind();
   logout.bind();
+  halfDoneMark.bind();
   wireRichTextEditors();
   if (elements.pricingReferenceFile) {
     elements.pricingReferenceFile.accept = PRICING_REFERENCE_FILE_ACCEPT;

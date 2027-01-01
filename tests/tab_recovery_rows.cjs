@@ -131,7 +131,7 @@ const cases = {
       const currentBrowserRecoveryScope = () => "scope-1";
       ${["QUOTE_SESSION_STORAGE_KEY", "WORKSPACE_VIEW_STORAGE_KEY", "DASHBOARD_OPERATION_STORAGE_KEY", "AUTH_RECOVERY_STORAGE_KEY",
         "TAB_SEEN_STORAGE_KEY", "TAB_RECORD_MAX_IDLE_MS",
-        ...(source.includes("const OWN_SAVES_STORAGE_KEY =") ? ["OWN_SAVES_STORAGE_KEY"] : [])].map(constant).join("\n")}
+        ...["OWN_SAVES_STORAGE_KEY", "TAB_HALF_DONE_STORAGE_KEY"].filter((name) => source.includes(`const ${name} =`))].map(constant).join("\n")}
       ${extract("LEGACY_TAB_RECORD_KEYS")}
       ${declarations}
       // The app's own wiring of its tab records, with this synthetic window and clock.
