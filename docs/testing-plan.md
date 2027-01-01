@@ -2712,9 +2712,11 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   listed item said in part ("LED TV on stand", or "Labour after midnight" beside "Labour after office hours" or
   "Weekend after hours labour"), whatever the line says of the rest ("LED TV w/o stand"), or another item's name in
   Chinese. So does a line that says all of a longer name with a relation word in front of the thing ("Curtain, made to measure"
-  beside "Made to measure curtain"), and one that says its own item is not there ("Not a gazebo", "Gazebo by others"; not "no
-  sides", "not white" or "no gazebo weights"). A listed part of the item ("Cushion for bar stool") is no longer name of it: "Bar
-  stool, no cushion" keeps its price, "Bar stool cushion" waits. Where the AI named the longer item, the shorter one that the line says is offered too. A size in front in a unit the app
+  beside "Made to measure curtain"), and one that says its own item is not there ("Not a gazebo", "No gazebo needed", "Gazebo not provided",
+  "Gazebo, white, by others", "Gazebo not included: client brings own", or a common Chinese "no" in front of the name or behind it;
+  not "no sides", "not white", "no gazebo weights" or "Gazebo (not included: sides)"). A listed part of the item ("Cushion for bar
+  stool") is no longer name of it: "Bar stool, no cushion", "Bar stool has cushion" and "Bar stool + cushion" keep the stool's price.
+  "Bar stool cushion" waits, also with a size, a count or "only" behind it ("Bar stool cushion 5cm thick"). Where the AI named the longer item, the shorter one that the line says is offered too. A size in front in a unit the app
   reads ("4 pcs of") says nothing of that. An area the AI writes out ("24 square metres") reads sqm in the line's words, but for
   one in a listed item's name. Names that differ only in capitals, stops, commas, hyphens (any dash), brackets or the
   unit in front are one name, to the server and on the page; a minus sign tells two apart. A quote confirmed or drafted by an earlier release keeps its prices and its "Price to
