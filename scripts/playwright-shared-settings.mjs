@@ -704,7 +704,6 @@ try {
         const element = document.querySelector(selector), box = element.getBoundingClientRect();
         return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight && element.scrollWidth <= element.clientWidth + 1;
       }));
-      if (process.env.SQAG_QUESTION_PICTURE) await two.page.screenshot({ path: process.env.SQAG_QUESTION_PICTURE });
       await two.refuseOverwrite();
       await two.page.setViewportSize({ width: 1280, height: 900 });
       const kept = await storedProfile(id);
