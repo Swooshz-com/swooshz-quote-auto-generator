@@ -16930,14 +16930,16 @@ function askedUnitIsOneSize(unit, apart) {
   // the two lists together), and the other multipliers and fractions, with the "k" of "5k".
   const counts = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
     + "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety").replaceAll(" ", "|");
-  const parts = ("hundreds? thousands? millions? billions? mil k twice thrice half halves quarters? thirds? fourths? fifths? sixths? sevenths? "
-    + "eighths? ninths? tenths? hundredths? thousandths? millionths?").replaceAll(" ", "|");
-  const inWords = `${counts}|${parts}`;
+  const parts = ("hundreds? thousands? millions? billions? mil k twice thrice").replaceAll(" ", "|");
+  const fractions = ("half halves quarters? thirds? fourths? fifths? sixths? sevenths? eighths? ninths? tenths? hundredths? "
+    + "thousandths? millionths?").replaceAll(" ", "|");
+  const inWords = `${counts}|${parts}|${fractions}`;
   const times = "days|hours|hrs|weeks|wks|months|mths|nights|years|yrs";
-  const number = new RegExp(`\\p{N}|(?<![\\p{L}-])(?:${inWords})(?!\\p{L})`, "iu");
+  // A fraction is a second number behind a hyphen too ("3 days-half-day", "3 days a-half"); a count there can be a name ("grade-one").
+  const number = new RegExp(`\\p{N}|(?:(?<![\\p{L}-])(?:${inWords})|(?<!\\p{L})(?:${fractions}))(?!\\p{L})`, "iu");
   // What a number word can be joined to and still be part of the unit: these words anywhere, and in the first word any but a time.
-  const oneThing = new RegExp(`^(?:${counts})(?:-(?:${counts}))*-(?:way|phase|tier|seater|sided|storey)(?![\\p{L}-])`, "iu");
-  const firstThing = new RegExp(`^(?:half-(?:days?|size|height)|(?!half-)(?:${inWords})(?:-(?:and-)?(?:an?-)?(?:${inWords}))*-(?!(?:and|an?|${inWords}|${times})(?!\\p{L}))\\p{L}+)(?!\\p{L})`, "iu");
+  const oneThing = new RegExp(`^\\(?(?:(?:${counts})(?:-(?:${counts}))*-(?:way|phase|tier|seater|sided|storey)|half-(?:size|height))(?!\\p{L})`, "iu");
+  const firstThing = new RegExp(`^(?:half-days?|(?!half-)(?:${inWords})(?:-(?:and-)?(?:an?-)?(?:${inWords}))*-(?!(?:and|an?|${inWords}|${times})(?!\\p{L}))\\p{L}+)(?!\\p{L})`, "iu");
   // "3 and" goes on with the number, and so does "3 days and a half-day".
   if (new RegExp(`^and(?!\\p{L})|^(?:plus|or|to|by)(?![\\p{L}-])|\\s(?:and|plus|or|to|by|&)[\\s-]+(?:an?[\\s-]+)?(?:${inWords})(?!\\p{L})`, "iu").test(unit)) return false;
   // "1 lot-three days".
@@ -16948,7 +16950,7 @@ function askedUnitIsOneSize(unit, apart) {
   const joined = unit.replace(new RegExp(`^(half(?=\\s+(?:days?(?!\\S)|(?:size|height)\\s+\\p{L}))|(?:${counts})(?:-(?:${counts}))*(?=\\s+(?:way|phase|tier|seater|sided|storey)\\s+\\p{L}))\\s+`, "iu"), "$1-");
   const packs = "sets?|packs?|packets?|box|boxes|cartons?|cases?|bundles?|pairs?|bags?|rolls?";
   const words = (apart ? joined : unit).replace(new RegExp(`(?<=(?<!\\p{L})(?:${packs}))\\s+of\\s+(?:\\d+|(?:${counts})(?:-(?:${counts}))*)$`, "iu"), "")
-    .replace(/(?<=\S)\s+\(one (?:side|end|way)\)$/i, "").split(/\s+/);
+    .replace(/(?<=\S)\s+\(one[ -](?:side|end|way)\)$/i, "").split(/\s+/);
   const between = /[+*\u00d7=@%]|^x$/i;
   const area = /^(?:[cdkm]?m|ft)[23\u00b2\u00b3]$/i;
   const code = /^[a-wyz]\d+$/i;

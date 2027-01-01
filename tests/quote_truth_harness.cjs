@@ -290,7 +290,10 @@ const cases = {
       ["2 third-party crew", 2, "third-party crew"], ["3 half days of setup", 3, "half days of setup"], ["3 to-scale models", 3, "to-scale models"], ["4 sets of 4", 4, "sets of 4"],
       // A joined number word is part of the unit as its first word, or before a word that makes one thing with it.
       ["2 half-height panels", 2, "half-height panels"], ["2 three-day passes", 2, "three-day passes"], ["2 three-and-a-half-metre rolls", 2, "three-and-a-half-metre rolls"], ["2 3day passes", 2, "3day passes"], ["2 twenty-four-hour passes", 2, "twenty-four-hour passes"], ["2 hundred-litre tanks", 2, "hundred-litre tanks"],
-      ["2 white three-seater sofas", 2, "white three-seater sofas"], ["2 steel twenty-four-way boards", 2, "steel twenty-four-way boards"], ["2 BOXES of six", 2, "BOXES of six"]]) {
+      ["2 white three-seater sofas", 2, "white three-seater sofas"], ["2 steel twenty-four-way boards", 2, "steel twenty-four-way boards"], ["2 BOXES of six", 2, "BOXES of six"],
+      // The same size with a hyphen: in a closing bracket, behind another word, or with one more word joined on.
+      ["2 trips (one-way)", 2, "trips (one-way)"], ["6 m (one-side)", 6, "m (one-side)"], ["2 nos (two-sided)", 2, "nos (two-sided)"], ["2 nos half-height walls", 2, "nos half-height walls"], ["3 m half-height wall", 3, "m half-height wall"],
+      ["2 white half-size sheets", 2, "white half-size sheets"], ["2 nos (half-height)", 2, "nos (half-height)"], ["2 half-height-walls", 2, "half-height-walls"], ["2 white three-seater-sofas", 2, "white three-seater-sofas"]]) {
       assert.deepStrictEqual(read(text), { quantity, unit }, text);
     }
     for (const refused of ["3", "", "days", "6m x 6m", "6 m x 6 m", "6 m x 6m", "6mx6m", "6mx 6m", "6 x 6 m", "6 m by 6 m", "1.2.3", "1.2.3 m", "1,20 sqm", "1,2000 sqm",
@@ -322,9 +325,13 @@ const cases = {
       "6 m of three", "2 days of four", "3 out of four", "6 m of 3", "2 days of 4", "3 out of 4", "1 lot of 2", "3 rows of 4", "2 offsets of four",
       // A second size joined on by a comma, a small word, a hyphen or nothing (row 66).
       "3 days, a half-day", "3 days with a half-day", "1 lot with three-days", "2 crew two-days", "2 hundredths sqm", "2 3days hire", "6 half-mtr length", "3 days,half-day", "1 lot, twenty-four-hours",
-      "1 lot-three days", "1 lot-three-days", "2 three-days", "2 twenty-four-hours hire", "1 three-and-a-half-days hire", "2 three-and-a-half crew", "2 half-round columns", "3 half-way trips", "2 half-a-day",
-      // "plus", "or", "to" and "by" before a joined number word (row 67): the last four are refused for that word alone.
-      "1 lot or three-days", "3 days plus a half-day", "3 days plus-a-half", "1 lot or-a-half", "3 days to-a-half", "6 m by-three-metre"];
+      "1 lot-three days", "1 lot-three-days", "2 three-days", "2 twenty-four-hours hire", "1 three-and-a-half-days hire", "2 three-and-a-half crew", "2 two-and-three crew", "2 half-round columns", "3 half-way trips", "2 half-a-day",
+      // "plus", "or", "to" and "by" before a joined number word (row 67): those before a metre are refused for that word alone.
+      "1 lot or three-days", "3 days plus a half-day", "3 days plus-a-half", "1 lot or-a-half", "3 days to-a-half", "6 m by-three-metre", "1 lot or-three-metre", "3 days plus-three-metre", "6 m to-eight-metre",
+      // A half or another fraction joined on behind a word by a hyphen, or behind "a-", and the rule of "1 lot-three days" in capitals.
+      "3 days-half-day", "3 days-a-half", "1 lot-half-day", "1 lot-half day", "3 days a-half", "3 days-quarter", "3 days a-quarter", "3 days-two-thirds", "1 LOT-HALF DAY", "1 LOT-THREE DAYS",
+      // A bracket holds a second size like any other word.
+      "6 m (two-metre)", "1 lot (half-day)", "1 lot (three-days)"];
     assert.deepStrictEqual(wrong.filter((text) => read(text) !== null), []);
     assert.deepStrictEqual([40, 41].map((length) => read(`3 ${"a".repeat(length)}`)?.quantity), [3, undefined], "a unit has up to 40 characters");
     // Each multiplier and fraction in words is refused.
