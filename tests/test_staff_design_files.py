@@ -829,14 +829,16 @@ class StaffDesignReadingTest(QuoteWithDesign):
                  "facts": {"units": {"known": True, "scale_to_metres": 1.0}, "size": [10.0, 6.0, 0.1], "notes": []}}
         silent = {"booth_width": None, "booth_depth": None}
         cases = [
-            # name, the 3D file, what the helper measures of it, the AI's own booth size, the quote's size and its source, is it missing
-            ("the file's own", named("blend"), None, {"booth_width": 6, "booth_depth": 6}, ("6m x 6m", "analysis"), False),
-            ("the AI gives none", named("blend"), None, silent, ("6m x 6m", "analysis"), False),
-            ("another size than the file's", named("blend"), wider, silent, ("6m x 6m", "default"), False),
-            ("the file has no unit", named("blend"), {"facts": {"units": {"known": False}, "size": [6.0, 6.0, 3.0], "notes": []}}, silent, ("6m x 6m", "default"), True),
-            ("pictures alone", None, None, {"booth_width": 6, "booth_depth": 6}, ("6m x 6m", "default"), True),
+            # name, the 3D file, what the helper measures of it, the AI's own booth size, the quote's size and its source, is it missing,
+            # the size the file is said to differ by
+            ("the file's own", named("blend"), None, {"booth_width": 6, "booth_depth": 6}, ("6m x 6m", "analysis"), False, None),
+            ("the AI gives none", named("blend"), None, silent, ("6m x 6m", "analysis"), False, None),
+            ("another size than the file's", named("blend"), wider, silent, ("6m x 6m", "default"), False, "10 m x 6 m"),
+            ("the AI's size is not the file's", named("blend"), None, {"booth_width": 9, "booth_depth": 6}, ("9m x 6m", "analysis"), False, "6 m x 6 m"),
+            ("the file has no unit", named("blend"), {"facts": {"units": {"known": False}, "size": [6.0, 6.0, 3.0], "notes": []}}, silent, ("6m x 6m", "default"), True, None),
+            ("pictures alone", None, None, {"booth_width": 6, "booth_depth": 6}, ("6m x 6m", "default"), True, None),
         ]
-        for name, design, measured, said, size, is_missing in cases:
+        for name, design, measured, said, size, is_missing, differs_from in cases:
             with self.subTest(name):
                 self.set_up_helper(Helper(body=converted(**(measured or {}))))
                 result, _ai = self.drafted([picture(), *([design] if design else [])], reply(line("floor", 36, "sqm", "P1"), project=said),
@@ -844,6 +846,9 @@ class StaffDesignReadingTest(QuoteWithDesign):
                 self.assertEqual((result["project"]["booth_size"], result["project"]["dimension_source"]), size)
                 self.assertEqual((missing in json.dumps(result["quote_basis"]), missing in json.dumps(result["quote_basis_sections"])),
                                  (is_missing, is_missing))
+                # The server's own note goes by the size the draft ends with, not by the AI's first answer (PR 861 G2 L4).
+                self.assertEqual([check["text"] for check in result.get("design_model_checks", []) if "booth size" in check["text"]],
+                                 [f"The Quote Basis booth size differs from the design model's {differs_from}."] if differs_from else [])
 
     def test_a_file_sent_with_the_request_is_read_and_its_text_never_waits(self):
         self.save_files([picture(), logo()])
