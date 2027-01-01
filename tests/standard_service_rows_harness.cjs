@@ -38,6 +38,7 @@ vm.runInContext(constants + "\n" + funcs.join("\n"), ctx);
 const pageState = source.match(/^const state = (\{[^]*?^\});/m)[1];
 vm.runInContext(`
 const input = JSON.parse(inputText);
+if (input.old_browser) delete Intl.Segmenter; // as in a browser of before 2024
 // The page's own starting state; a reopened older draft passes decisions: null.
 var state = ${pageState};
 if (input.decisions !== undefined) state.standardServiceRows = input.decisions;
@@ -273,6 +274,8 @@ for (const step of input.steps) {
     state.quoteBasisSections = [{ id: "refused", title: "Refused", lines: refusedLines.map(({ id, text, out }) => ({ id, text, tag: out ? "Exclude" : "Include" })) }];
     said = [refusedReinclusionsMessage(new Map(refusedLines.map(({ id, text, clash }) => [id, { text, clash }])))];
   }
+  if (step.shortened) said = [duplicateLinesNote([{ text: step.shortened }]), clashingWordsText({ item: "deck", words: [step.shortened] }),
+    quoteSessionDeleteNames([{ session_id: "quote-01", customer_summary: { customer_name: step.shortened } }])];
   if (step.included !== undefined) applyOutputIncludedAction({ dataset: { outputRow: String(step.included) } });
   const errorsAfterStep = [...state.outputErrors];
   steps.push({ ...view(), offers, used_reference: usedReference, said: [...said], output: step.output ? { errors_after_step: errorsAfterStep, ...outputView() } : undefined });

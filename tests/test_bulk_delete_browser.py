@@ -53,12 +53,13 @@ const fs = require("fs");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
 const take = (name) => { const start = source.indexOf(`\nfunction ${name}(`); return source.slice(start, source.indexOf("\n}\n", start) + 3); };
 const constant = source.match(/^const GENERIC_FAILURE_MESSAGE = .*$/m)[0];
+const character = source.match(/^const WHOLE_CHARACTER = .*$/m)[0];
 const codes = source.slice(source.indexOf("\nconst ERROR_CODES = "), source.indexOf("]);", source.indexOf("\nconst ERROR_CODES = ")) + 3);
 const texts = ["FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE"]
   .map((name) => source.match(new RegExp(`^const ${name} = [^]*?;$`, "m"))[0]).join("\n");
-const say = new Function([constant, codes, texts, ...["errorReferenceFrom", "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage",
+const say = new Function([constant, character, codes, texts, ...["errorReferenceFrom", "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage",
   "genericFailureMessage", "safeQuoteSessionId", "dashboardSessionCustomerText", "dashboardSessionProjectText", "dashboardShortSessionReference",
-  "quoteSessionDeleteNames", "quoteSessionDeleteOutcomeMessage"].map(take),
+  "shortText", "quoteSessionDeleteNames", "quoteSessionDeleteOutcomeMessage"].map(take),
   "return quoteSessionDeleteOutcomeMessage;"].join("\n"))();
 console.log(JSON.stringify(JSON.parse(process.argv[1]).map(([total, deleted, listed, missing, listRead, reference]) => say({
   total, deleted, listed, missing, listRead, failure: reference ? { error_reference: reference } : {} }))));

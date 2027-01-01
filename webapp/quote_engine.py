@@ -275,12 +275,13 @@ PROVENANCE_PHRASES: tuple[re.Pattern[str], ...] = tuple(re.compile(rf"{phrase}(?
 
 @remembers_short_text
 def clean_customer_quote_line_text(value: Any) -> str:
+    """The line as a customer reads it, tidied until it reads the same: what one pass leaves ("12 sqm .") may be for the next."""
     text = normalize_customer_unit_text(value)
     for phrase in PROVENANCE_PHRASES:
         text = phrase.sub(" ", text)
     text = re.sub(r"\s+(:|,|\.)", r"\1", text)
-    text = re.sub(r"\s{2,}", " ", text).strip(" ;")
-    return clean_text(text)
+    text = clean_text(re.sub(r"\s{2,}", " ", text).strip(" ;"))
+    return text if text == value else clean_customer_quote_line_text(text)
 
 
 def normalize_pricing_unit(value: Any) -> str:

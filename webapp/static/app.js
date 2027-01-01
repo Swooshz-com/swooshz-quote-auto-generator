@@ -1330,6 +1330,8 @@ function normalizeQuoteBasisTitle(value = "") {
   return exactPricingReferenceSectionTitle(value) || normalizeCategoryTitle(value);
 }
 
+// Tidied until it reads the same: what one pass leaves ("12 sqm .") may be for the next to tidy, and a price is kept for words
+// that are read again as they are (#430).
 function cleanCustomerQuoteLineText(value = "") {
   let text = normalizeUnit(String(value || "").normalize("NFC").trim().replace(/\s+/g, " "));
   text = text.replace(/(^|[^A-Za-z0-9])m\s*(?:2|\^2)(?=$|[^A-Za-z0-9])/gi, "$1sqm");
@@ -1351,7 +1353,8 @@ function cleanCustomerQuoteLineText(value = "") {
     /\s+likely\s+(?::\s*(?=[0-9]))?/gi,
   ];
   replacements.forEach((pattern) => { text = text.replace(pattern, " "); });
-  return text.replace(/\s+(:|,|\.)/g, "$1").replace(/\s{2,}/g, " ").replace(/^[ ;]+|[ ;]+$/g, "");
+  text = text.replace(/\s+(:|,|\.)/g, "$1").replace(/\s{2,}/g, " ").replace(/^[ ;]+|[ ;]+$/g, "");
+  return text === value ? text : cleanCustomerQuoteLineText(text);
 }
 
 function pricingReferenceLineText(value = "") {
@@ -17596,7 +17599,7 @@ function knownDetailsPassedItemFindings(findings, linesBefore, sections, passed)
   const items = new Set(passed.items.map((item) => item.pricing_keyword));
   const names = sections.flatMap((section) => section.lines
     .filter((line) => items.has(linesBefore.get(line.id)?.pricing_keyword) && normalizeBasisTag(line.tag) !== "Exclude")
-    .map((line) => `"${line.text.length <= 120 ? line.text : `${line.text.slice(0, 117).trimEnd()}...`}"${section.title ? ` (${section.title})` : ""}`));
+    .map((line) => `"${shortText(line.text, 120)}"${section.title ? ` (${section.title})` : ""}`));
   // As many names as a saved quote keeps of one text (SAVED_DRAFT_TEXT_MAX_CHARS on the server), then how many more there are.
   let shown = names.length;
   const text = () => `${passed.notes[names.length === 1 ? 0 : 1]} ${names.slice(0, shown).join("; ")}${shown < names.length ? `; and ${names.length - shown} more` : ""}`;
@@ -18612,7 +18615,7 @@ function basisChatIsKept() {
 
 function keptBasisChatLine() {
   const text = String((selectedBasisLine() || parseBasisLine(state.basisChat.line)).text || "").trim();
-  return `"${text.length > 80 ? `${text.slice(0, 77)}...` : text}"`;
+  return `"${shortText(text, 80)}"`;
 }
 
 // A kept message another job replaced, or whose quote changed or whose time ran out, can no longer be used: say so.
@@ -20357,7 +20360,7 @@ function duplicateLineGroups(lineIds) {
 
 function duplicateLinesNote(lines) {
   const words = String(lines[0].text || "").replace(/\s+/g, " ").trim();
-  const text = words.length > 120 ? `${words.slice(0, 117).trimEnd()}...` : words;
+  const text = shortText(words, 120);
   const quantity = numberOrNull(lines[0].quantity);
   const measure = quantity > 0 ? ` (${[quantity, String(lines[0].unit || "").trim()].filter(Boolean).join(" ")} each)` : "";
   return `Possible duplicate: ${lines.length} lines read "${text}" with the same quantity${measure}. `
@@ -24553,8 +24556,7 @@ function dropDeletedQuoteSession(sessionId) {
 // The quotes a message names, in the words their cards show. The message dialog does not scroll, so a phone holds five
 // names, each cut at 40 characters and at 20 without a space. A quote with no kept entry has only its reference.
 function quoteSessionDeleteNames(sessions) {
-  const cut = (text, longest) => (text.length > longest ? `${text.slice(0, longest - 3).trimEnd()}...` : text);
-  const short = (text) => cut(text, 40).replace(/\S{21,}/g, (word) => cut(word, 20));
+  const short = (text) => shortText(text, 40).replace(/\S{21,}/g, (word) => shortText(word, 20));
   const names = sessions.slice(0, 5).map((session) => {
     const reference = `(Ref ${dashboardShortSessionReference(session)})`;
     if (!session.customer_summary) return reference;
@@ -26333,8 +26335,23 @@ function countedInMessage(names, all) {
   return names.join(", ") + (all > names.length ? ` and ${all - names.length} more` : "");
 }
 
+// What staff read as one character: a letter with its marks, a flag, or an emoji of several parts. Not Intl.Segmenter, which
+// browsers of before 2024 may not have.
+const WHOLE_CHARACTER = /\p{RI}{2}|[^][\p{M}\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D[^][\p{M}\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*)*/gu;
+
+// Every text the page shortens is cut here, never through a character.
+function shortText(text, longest) {
+  if (text.length <= longest) return text;
+  let end = 0;
+  for (const [character] of text.matchAll(WHOLE_CHARACTER)) {
+    if (end + character.length > longest - 3) break;
+    end += character.length;
+  }
+  return `${text.slice(0, end).trimEnd()}...`;
+}
+
 function shortRowWords({ description = "" }, longest = 40) {
-  return `"${description.length > longest ? `${description.slice(0, longest - 3).trim()}...` : description}"`;
+  return `"${shortText(description, longest)}"`;
 }
 
 function typedPriceText({ pricing_authority: typed }) {
@@ -26374,11 +26391,10 @@ function refusedLinesNamed(clashing, others) {
     if (first >= second) first -= 1;
     else second -= 1;
   }
-  // Each may take what the other leaves, and half at least. An emoji of several parts is one character to staff.
+  // Each may take what the other leaves, and half at least.
   const cut = (names, beside) => {
     const most = Math.max(REFUSED_NAMES_LONGEST - lettersOf(beside), REFUSED_NAMES_LONGEST / 2);
-    const beforeCharacterAt = (name, place) => name.slice(0, new Intl.Segmenter().segment(name).containing(place).index);
-    return names.map((name) => (name.length > most ? `${beforeCharacterAt(name, most - 4).trim()}..."` : name));
+    return names.map((name) => (name.length > most ? `${shortText(name, most - 1)}"` : name)); // its closing quote mark again
   };
   const [words, plain] = [clashing.slice(0, first), others.slice(0, second)];
   return tooLong() ? [cut(words, plain), cut(plain, words)] : [words, plain];

@@ -368,6 +368,7 @@ class TypedPricesAfterAnalysisTest(unittest.TestCase):
         cases = (
             ("words", {"description": "Matt finish, by the entrance"}, typed),
             ("words the page tidies", {"description": "Matt  finish: 12 m2 , by the entrance"}, typed),
+            ("words the page tidies twice", {"description": "Matt finish, 12 m2 ."}, typed),
             ("no words", {"description": ""}, typed),
             ("section", {"section": "Front Counter"}, typed),
             ("a section the page tidies", {"section": "front counter & bar"}, typed),
