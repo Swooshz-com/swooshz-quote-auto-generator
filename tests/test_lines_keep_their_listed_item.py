@@ -140,12 +140,16 @@ class ListedLinesTest(unittest.TestCase):
 
     def excel(self, drafted, picks=()):
         """The staff Excel's cells (words, size, amount) for the draft's own lines, in the price list's order, once staff pick these
-        offered items ({line id: item id}) and tick every line. None where a line still needs its price from staff."""
+        offered items ({line id: item id}), type each size the page asks for as it shows it, tick every line and confirm. None where
+        a line still needs its price from staff."""
         path, request, picks = self.path, self.request, dict(picks)
         draft = {key: drafted[key] for key in ("line_items", "quote_basis_sections", "pricing_analysis_seal")}
-        lines = [line["id"] for section in draft["quote_basis_sections"] for line in section["lines"]]
+        drafted_lines = [line for section in draft["quote_basis_sections"] for line in section["lines"]]
+        lines = [line["id"] for line in drafted_lines]
+        asked = {line["id"]: f"{line['quantity']} {line['unit']}" for line in drafted_lines if (line.get("quantity_estimate") or {}).get("asked")}
         steps = self.page(
             draft, *({"pick": {"id": line_id, "item": item}} for line_id, item in picks.items()),
+            *({"basis_quantity": {"id": line_id, "value": size}} for line_id, size in asked.items()),
             *({"tag": {"id": line_id, "tag": "Include"}} for line_id in (*lines, *reach.STANDARD_ROWS)))
         self.buttons, self.picked, ticked = steps[0]["offers"], steps[len(picks)]["raw"], steps[-1]
         self.assertEqual(ticked["undecided"], [])
@@ -158,7 +162,8 @@ class ListedLinesTest(unittest.TestCase):
                 {"source_basis_line_id": line_id, "catalog_item_id": item, "expected_revision": revisions.get(line_id, 0)}
                 for line_id, item in picks.items()]})
         request["line_items"] = path.call("POST", "/api/line-items/normalize", path.saved(sync(request)))["line_items"]
-        done = path.job("generate", path.saved(sync(request)))
+        sync(request)["quote_session"]["draft_state"]["basisConfirmed"] = True
+        done = path.job("generate", path.saved(request))
         if done["status"] == "needs_review":
             return None
         self.assertEqual(done["status"], "completed", done)
