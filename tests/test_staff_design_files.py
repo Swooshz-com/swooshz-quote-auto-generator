@@ -24,7 +24,7 @@ from PIL import Image
 from tests import test_design_converter as conversions
 from tests.publication_storage_support import existing, s
 from tests.test_ai_before_customer import SentToTheAi
-from tests.test_model_intake import THREE_DS, booth_glb_document, full_package, glb, png
+from tests.test_model_intake import THREE_DS, booth_glb_document, full_package, glb, plan_document, png
 from tests import test_quote_line_decisions as quote_lines  # the module: a test class named here would run here too
 from tests.test_quote_line_decisions import DatabaseBackend, LocalBackend
 from webapp import design_converter, error_codes, model_intake
@@ -820,6 +820,30 @@ class StaffDesignReadingTest(QuoteWithDesign):
             "parts_without_line": {"total": 1, "parts": [{"type": "product_plinth", "label": None}]}})
         self.assertIn("design_model_checks", result)
         self.assertEqual(self.read_log(), {"kind": "blend", "how": "converted"})
+
+    def test_a_booth_the_file_measures_is_never_said_to_be_missing(self):
+        """6 x 6 m is also the app's own default: a booth of that size was called "no clear dimensions found" and lost the file's
+        words, and a quote left on the default did not say that the file measures another size (PR 861 G2 M1)."""
+        missing = "Booth size defaults to 6m x 6m because no clear dimensions were found"
+        wider = {"glb": conversions.b64(glb(plan_document("y", [("comp__0__platform", (0, 0, 0), (10, 6, 0.1))]))),
+                 "facts": {"units": {"known": True, "scale_to_metres": 1.0}, "size": [10.0, 6.0, 0.1], "notes": []}}
+        silent = {"booth_width": None, "booth_depth": None}
+        cases = [
+            # name, the 3D file, what the helper measures of it, the AI's own booth size, the quote's size and its source, is it missing
+            ("the file's own", named("blend"), None, {"booth_width": 6, "booth_depth": 6}, ("6m x 6m", "analysis"), False),
+            ("the AI gives none", named("blend"), None, silent, ("6m x 6m", "analysis"), False),
+            ("another size than the file's", named("blend"), wider, silent, ("6m x 6m", "default"), False),
+            ("the file has no unit", named("blend"), {"facts": {"units": {"known": False}, "size": [6.0, 6.0, 3.0], "notes": []}}, silent, ("6m x 6m", "default"), True),
+            ("pictures alone", None, None, {"booth_width": 6, "booth_depth": 6}, ("6m x 6m", "default"), True),
+        ]
+        for name, design, measured, said, size, is_missing in cases:
+            with self.subTest(name):
+                self.set_up_helper(Helper(body=converted(**(measured or {}))))
+                result, _ai = self.drafted([picture(), *([design] if design else [])], reply(line("floor", 36, "sqm", "P1"), project=said),
+                                           project={"title": "Synthetic"})  # as the page sends a quote that has no size yet
+                self.assertEqual((result["project"]["booth_size"], result["project"]["dimension_source"]), size)
+                self.assertEqual((missing in json.dumps(result["quote_basis"]), missing in json.dumps(result["quote_basis_sections"])),
+                                 (is_missing, is_missing))
 
     def test_a_file_sent_with_the_request_is_read_and_its_text_never_waits(self):
         self.save_files([picture(), logo()])

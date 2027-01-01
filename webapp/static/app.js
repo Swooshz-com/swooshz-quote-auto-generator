@@ -6633,14 +6633,19 @@ class DraftFileContents {
     this.following = null;
     // Why the last read gave no files, for the words staff see; null while a read has no answer yet.
     this.readFailure = null;
-    // The copy not saved yet, and the quote it was made from.
-    this.copy = { sessionId: "", sourceSessionId: "" };
+    // The copy not saved yet, the quote it was made from, and the 3D file the server said that quote holds.
+    this.copy = { sessionId: "", sourceSessionId: "", designs: [] };
   }
 
   // This quote is a copy of another and not saved yet: its first save names the source, so the server knows its files
-  // are ones a quote already holds and not new uploads.
-  noteCopy(sessionId, sourceSessionId) {
-    this.copy = { sessionId, sourceSessionId };
+  // are ones a quote already holds and not new uploads. files: the source's, as the server just gave them.
+  noteCopy(sessionId, sourceSessionId, files) {
+    this.copy = { sessionId, sourceSessionId, designs: files.filter(isHeldDesign) };
+  }
+
+  // A save was refused: the source may have lost its 3D file since, so a page with the contents sends those next.
+  noteRefusedSave() {
+    this.copy = { ...this.copy, designs: [] };
   }
 
   copySourceFor(sessionId) {
@@ -6721,14 +6726,19 @@ class DraftFileContents {
 
   // The list a save sends: the page's files, and the server's own logo while the page's has no content anywhere, so a
   // logo replaced on another computer, which alone has the new one, does not leave the quote without any. A 3D file the
-  // server said it holds goes by its key: up to 128 MiB are sent once, not with every logo or picture changed after it.
+  // server said it holds goes by its key: up to 128 MiB are sent once, not with every logo or picture changed after it, nor
+  // with a copy's first save.
   listToSend(files) {
     const { sessionId, logo, said } = this.server;
     if (sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return files;
-    const held = said ? this.server.files : [];
-    const list = files.map((file) => (referenceFileHasPayload(file) && isDesignReference(file) && held.some((one) => this.isSameFile(file, one))
-      ? { ...file, data_url: "", held: true } : file));
+    const list = this.designsByKey(files, said ? this.server.files : this.copySourceFor(sessionId) ? this.copy.designs : []);
     return logo && state.headerLogo && !referenceFileHasPayload(state.headerLogo) ? [...list, logo] : list;
+  }
+
+  // These files with the 3D file by its key where it is among those held.
+  designsByKey(files, held) {
+    return files.map((file) => (referenceFileHasPayload(file) && isDesignReference(file) && held.some((one) => this.isSameFile(file, one))
+      ? { ...file, data_url: "", held: true } : file));
   }
 
   // True while a save must send no file list. A quote never saved has no files on the server to keep, and neither has a
@@ -6791,8 +6801,9 @@ class DraftFileContents {
     return true;
   }
 
-  // Every file of this saved quote with its content (a 3D file without, as the server holds it), or null when the answer does not hold them all: a save deletes what
-  // its list leaves out, so a cut-off answer or another page's never counts as the server's word.
+  // Every file of this saved quote with its content (a 3D file without, as the server holds it), or null when the answer
+  // does not hold them all: a save deletes what its list leaves out, so a cut-off answer or another page's never counts as
+  // the server's word.
   filesIn(session, sessionId) {
     const files = isPlainObject(session) && session.session_id === sessionId ? session.draft_files : null;
     return Array.isArray(files) && files.every((file) => file?.session_file_key && referenceFileIsHere(file)) ? files : null;
@@ -6865,15 +6876,28 @@ class DraftFileContents {
   }
 
   // Asks the server for the saved quote's files when one is not loaded. False when it did not answer within readLimitMs;
-  // true with nothing loaded when it has no such quote.
-  async loadFromServer() {
+  // true with nothing loaded when it has no such quote. asksAnyway: also when nothing is missing here.
+  async loadFromServer({ asksAnyway = false } = {}) {
     const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
-    if (!sessionId || !this.unloaded().length) return true;
+    if (!sessionId || !(asksAnyway || this.unloaded().length)) return true;
     let timer = null;
     const late = new Promise((resolve) => { timer = window.setTimeout(resolve, this.readLimitMs, false); });
     const answered = await Promise.race([this.readServerFiles(sessionId).done, late]);
     window.clearTimeout(timer);
     return answered || (safeQuoteSessionId(state.quoteSessionId || "") === sessionId && !this.unloaded().length);
+  }
+
+  // The files for a copy of the open quote, those not loaded here read from the server; null when it did not answer. Whether
+  // the quote still holds its 3D file is asked now: another browser may have taken it out, or deleted the quote. One it
+  // holds goes by its key; one it lost is sent if its contents are here, else it is missing like a lost picture.
+  async filesForCopy() {
+    const designs = this.named().filter(isDesignReference);
+    const heldHere = designs.filter(isHeldDesign);
+    const before = this.server;
+    heldHere.forEach((file) => { file.held = false; });
+    const answered = await this.loadFromServer({ asksAnyway: designs.length > 0 });
+    if (!answered) heldHere.forEach((file) => { file.held = true; });
+    return answered ? this.designsByKey(sessionFileRecordsFromDraft(), this.server === before ? [] : this.server.files) : null;
   }
 
   // Before a save that would hold its list back: the server is asked for the files. With its answer the list can be
@@ -20583,9 +20607,9 @@ class DesignMeasurements {
     return Boolean(found?.isSize) && !basisQuantityIsEstimate(line) && found.values.some((value) => DesignMeasurements.same(found.quantity, value));
   }
 
-  // The quote's own booth size: [width, depth], or [area] when it knows no sides. Null when it knows none.
+  // The booth size the quote goes by, the app's own default too: [width, depth], or [area] when it knows no sides.
   static sizeOf(dimensions = {}) {
-    if (!dimensions.dimension_source || dimensions.dimension_source === "default") return null;
+    if (!dimensions.dimension_source) return null;
     const sides = [Number(dimensions.booth_width), Number(dimensions.booth_depth)];
     if (sides.every((side) => side > 0)) return sides;
     const area = Number(dimensions.booth_area_sqm);
@@ -21999,7 +22023,10 @@ async function saveCurrentQuoteSession(options = {}) {
       && session.session_id === payload.session_id && safeQuoteSessionId(session.session_id)
       && validQuoteDraftVersion(session.draft_version) && validPricingLedgerReceipt(session.pricing_ledger)
       && unchangedDraftLedgerMatches(session, expectedVersion));
-    if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
+    if (!validAcknowledgement) {
+      draftFileContents.noteRefusedSave();
+      return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
+    }
     state.quoteSessionLoadError = "";
     quoteSaveConflict.tooLongSaid = "";
     refusedQuoteSave.clear();
@@ -24100,7 +24127,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   if (!restored) return { error: withErrorCode("This quote session was saved with an incompatible draft format.", "STATE_CONFLICT") };
   // Its lines are its source's, so they keep the amounts the source was saved with.
   state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
-  draftFileContents.noteCopy(targetSessionId, sourceSessionId);
+  draftFileContents.noteCopy(targetSessionId, sourceSessionId, draftFiles);
   await draftFileContents.load(draftFiles);
   // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:
   // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
@@ -28679,10 +28706,9 @@ class QuoteSaveConflict {
     let filesMissing = 0;
     try {
       // Files this page names but could not load come from the saved quote; without its answer the copy would lack them.
-      const filesKnown = await draftFileContents.loadFromServer();
+      const draftFiles = await draftFileContents.filesForCopy();
       if (!isCurrent()) return false;
-      if (filesKnown) {
-        const draftFiles = sessionFileRecordsFromDraft();
+      if (draftFiles) {
         await persistSessionFiles(draftFiles).catch(() => {});
         let draftState = { ...currentQuoteSessionDraftState(), activeSidePanel: state.activeSidePanel };
         draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);

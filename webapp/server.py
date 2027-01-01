@@ -5944,6 +5944,18 @@ def default_confirmation_dimensions(ai_project: dict[str, Any], fallback_project
     return project
 
 
+def booth_size_beside_3d_file(payload: Any, dimensions: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(the draft's booth size, the size its "defaults to" line goes by) once a 3D file is looked at.
+
+    The app's own default is a known size when the file measures the booth as large. Where the file measures the booth at
+    all, no line says that no dimensions were found; of a default that differs, the page says so beside the file's size.
+    """
+    if clean_text(dimensions.get("dimension_source")) == "default" and model_intake.measures_booth_as(
+            payload, parse_float_or_none(dimensions.get("booth_width")), parse_float_or_none(dimensions.get("booth_depth"))):
+        dimensions = {**dimensions, "dimension_source": "analysis"}
+    return dimensions, {} if model_intake.booth_is_measured(payload) else dimensions
+
+
 def section_title_lookup_key(value: Any) -> str:
     text = clean_basis_section_title(value).lower()
     return " ".join(section_title_tokens(text))
@@ -24057,7 +24069,8 @@ def default_quote_basis(payload: dict[str, Any], auth_session: dict[str, Any] | 
         "furniture": clean_multiline(basis.get("furniture")) or clean_multiline(profile_basis.get("furniture")) or "Confirm: Please confirm furniture, plants, green walls, AV, and temporary loose items.",
         "electrical": clean_multiline(basis.get("electrical")) or clean_multiline(profile_basis.get("electrical")) or "Confirm: Please confirm lights, 13A sockets, special power, and organiser connection fees.",
     }
-    return quote_basis_with_default_dimension_confirmation(defaults, booth_dimensions_from_payload(payload))
+    _booth, size_to_confirm = booth_size_beside_3d_file(payload, booth_dimensions_from_payload(payload))
+    return quote_basis_with_default_dimension_confirmation(defaults, size_to_confirm)
 
 
 def default_line_items(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -33598,11 +33611,11 @@ def finalized_remote_draft_result(
     require_usable_ai_basis(provider_label, basis, sections)
     if isinstance(ai_basis.get("_staff_booth_size"), dict):
         fallback_project = ai_basis["_staff_booth_size"]
-    project = default_confirmation_dimensions(project, fallback_project)
-    adjusted_basis = quote_basis_with_default_dimension_confirmation(basis or quote_basis_from_sections(sections), project)
+    project, size_to_confirm = booth_size_beside_3d_file(payload, default_confirmation_dimensions(project, fallback_project))
+    adjusted_basis = quote_basis_with_default_dimension_confirmation(basis or quote_basis_from_sections(sections), size_to_confirm)
     adjusted_sections = quote_basis_sections_with_default_dimension_confirmation(
         sections or normalize_quote_basis_sections({"quote_basis": adjusted_basis}),
-        project,
+        size_to_confirm,
     )
     # Known details size reminders (#385): size not clear or out of range, AI resize.
     adjusted_sections = quote_basis_sections_with_dimension_notes(adjusted_sections, [

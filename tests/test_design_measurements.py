@@ -81,7 +81,7 @@ class DesignMeasurementsTest(unittest.TestCase):
             ("the same count", line(3, "nos"), sized(3, unit="nos", basis="count"), ""),
             ("a part the file has not", line(2, "nos", "Counter"), sized(parts="none", unit=""),
              '"Counter" (Flooring) names a part that is not in the 3D file. Check that it belongs in the quote.'),
-            ("only some of its parts", line(2, "nos", "Counter"), sized(parts="some", unit=""),
+            ("only some of its parts", line(2, "nos", "Counter"), sized(3, parts="some", unit="nos", basis="count"),
              '"Counter" (Flooring) names a part that is not in the 3D file. Check that it belongs in the quote.'),
             ("left out with an X", line(12, "sqm", tag="Exclude"), sized(14.2), ""),
             ("another unit", line(12, "nos"), sized(14.2), ""),
@@ -106,7 +106,7 @@ class DesignMeasurementsTest(unittest.TestCase):
             (line(14.2, "sqm"), sized(3, 14.2)),
             (line(14.2, "sqm", quantity_estimate={"quantity": 14.2, "unit": "sqm"}), sized(14.2)),  # Est. wins
             (line(3, "nos"), sized(3, unit="nos", basis="count")),
-            (line(14.2, "sqm"), sized(parts="some")),
+            (line(14.2, "sqm"), sized(14.2, parts="some")),  # it also names a part the file has not
             (line(14.2, "sqm", line_id="typed", source_line_item_id="L1"), sized(14.2)),
         )])
         self.assertEqual([page["measured"] for page in shown], [["L1"], [], [], [], ["typed"]])
@@ -121,7 +121,9 @@ class DesignMeasurementsTest(unittest.TestCase):
             ("near", booth(10.3, 6), "", False),
             ("only an area", booth(area=54), "The booth size here is 54 sqm, but the 3D file measures 10m x 6m. Check which is right.", False),
             ("only the same area", booth(area=60), "", True),
-            ("the default size", booth(6, 6, source="default"), "", False),
+            # Not known is the app's own word for it, never the file's: what the file measured is said (PR 861 G2 M1).
+            ("the app's default size", booth(6, 6, source="default"),
+             "The booth size here is 6m x 6m, but the 3D file measures 10m x 6m. Check which is right.", False),
             ("no size known", {}, "", False),
         ]
         shown = self.pages(*[([record(booth=design)], [], size, "") for _name, size, _said, _is in cases],

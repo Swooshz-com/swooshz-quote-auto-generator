@@ -26,12 +26,15 @@ const LINES = [
   { id: "vinyl", section: "Synthetic Floors", text: "sqm synthetic vinyl floor finish", quantity: 8, unit: "sqm", keyword: "synthetic-floors-synthetic-vinyl-floor-finish", parts: ["P2"] },
   { id: "chair", section: "Synthetic Rentals", text: "nos. synthetic cafe chair", quantity: 2, unit: "nos", keyword: "synthetic-rentals-synthetic-cafe-chair", parts: ["P3", "P4", "P5"] },
 ];
-const analysis = (booth = [9, 6]) => {
-  const draft = cannedDraft(LINES, { project: { booth_width: booth[0], booth_depth: booth[1] } });
+const analysis = (booth = [9, 6], { design = DESIGN, more = {} } = {}) => {
+  const draft = cannedDraft(LINES, { project: { booth_width: booth[0], booth_depth: booth[1], ...more } });
   const parts = new Map(LINES.map((line) => [line.id, line.parts]));
   draft.raw.quote_basis_sections.forEach((section) => section.lines.forEach((line) => { line.model_part_ids = parts.get(line.id); }));
-  return { ...draft, design: DESIGN };
+  return { ...draft, design };
 };
+// A booth as large as the app's own default, and a size in Known details that the analysis did not use.
+const SMALL = { size: [6, 6, 2.55], parts: [["comp__1__floor", [0, 0, 0], [6, 6, 0.05]], ["comp__2__back_wall", [0, 5.9, 0.05], [6, 6, 2.55]], ...DESIGN.parts.slice(2, 4), ["comp__5__counter", [1, 3, 0.05], [3, 3.6, 1.05]], DESIGN.parts[5]] };
+const SMALL_BOOTH = analysis([6, 6], { design: SMALL, more: { staff_booth_size: { booth_width: null, booth_depth: null, booth_area_sqm: 93, stated: "clear" } } });
 const BOOTH_DIFFERS = "The booth size here is 9m x 6m, but the 3D file measures 10m x 6m. Check which is right.";
 const VINYL_DIFFERS = '"[ sqm synthetic vinyl floor finish ]" (Synthetic Floors) has 8 sqm, but the 3D file measures 25 sqm. Check it.';
 const CHAIRS_DIFFER = '"[ nos. synthetic cafe chair ]" (Synthetic Rentals) has 2 nos, but the 3D file has 3. Check it.';
@@ -161,11 +164,14 @@ async function fails(checks) {
   await checks.saidSomething(/3D .*Code:/, "an analysis whose 3D file could not be read does not say so");
   checks.expect((await cards(page)).length, 2, "the 3D file is gone after a failed analysis");
   await fs.rm(gone);
+  // The AI answers 6 x 6 m, the app's own default: that size too is set against what the file measures.
+  await run.setScenario(analysis([6, 6]));
   await run.openPanel(page, "images");
   await page.locator("#sideNextButton").click();
   await page.locator("#analysisConfirmStartButton").click();
   await run.basisReady(page);
-  checks.expect(await page.locator("#basisReviewSurface").getByText(MARK, { exact: true }).count(), 1, "the next analysis does not use the 3D file");
+  checks.expect(await shown(page), { marked: ["carpet"], booth: "", findings: [BOOTH_DIFFERS.replace("9m x 6m", "6m x 6m"), VINYL_DIFFERS, CHAIRS_DIFFER, DOOR_LEFT] },
+    "the next analysis does not use the 3D file");
 }
 
 // What Quote Basis shows of the 3D file: the lines with the mark, the booth line, and every finding.
@@ -210,6 +216,134 @@ async function basis(checks) {
   await expect(first, "after Reset Draft");
   await flow.analyseAgain(analysis([10, 6]));
   await expect({ marked: ["carpet"], booth: "Booth size 10m x 6m (60 sqm) (from the 3D file)", findings: [VINYL_DIFFERS, CHAIRS_DIFFER, DOOR_LEFT] }, "of a booth the 3D file measures too");
+}
+
+// A booth of the default size that the 3D file measures is the file's. What it measures stays after Apply of a Known details
+// size, is never sent to the AI, and goes with an analysis that only asks a question.
+async function small(checks) {
+  const { page, flow, run } = checks;
+  await run.setScenario(SMALL_BOOTH);
+  await run.buildToBasis(page, { references: [blend()], knownDetails: "Booth is 93 sqm" });
+  await flow.idle();
+  const expect = async (booth, differs, how) => {
+    const now = await shown(page);
+    checks.expect([now.booth, now.findings.filter((text) => text.startsWith("The booth size")), now.findings.includes(DOOR_LEFT)], [booth, differs, true], `Quote Basis ${how}`);
+    checks.expect((await page.locator("#basisReviewSurface").innerText()).includes("no clear dimensions"), false, `Quote Basis ${how} says that no size was found`);
+  };
+  await expect("Booth size 6m x 6m (36 sqm) (from the 3D file)", [], "of a booth of the default size");
+  await page.locator('#basisReviewSurface [data-known-details-size="apply"]').click();
+  await page.locator("#basisReviewSurface [data-known-details-size-proposal]").waitFor({ state: "detached" });
+  await flow.idle();
+  await expect("Booth size 93 sqm (from Known details)", ["The booth size here is 93 sqm, but the 3D file measures 6m x 6m. Check which is right."], "after Apply of a Known details size");
+
+  const asked = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/jobs"));
+  const question = { id: "q1", question: "How high is the wall?", reason: "", answer_type: "text", choices: [], status: "open", answer: "" };
+  await page.route("**/api/jobs/*", async (route) => {
+    const answer = await route.fetch();
+    const job = await answer.json();
+    if (job.result) job.result = { ...job.result, analysis_findings: undefined, blocking_clarification_questions: [question], quote_basis_sections: [], line_items: [] };
+    await route.fulfill({ response: answer, json: job });
+  });
+  await checks.reanalyse();
+  checks.expect((await asked).postDataJSON().payload.analysis_findings, [], "the AI is sent what the page says of the 3D file");
+  await page.locator("#basisReviewSurface [data-clarification-index]").first().waitFor({ timeout: 60000 });
+  await page.unroute("**/api/jobs/*");
+  await flow.idle();
+  const { draft_state: kept } = await checks.quote(await flow.quoteId());
+  checks.expect([kept.blockingClarificationQuestions.length, kept.analysisFindings.filter((finding) => finding.id === "design-model")], [1, []], "the quote keeps what the 3D file measures against lines that the question took away");
+}
+
+const NOT_COPIED = "1 file could not be copied, because the other quote no longer has it. Add it again.";
+const notSaved = (page) => page.waitForFunction(() => !elements.excelGeneratingModal.hidden && !elements.saveAsNewQuoteButton.hidden && !appIsBusy(), null, { timeout: 30000 });
+
+// A browser with the 3D file's contents sends a copy of the quote its key: Duplicate Quote, also after a refresh, and Save as
+// a new quote. Only when that save fails does it send them, as the other quote can be gone by then.
+async function copies(checks) {
+  const { page, flow, run } = checks;
+  const sent = sentFiles(page);
+  const saves = () => sent().filter(([, what]) => what !== "no list");
+  const both = ["application/x-blender", "image/png"];
+  await run.buildToBasis(page, { references: [blend()] });
+  await flow.idle();
+  const id = await flow.quoteId();
+  const duplicate = async (how) => {
+    await flow.toDashboard();
+    if (how === "after a refresh") {
+      await page.reload();
+      await page.waitForFunction(() => !state.isBooting);
+    }
+    saves();
+    const copy = await duplicateQuote(page, id);
+    assert(!copy.error, "the quote was not copied", copy);
+    await flow.idle();
+    checks.expect(await page.evaluate(() => Boolean(state.images[1].data_url)), true, `the copy ${how} is not made by a page with the contents`);
+    checks.expect([saves(), await held(checks, copy.id)], [[["save", "key"]], both], `a copy ${how} sends the 3D file again, or lacks it`);
+  };
+  await duplicate("on the page that added the file");
+  await duplicate("after a refresh");
+
+  // A page that added a file, and can no longer save its quote: it was changed in another browser.
+  await flow.toDashboard();
+  await run.buildToBasis(page, { references: [blend("Second.blend")] });
+  await flow.idle();
+  const second = await flow.quoteId();
+  const other = await run.signedInPage({ address: "203.0.113.72" });
+  await run.openDashboardQuote(other, second);
+  await new flow.constructor(run, other).typeQuantity("carpet", "50");
+  await other.waitForTimeout(1200);
+  await new flow.constructor(run, other).idle();
+  await flow.typeQuantity("carpet", "40").catch(() => {});
+  await notSaved(page);
+  saves();
+  const cutOff = (route) => (route.request().method() === "POST" ? route.abort() : route.fallback());
+  await page.route("**/api/quote-sessions", cutOff);
+  await page.locator("#saveAsNewQuoteButton").click();
+  await page.waitForFunction((id) => state.quoteSessionId !== id && !elements.excelGeneratingModal.hidden && !appIsBusy() && !state.quoteSessionRestoreBusy, second, { timeout: 60000 });
+  checks.expect(saves()[0], ["save", "key"], "Save as a new quote sends the 3D file again");
+  const gone = await run.api(other, "DELETE", `/api/quote-sessions/${second}`, {});
+  assert(gone.status === 200, "the other quote was not deleted", gone);
+  await page.unroute("**/api/quote-sessions", cutOff);
+  await page.locator("#excelGeneratingCloseButton").click();
+  await run.openPanel(page, "basis");
+  await flow.typeQuantity("carpet", "41");
+  await page.waitForTimeout(1200);
+  await flow.idle();
+  checks.expect([saves().at(-1), await held(checks, await flow.quoteId())], [["save", "contents"], both], "the new quote is not saved with its 3D file once the other one is gone");
+}
+
+// The quote loses its 3D file while another browser, which never had the contents, has it open. Its work is saved as a new
+// quote without the file, and the page says so, as of a picture.
+async function lost(checks) {
+  const { page, flow, run } = checks;
+  await run.buildToBasis(page, { references: [blend()] });
+  await flow.idle();
+  const id = await flow.quoteId();
+  for (const how of ["taken out", "deleted"]) {
+    await flow.toDashboard();
+    const here = await run.signedInPage({ address: how === "deleted" ? "203.0.113.73" : "203.0.113.72" });
+    await run.openDashboardQuote(here, id);
+    const there = new flow.constructor(run, here);
+    if (how === "deleted") assert((await run.api(page, "DELETE", `/api/quote-sessions/${id}`, {})).status === 200, "the quote was not deleted");
+    else {
+      await checks.open(id, "images");
+      await page.locator('[aria-label="Remove Booth design.blend"]').click();
+      await page.waitForTimeout(1200);
+      await flow.idle();
+    }
+    await there.typeQuantity("carpet", "50").catch(() => {});
+    await notSaved(here);
+    await here.locator("#saveAsNewQuoteButton").click();
+    await here.waitForFunction((id) => state.quoteSessionId !== id && !elements.excelGeneratingModal.hidden && !appIsBusy() && !state.quoteSessionRestoreBusy, id, { timeout: 60000 });
+    const said = await here.locator("#excelGeneratingModal").innerText();
+    checks.expect([said.includes("Your work is saved as a new quote"), said.includes(NOT_COPIED)], [true, true], `${how}: the work is not saved without its 3D file, or the page does not say so (${said})`);
+    checks.expect((await run.api(here, "GET", `/api/quote-sessions/${await there.quoteId()}`)).body.quote_session?.draft_files.map((file) => file.type), ["image/png"], `${how}: the new quote has other files`);
+    await here.context().close();
+    if (how === "taken out") { // the same quote with a 3D file again
+      await choose(page, blend());
+      await page.waitForTimeout(1200);
+      await flow.idle();
+    }
+  }
 }
 
 // The quote keeps its 3D file through a logo, a save and another opening. The contents are sent once.
@@ -296,4 +430,4 @@ async function files(checks) {
 }
 
 const checks = new FinishedQuoteChecks("design-upload");
-await checks.runPart({ chosen, converts, fails, basis, files }, analysis());
+await checks.runPart({ chosen, converts, fails, basis, small, files, copies, lost }, analysis());
