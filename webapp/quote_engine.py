@@ -1056,9 +1056,9 @@ def says_the_longer_name(line_text: Any, name: str, item: dict[str, Any], eviden
     if describes and the_rest and not more <= name_words(phrases[0]) and all(map(leads_on_to_something, (phrases[0], *the_rest))):
         return False  # "Curtain made in one piece, measure on site" says each half of the name of something else.
     behind = HAS_OR_LACKS.split(RELATIONS.split(phrases[0])[0].rpartition(ITS_NAME)[2])[0]
-    end = next((mark.start() for mark in SIZE_COUNT_OR_ONLY.finditer(behind) if things <= set(words_of(behind[:mark.start()]))), len(behind))
-    last = [word for word in words_of(behind[:end]) if word not in likes and not word[0].isdigit()][-1:]
-    return bool(last) and last[0] in things
+    ends = [mark.start() for mark in SIZE_COUNT_OR_ONLY.finditer(behind) if things <= set(words_of(behind[:mark.start()]))]
+    called = ([word for word in words_of(behind[:end]) if word not in likes and not word[0].isdigit()] for end in (*ends, len(behind)))
+    return any(words and words[-1] in things for words in called)
 
 
 def longer_items_named_in_part(
@@ -1155,8 +1155,15 @@ def denies_its_own_item(line_text: Any, item: dict[str, Any], evidence: CatalogE
     like between them: "Gazebo, white, by others", not "Gazebo, sides by others" (row 85). A colon behind it gives the reason
     ("Gazebo not included: client brings own"), but where a mark parts it from the name it opens a list of what else is left out
     ("Gazebo (not included: sides)", row 89)."""
+    as_written = with_its_name_as_one_sign(line_text, item)
+    in_english = with_its_name_as_one_sign(with_chinese_denials_in_english(as_written), item)
+    # Each is read on its own: a line may say the same in both languages.
+    return any(says_it_is_not_there(text, item, evidence) for text in dict.fromkeys((as_written, in_english)))
+
+
+def says_it_is_not_there(text: str, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
+    """`denies_its_own_item` for a line that has the item's whole name as one sign."""
     names = [name.casefold() for name in catalog_reference_values(item)]
-    text = with_its_name_as_one_sign(with_chinese_denials_in_english(with_its_name_as_one_sign(line_text, item)), item)
 
     def every_word(value: str) -> list[str]:
         return [catalog_inference_token(word) for word in re.findall(r"\w+", value.casefold())]

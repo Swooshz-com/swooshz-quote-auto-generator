@@ -960,7 +960,7 @@ class LeftOpenTest(unittest.TestCase):
                   "Platform, ramp 1m wide", "Platform with ramp 1m wide", "Platform for ramp 1m wide", "Platform no ramp 1m wide", "Platform only, no ramp", "Platform ramp access 1m wide")),
                 ("LED screen", "Stand for LED screen", ("LED screen stand 2m high",), ("LED screen 2m high, no stand",)),
                 # Any other word in front of the thing tells what thing it is.
-                ("Fridge", "Lock for fridge", ("Fridge lock x 2", "Fridge lock x2", "Fridge lock only", "Fridge lock 2 keys", "Fridge's lock", "Fridge extra lock", "Fridge digital lock only"), ("Fridge only, lock by others",)),
+                ("Fridge", "Lock for fridge", ("Fridge lock x 2", "Fridge lock x2", "Fridge lock only", "Fridge lock 2 keys", "Fridge's lock", "Fridge extra lock", "Fridge digital lock only", "Fridge lock spare 2 nos lock"), ("Fridge only, lock by others",)),
                 # A sign that joins two things; "and" stays open, as the two may share what follows.
                 ("TV monitor", "Wall bracket for TV monitor", ("TV monitor wall bracket 40cm deep", "TV monitor and wall bracket"),
                  ("TV monitor + wall bracket", "TV monitor + wall bracket 40cm deep", "TV monitor wall 3m high, no bracket")),
@@ -1006,7 +1006,8 @@ class LeftOpenTest(unittest.TestCase):
                 # A material may be work of its own, which others do.
                 ("wall", ("Partition wall, curved, by others",), ("Partition wall, laminate, by others", "Partition wall, white by others")),
                 # The common Chinese words for "no", with or without a mark; not where more stands behind them, or within a name.
-                ("carpet", (f"{NO}{CARPET}", f"\u4e0d\u8981{CARPET}", f"\u4e0d\u9700\u8981{CARPET}\uff0c\u767d", f"\u6ca1\u6709{CARPET}", f"{CARPET}\u4e0d\u9700\u8981", f"{CARPET}\uff08\u4e0d\u5305\u62ec\uff09", f"{CARPET}\uff0c\u4e0d\u542b"),
+                ("carpet", (f"{NO}{CARPET}", f"\u4e0d\u8981{CARPET}", f"\u4e0d\u9700\u8981{CARPET}\uff0c\u767d", f"\u6ca1\u6709{CARPET}", f"{CARPET}\u4e0d\u9700\u8981", f"{CARPET}\uff08\u4e0d\u5305\u62ec\uff09", f"{CARPET}\uff0c\u4e0d\u542b",
+                            f"\u4e0d\u8981\u80f6 no {CARPET}"),  # The same in two languages.
                  (CARPET, f"{CARPET}\u4e0d\u5305\u62ec\u5b89\u88c5", f"{CARPET}\uff0c{NO}\u80f6", f"{CARPET}\uff0c{NO}{CARPET}\u80f6")),
                 ("plain", (f"{NO}{CARPET}\uff0c\u4e0d\u542b",), (f"{NO}{CARPET}",)),
                 # A "no" or a comma in the item's own name says nothing.
