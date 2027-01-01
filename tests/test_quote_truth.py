@@ -307,6 +307,18 @@ class UnitWordsStayWholeTest(unittest.TestCase):
             cells = self.quantity_cells(path, "C")
         self.assertEqual([cells.get(unit) for unit in units], [True] * 5 + [None])
 
+    def test_a_narrow_unit_column_keeps_most_of_a_digit_free(self):
+        # A tenth of a column this narrow is too little: with that alone the second unit of each was let in, and Excel printed such
+        # units at 5.56 points in the column 5 wide (#445).
+        for width, units in ((5, ("banners", "drawings")), (6, ("drawings", "showcases"))):
+            definition = templates.custom_template()
+            definition["grid"]["columns"][2]["width"] = width
+            lines = [dataclasses.replace(line, unit=unit) for line, unit in zip(templates.synthetic_lines(len(units)), units, strict=True)]
+            tmp, path = templates.render(definition, templates.synthetic_brief(), lines)
+            with tmp, self.subTest(width=width):
+                cells = self.quantity_cells(path, "C")
+                self.assertEqual([cells.get(unit) for unit in units], [True, None])
+
     def test_a_wider_unit_column_keeps_more_free_and_none_breaks_what_was_whole(self):
         # A tenth of the column stays free. With 0.8 of a digit, as at 8 wide, this unit was let in at 10 and Excel printed it at 5.84 points.
         unit = "metre-banner-trip-ii"

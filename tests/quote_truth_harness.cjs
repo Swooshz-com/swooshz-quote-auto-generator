@@ -293,7 +293,9 @@ const cases = {
       ["2 white three-seater sofas", 2, "white three-seater sofas"], ["2 steel twenty-four-way boards", 2, "steel twenty-four-way boards"], ["2 BOXES of six", 2, "BOXES of six"],
       // The same size with a hyphen: in a closing bracket, behind another word, or with one more word joined on.
       ["2 trips (one-way)", 2, "trips (one-way)"], ["6 m (one-side)", 6, "m (one-side)"], ["2 nos (two-sided)", 2, "nos (two-sided)"], ["2 nos half-height walls", 2, "nos half-height walls"], ["3 m half-height wall", 3, "m half-height wall"],
-      ["2 white half-size sheets", 2, "white half-size sheets"], ["2 nos (half-height)", 2, "nos (half-height)"], ["2 half-height-walls", 2, "half-height-walls"], ["2 white three-seater-sofas", 2, "white three-seater-sofas"]]) {
+      ["2 white half-size sheets", 2, "white half-size sheets"], ["2 nos (half-height)", 2, "nos (half-height)"], ["2 half-height-walls", 2, "half-height-walls"], ["2 white three-seater-sofas", 2, "white three-seater-sofas"],
+      // Nor is a length that is the size of each, or a count behind a hyphen with no metres after it, a second size.
+      ["2 two-metre poles", 2, "two-metre poles"], ["2 twenty-two-metre", 2, "twenty-two-metre"], ["2 nos two-tier", 2, "nos two-tier"], ["1 one-off", 1, "one-off"], ["0.5 m", 0.5, "m"]]) {
       assert.deepStrictEqual(read(text), { quantity, unit }, text);
     }
     for (const refused of ["3", "", "days", "6m x 6m", "6 m x 6 m", "6 m x 6m", "6mx6m", "6mx 6m", "6 x 6 m", "6 m by 6 m", "1.2.3", "1.2.3 m", "1,20 sqm", "1,2000 sqm",
@@ -331,7 +333,9 @@ const cases = {
       // A half or another fraction joined on behind a word by a hyphen, or behind "a-", and the rule of "1 lot-three days" in capitals.
       "3 days-half-day", "3 days-a-half", "1 lot-half-day", "1 lot-half day", "3 days a-half", "3 days-quarter", "3 days a-quarter", "3 days-two-thirds", "1 LOT-HALF DAY", "1 LOT-THREE DAYS",
       // A bracket holds a second size like any other word.
-      "6 m (two-metre)", "1 lot (half-day)", "1 lot (three-days)"];
+      "6 m (two-metre)", "1 lot (half-day)", "1 lot (three-days)",
+      // A time in words behind any hyphen, whatever stands before it, and a plain count of metres at the end behind one (row 91).
+      "1 lot -three days", "1 lot--three days", "2 nos (two-sided)-three-days", "6 m-three m", "2 nos two-tier-two metres", "6 m -three sqm", "6 m-twenty-two-metre"];
     assert.deepStrictEqual(wrong.filter((text) => read(text) !== null), []);
     assert.deepStrictEqual([40, 41].map((length) => read(`3 ${"a".repeat(length)}`)?.quantity), [3, undefined], "a unit has up to 40 characters");
     // Each multiplier and fraction in words is refused.

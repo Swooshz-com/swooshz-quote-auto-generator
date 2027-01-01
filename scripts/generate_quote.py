@@ -3260,7 +3260,7 @@ def quantity_decimals_that_fit(number: str, width: float, font_size: float) -> i
 # The smallest type a unit word is printed in to stay whole, in points; a word that needs a smaller one is broken over lines.
 SMALLEST_UNIT_WORD_PT = 6.0
 # What a unit column keeps free beside a unit that is shrunk to fit it: a tenth of the column, and at least this many digits
-# of the sheet's own font. Measured on Excel's prints, so that no unit the margin lets in prints under the smallest type.
+# of the sheet's own font. Measured on Excel's prints: a unit at the very edge printed at 5.87 points or more, not always at 6.
 SHRUNK_UNIT_MARGIN = 0.1
 SHRUNK_UNIT_MARGIN_DIGITS = 0.8
 

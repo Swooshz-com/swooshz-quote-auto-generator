@@ -24,7 +24,7 @@ function replaceOnce(before, after) {
 const local = (file) => JSON.stringify(pathToFileURL(path.join(root, 'scripts', file)).href);
 replaceOnce('const sourceRoot = fileURLToPath(new URL("..", import.meta.url));', 'const sourceRoot = process.cwd();');
 replaceOnce('import { signIn } from "./internal-password-browser-test.mjs";', `import { signIn } from ${local('internal-password-browser-test.mjs')};
-import { CLICK_COUNT_BUDGET, PRICE_CHECKS, SMALL_CALLS_BYTES, blockButton, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, probeOpenQuote, quoteClickBudget, quoteSavePost, ticksInBrowserCopy, ticksInDraft } from ${local('lib/basis-click-probe.mjs')};`);
+import { CLICK_COUNT_BUDGET, SMALL_CALLS_BYTES, blockButton, groupActions, installClickProbe, judgeClickCounts, judgeQuoteSizes, lineButton, linesIn, measureClicks, measureQuoteSizes, probeOpenQuote, quoteClickBudget, quoteSavePost, ticksInBrowserCopy, ticksInDraft } from ${local('lib/basis-click-probe.mjs')};`);
 replaceOnce('import { SyntheticBrowserBoundary, freshBrowserRun } from "./synthetic-browser-boundary.mjs";',
   `import { SyntheticBrowserBoundary, freshBrowserRun } from ${local('synthetic-browser-boundary.mjs')};`);
 // Real-shaped fillers: lines with a possible catalogue match (Review), bespoke lines with no catalogue
@@ -244,7 +244,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     const outputLimit = 420000;
     await installClickProbe(page);
 
-    // What a click and its line save spend on price checks, so the allowance stays true to the page.
+    // What a click and its line save spend on price checks: nothing, as the page shows no price of Output here.
     const spentOnPriceChecks = async (which) => {
       await page.evaluate(() => {
         const real = window.pricingAuthorityContextMatches;
@@ -260,12 +260,11 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
       await page.evaluate(() => { window.__priceChecks.characters = 0; });
       const costed = [];
       await clickOnce(true, quoteClickBudget(sizes), costed, matched);
-      const spent = { characters: await page.evaluate(() => { window.__withoutPriceCount(); return window.__priceChecks.characters; }), allowed: PRICE_CHECKS * sizes.price_check_bytes };
+      const spent = { characters: await page.evaluate(() => { window.__withoutPriceCount(); return window.__priceChecks.characters; }) };
       await clickOnce(false, quoteClickBudget(sizes), costed, matched);
       check(costed.length === 0, "a click on a quote in Output went over: " + which, costed);
-      check(sizes.price_checked_rows >= 20, "the quote has too few Output rows to test their allowance: " + which, sizes);
-      check(spent.characters <= spent.allowed && spent.characters * 1.25 >= spent.allowed,
-        "the allowance for price checks no longer fits what the page spends on them: " + which, spent);
+      check(sizes.price_checked_rows >= 20, "the quote has too few Output rows to test what a click reads of them: " + which, sizes);
+      check(spent.characters === 0, "a click checked the prices of Output's rows: " + which, spent);
       return spent;
     };
     output.priceChecks = await spentOnPriceChecks("as confirmed");
@@ -276,8 +275,8 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
     await tryFaults([...clickFaults.filter(([fault]) => leavesOutput.includes(fault)), inRenderedRows], { line: matched, limit: outputLimit, facts: output.faults });
     check(output.faults.length === leavesOutput.length + 1, "a fault check for a quote in Output is missing", output.faults.length);
 
-    // A price given for the bracketed words of the same item still stands, and the page looks at it twice (#260 row 28): a
-    // healthy quote. The same page looking at every price once more is a fault, with or without such rows.
+    // A price given for the bracketed words of the same item still stands, and a check looks at it twice (#260 row 28): a
+    // healthy quote. Checking the prices for Output's hidden buttons at a click is a fault, with or without such rows.
     const bracketed = (on) => page.evaluate((on) => {
       if (!on) return window.__plainWords();
       const rows = state.outputRows.filter((row) => row.pricing_authority?.variant === "catalog");
@@ -286,7 +285,7 @@ replaceOnce('  result.basisLines = draftLines.length;', `  result.basisLines = d
       rows.forEach((row, at) => { row.pricing_authority.context.description = "[ " + words[at] + " ]"; if (!normalizeOutputPricingAuthority(row.pricing_authority, row)) row.pricing_authority.context.description = words[at]; });
       return rows.filter((row, at) => row.pricing_authority.context.description !== words[at]).length;
     }, on);
-    const checkedAgain = ["every price checked once more", "pricingAuthorityContextMatches", "original(); return original();", [tooMuch]];
+    const checkedAgain = ["every price checked for the hidden Output buttons", "updateDownloadButton", "outputRowsValid(); pdfRowsValid(); return original();", [tooMuch]];
     output.price_faults = [];
     await tryFaults([checkedAgain], { line: matched, limit: outputLimit, facts: output.price_faults });
     output.bracketedRows = await bracketed(true);

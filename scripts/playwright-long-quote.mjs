@@ -38,6 +38,29 @@ const tickAll = async (page, action) => {
   await idle(page);
 };
 
+// A key typed in Customer or Quote Company keeps the change at once, writes the browser copy once and reads no row for Output,
+// whose buttons and status are not on these steps: each of those takes longer with every line of the quote.
+const typedAtOnce = async (page, box) => {
+  const typed = await page.evaluate((box) => {
+    const count = { copies: 0, rowsRead: 0 }, own = {}, element = document.querySelector(box), setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) { count.copies += key === tabRecordKey(QUOTE_SESSION_STORAGE_KEY); return setItem.call(this, key, value); };
+    for (const name of ["matchSummaryStats", "outputRowsValid"]) {
+      own[name] = window[name];
+      window[name] = (...rows) => { count.rowsRead++; return own[name](...rows); };
+    }
+    try {
+      element.focus();
+      if (element.isContentEditable) getSelection().selectAllChildren(element); else element.select();
+      document.execCommand("insertText", false, "Typed in " + box);
+    } finally {
+      Object.assign(window, own);
+      Storage.prototype.setItem = setItem;
+    }
+    return { ...count, kept: (localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) || "").includes("Typed in " + box), waits: quoteSessionDraftSaveTimer !== null };
+  }, box);
+  same(typed, { copies: 1, rowsRead: 0, kept: true, waits: true }, "a key in " + box + " does needless work on a long quote, or is not kept");
+};
+
 async function kept() {
   await run.start({ ...scenario, basis_chat_reply: true });
   const page = await run.signedInPage();
@@ -48,6 +71,14 @@ async function kept() {
   await timed("tick all", () => tickAll(page, "Include"));
   await timed("confirm", () => toOutput(page));
   await whole(page, "Output after Confirm");
+
+  await run.openPanel(page, "customer");
+  await typedAtOnce(page, "#clientNameEditor");
+  await typedAtOnce(page, "#showName");
+  await run.nextStep(page, "#quoteCompanyPanel");
+  await typedAtOnce(page, "#companySignatoryEditor");
+  await run.nextStep(page, "#outputSidePanel");
+  assert((await page.locator("#outputStatusPill").textContent()) === "Ready", "Output does not say that it is ready");
 
   // One late line X'd, confirmed out and ticked back in.
   await run.openPanel(page, "basis");

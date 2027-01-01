@@ -5152,7 +5152,6 @@ function wireRichTextEditors() {
     // changed, so the change is marked and the quote is saved to the server soon after (#209).
     editor.addEventListener("input", () => {
       syncRichTextSource(editor);
-      syncControlStates();
       qs(`#${editor.dataset.richTextSource}`)?.dispatchEvent(new Event("input"));
     });
     // Left, a one-line box shows its first words again, as a plain box does.
@@ -14255,10 +14254,10 @@ function updateDownloadButton() {
   if (!elements.sideDownloadButton && !elements.sideViewPdfButton) return;
   const freshFile = downloadFileIsFresh(state.downloadFile) ? state.downloadFile : null;
   const freshPdfFile = elements.sideViewPdfButton && pdfFileIsFresh(state.pdfFile) ? state.pdfFile : null;
-  const validation = outputRowsValid();
   const onOutput = state.activeSidePanel === "output";
-  const downloadReason = downloadButtonBlockReason(validation, Boolean(freshFile));
-  const pdfReason = downloadButtonBlockReason(pdfRowsValid(), Boolean(freshPdfFile));
+  // On the other steps the buttons are hidden and give no reason, so no row is read for one.
+  const downloadReason = onOutput ? downloadButtonBlockReason(outputRowsValid(), Boolean(freshFile)) : "";
+  const pdfReason = onOutput ? downloadButtonBlockReason(pdfRowsValid(), Boolean(freshPdfFile)) : "";
   const enabled = onOutput && !downloadReason;
   const pdfEnabled = onOutput && !pdfReason;
   if (elements.sideDownloadButton) {
@@ -17249,8 +17248,10 @@ function askedUnitIsOneSize(unit, apart) {
   const firstThing = new RegExp(`^(?:half-days?|(?!half-)(?:${inWords})(?:-(?:and-)?(?:an?-)?(?:${inWords}))*-(?!(?:and|an?|${inWords}|${times})(?!\\p{L}))\\p{L}+)(?!\\p{L})`, "iu");
   // "3 and" goes on with the number, and so does "3 days and a half-day".
   if (new RegExp(`^and(?!\\p{L})|^(?:plus|or|to|by)(?![\\p{L}-])|\\s(?:and|plus|or|to|by|&)[\\s-]+(?:an?[\\s-]+)?(?:${inWords})(?!\\p{L})`, "iu").test(unit)) return false;
-  // "1 lot-three days".
-  if (new RegExp(`\\p{L}-(?:${inWords})[\\s-]+(?:${times})(?!\\p{L})`, "iu").test(unit)) return false;
+  // "1 lot-three days", "1 lot -three days".
+  if (new RegExp(`-(?:${inWords})[\\s-]+(?:${times})(?!\\p{L})`, "iu").test(unit)) return false;
+  // "6 m-three m", but not "2 twenty-two-metre".
+  if (new RegExp(`(?<!^(?:${counts}))-(?:${counts})(?:-(?:${counts}))*[\\s-]+(?:m|met(?:re|er)s?|sqm)$`, "iu").test(unit)) return false;
   // "one way trips" is read as "one-way trips", and "half days" as "half-days": only before a word that makes one thing with the
   // number. Before any other word the number word is a second number: "half mtr length", "three men on site". Words that are
   // also counted themselves are left out: "three man days", "five part time crew".
@@ -22953,10 +22954,12 @@ function handleQuoteDetailFieldChange(event = {}) {
   } else if (madeFilesChanged) {
     invalidateGeneratedExportsForPresentationChange();
   }
-  updateOutputHeader();
+  // On a long quote each of these reads every row, for each key typed (#445): Output's header only where it can change, and the
+  // browser copy, which syncControlStates writes, once.
+  if (commercialChanged) updateOutputHeader();
   syncControlStates();
   if (quoteSessionDraftStateCanSave()) {
-    queueQuoteSessionDraftStateSave({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
+    queueQuoteSessionDraftStateSave({ sessionStateSaved: true, quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
   }
 }
 
