@@ -94,6 +94,8 @@ class RevisedLineOnTheQuoteTest(unittest.TestCase):
         self.assertEqual(refusal({key: value for key, value in after.items() if key != "own_unit"}), "unit_review_required")
         self.assertEqual(refusal({**after, "unit": "sqm"}), "unit_review_required")
         self.assertEqual(refusal(after, "sqm"), "unit_review_required")
+        # A line that has the analysis' unit again is measured in that one, whatever the mark still says.
+        self.assertEqual(webapp.measured_unit_of({**after, "unit": "m2"}, "sqm"), "sqm")
         # The same unit said another way, and a change that leaves the unit alone, mark nothing.
         _sent, after = self.ask(line(), MARKED, "make it 40 m2", unit="sqm", quantity=40)
         self.assertNotIn("own_unit", after)

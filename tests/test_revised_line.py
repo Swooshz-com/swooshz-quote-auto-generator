@@ -94,9 +94,15 @@ class RevisedLineTests(unittest.TestCase):
         found = self.alike.after("st", "Cushion for bar stool, black")
         self.assertNotIn(found.outcome, (SAME, TAKEN))
 
+    def test_a_line_that_only_says_its_items_name_again_keeps_it_beside_an_item_whose_name_is_part_of_it(self):
+        prices = PriceList([["plain", "Counter", "nos"], ["storage", "Counter with storage", "nos"]])
+        for words in ("Counter with storage", "Storage counter with storage"):
+            self.assertEqual((prices.after("storage", words).outcome, prices.after("storage", words).item_ids), (SAME, ["storage"]), words)
+
     def test_an_item_named_by_a_size_alone_is_taken_by_no_line_that_only_has_that_size(self):
         prices = PriceList([["g", "Gazebo", "nos"], ["size", "3m x 3m", "nos"]])
         self.assertEqual(prices.after("g", "Gazebo, 3m x 3m").item_ids, ["g"])
+        self.assertNotIn(prices.after("g", "Canopy, 3m x 3m").outcome, (SAME, TAKEN))
 
     def test_an_item_counted_in_another_unit_is_never_taken_or_offered(self):
         found = self.alike.after("tr", "Box truss, 300mm, whole lot")
