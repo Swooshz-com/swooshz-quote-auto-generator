@@ -121,14 +121,14 @@ class WordsBesideAmountsTest(unittest.TestCase):
                     self.assert_broken_to_fit(printed, list(printed.words().values())[1:], text, room)
 
     def test_a_description_ends_before_the_words_that_stand_for_its_amount(self):
-        for definition in (STANDARD_RAW, standard_in_calibri_13()):
-            printed = Printed(self, definition, lines_of(CAPITALS, status="deferred-pricing"))
+        for definition, text in ((definition, text) for definition in (STANDARD_RAW, standard_in_calibri_13()) for text in (CAPITALS, "W" * 150)):
+            printed = Printed(self, definition, lines_of(text, status="deferred-pricing"))
             lines = printed.words()
             room = printed.units("CDE") - printed.width(TO_DISCUSS) - 3 - 6  # those words end at their column's right edge
-            with self.subTest(room=round(room)):
+            with self.subTest(room=round(room), text=text[:5]):
                 self.assertEqual(printed.rows[min(lines) + 2]["E"], TO_DISCUSS)
                 self.assertGreater(printed.width(TO_DISCUSS) + 6, printed.units("E"), "they stay inside their own column")
-                self.assert_broken_to_fit(printed, list(lines.values())[1:], CAPITALS, room)
+                self.assert_broken_to_fit(printed, list(lines.values())[1:], text, room)
 
     def test_a_description_whose_first_line_fits_keeps_its_lines(self):
         """Only its first row has an amount beside it: a later line, wider than the column, prints whole over the empty cell."""
@@ -200,8 +200,9 @@ class WordsBesideAmountsTest(unittest.TestCase):
         self.assertEqual(list(printed.words().values()), [TITLE, "Panel"])
 
     def test_a_title_of_two_rows_stays_on_the_page_of_its_first_item(self):
-        """Wherever the page ends, a title is never the last thing on it."""
-        for above in range(10, 16):
+        """Wherever the page ends, a title is never the last thing on it. With 8 items above it, and with 25, the title starts
+        three rows before the end of page 1 and of page 2: counted as one row, it was left behind there."""
+        for above in range(6, 27):
             sections = lines_of(*["Panel"] * above) + lines_of("Carpet", section=TITLE)
             folder, path = render(copy.deepcopy(STANDARD_RAW), synthetic_brief(section_pricing={TITLE: "section_total"}), sections)
             self.addCleanup(folder.cleanup)
