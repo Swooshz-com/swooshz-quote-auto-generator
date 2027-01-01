@@ -1253,7 +1253,7 @@ test("a line that is not decided as it should be fails with its decision only: a
   const line = { tag: "Custom", undecided: true, quantity: "Planted words" };
   const app = { findLine: async () => ["planted-section", 0], decide: async (_, yes) => { app.x = !yes; }, lineNow: async () => (app.x ? { ...line, tag: "Exclude" } : line), row: async () => undefined, idle: async () => {},
     openQuote: async () => {}, panel: async () => {}, analyse: async () => ({ lines: 4, undecided: 3, questions: 0 }), page: { locator: () => ({ click: async () => {}, waitFor: async () => {} }) } };
-  const fails = (name, message) => assert.rejects(CORE_STEPS.find(({ lines }) => lines.includes(name)).run({ need: () => OWN.quote }, app), { message });
+  const fails = (name, message) => assert.rejects(CORE_STEPS.find(({ lines }) => lines.includes(name)).run({ have: {}, need: () => OWN.quote }, app), { message });
   await fails("QB-02", 'the tick did not take: {"tag":"Custom","undecided":true}');
   await fails("AN-05", 'a line kept its old decision: {"lines":4,"undecided":3,"questions":0,"line":{"tag":"Custom","undecided":true}}');
 });

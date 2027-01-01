@@ -172,10 +172,9 @@ class App {
       const page = await browser.newPage();
       await signIn(page, this.origin, ADMIN.email, ADMIN.password);
       const items = PRICES.map(([section, description, unit, cost, markup]) => ({ section, description, unit_hint: unit, internal_cost: cost, markup_multiplier: markup }));
-      const status = await page.evaluate((list) => fetch("/api/settings/pricing-references", { method: "POST", body: JSON.stringify(list),
-        headers: { "Content-Type": "application/json", [state.csrfHeaderName]: state.csrfToken } }).then((response) => response.status),
-      { id: "planted-list", label: "Planted price list", tax: { label: "GST", rate: 0.09 }, currency: "SGD", items });
-      assert.equal(status, 200);
+      const session = await (await page.request.get(`${this.origin}/api/session`)).json();
+      const saved = await page.request.post(`${this.origin}/api/settings/pricing-references`, { headers: { [session.csrf_header]: session.csrf_token, Origin: this.origin }, data: { id: "planted-list", label: "Planted price list", tax: { label: "GST", rate: 0.09 }, currency: "SGD", items } });
+      assert.equal(saved.status(), 200);
       this.pageFile = path.join(this.dirs.results, "app.js");
       await fs.writeFile(this.pageFile, await (await page.request.get(`${this.origin}/static/app.js`)).body());
     } finally {
