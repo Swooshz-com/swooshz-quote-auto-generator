@@ -1171,6 +1171,19 @@ class KnownDetailsDraftTest(unittest.TestCase):
                                      (quantity, quantity, "matched"))
                     self.assertEqual(line["text"], f"[ sqm synthetic carpet tile ] - {detail}")
 
+    def test_a_bracket_of_a_chinese_keyboard_beside_a_catalogue_name_keeps_its_other_half(self):
+        # "Platform(ramp by others), grey" with full-width brackets showed as "[ Platform ] - Ramp by others), grey" (#446 row 89).
+        kinds = [str.maketrans("()[]", marks) for marks in (
+            "\uff08\uff09\u3010\u3011", "\uff5b\uff5d\uff3b\uff3d", "\u300c\u300d\u300e\u300f", "\u3014\u3015\u3016\u3017", "\u300a\u300b\u3008\u3009")]
+        for text, words in (
+                ("synthetic carpet tile(ramp by others), grey", "(ramp by others), grey"), ("synthetic carpet tile [grey]", "[grey]"), ("Synthetic Carpet-Tile (grey)", "(grey)"),
+                ("(72 sqm) synthetic carpet tile, grey", "(72 sqm), grey"), ("Grey (72 sqm) synthetic carpet tile", "Grey (72 sqm)"),
+                ("72 sqm (synthetic carpet tile) grey", "72 sqm grey"), ("(72 sqm synthetic carpet tile) loop", "(72 sqm) loop")):
+            for marks in ({}, *kinds):
+                with self.subTest(text=text.translate(marks)):
+                    shown = webapp.catalog_usage_detail("sqm synthetic carpet tile", text.translate(marks), keeps_match=ANY_MATCH)
+                    self.assertEqual(shown, words.translate(marks))
+
     def test_a_size_is_read_and_written_whole(self):
         # #385, the five floor-text rows: no number, unit or bracket is cut, and no joiner is left in front of the line.
         cases = {
