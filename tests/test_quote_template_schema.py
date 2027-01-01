@@ -13,6 +13,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import generate_quote as quote  # noqa: E402
 import quote_template as qt  # noqa: E402
 
+from tests.quote_template_support import CALIBRI_13_FINGERPRINT, in_calibri_13, standard_in_calibri_13  # noqa: E402
+
 NS_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 BUNDLED_LAYOUT = ROOT / "templates" / "quote-layout" / "quotation-layout.xlsx"
 STANDARD_RAW = json.loads(qt.STANDARD_TEMPLATE_PATH.read_text(encoding="utf-8"))
@@ -48,8 +50,41 @@ class StandardTemplateTest(unittest.TestCase):
         renamed = mutated(lambda d: block(d, "item_table")["columns"][2].update({"label": "Description"}))
         self.assertNotEqual(qt.quote_template_fingerprint(renamed), qt.quote_template_fingerprint(STANDARD_RAW))
 
-    def test_standard_matches_the_bundled_quotation_layout(self):
+    def test_standard_differs_from_the_bundled_layout_only_where_it_must(self):
+        """Its columns are measured in Calibri 11, so that it prints as large as the bundled workbook, whose sheet font is
+        Arial 10 (#167). The earlier Standard, which the other tests compare with that workbook, is exactly what main had."""
+        self.assertEqual(qt.quote_template_fingerprint(standard_in_calibri_13()), CALIBRI_13_FINGERPRINT)
         standard = qt.load_standard_quote_template()
+        self.assertEqual(standard["theme"]["size_pt"], 11)
+        self.assertEqual((standard["page"]["first_page_rows"], standard["page"]["page_rows"]), (49, 49))
+        self.assertEqual([column["width"] for column in standard["grid"]["columns"]],
+                         [6.125, 10.5, 49.375, 14, 15.5, 6.375, 15, 16.375, 28.125])
+        sizes = {item["type"]: item["style"].get("size_pt") for item in standard["blocks"] if item["type"] != "logo"}
+        self.assertEqual(sizes, {
+            "company_details": 9, **dict.fromkeys(("client_details", "quote_details", "item_table", "totals"), 13),
+            **dict.fromkeys(("free_text", "terms", "notes", "signature", "acceptance"), 10),
+        })
+
+    def test_the_company_details_are_as_wide_and_the_logo_as_large_as_before(self):
+        def places(definition):
+            read = qt.read_quote_template(definition)
+            company = block(read, "company_details")
+            sides = round((company["box"]["left_mm"] + company["box"]["right_mm"]) * qt.EMU_PER_MM)
+            return qt.drawing_width_emu(read["grid"], read["theme"], company["col"], company["span"]) - sides, block(read, "logo")["logo"]
+
+        (width, logo), (before, logo_before) = places(STANDARD_RAW), places(standard_in_calibri_13())
+        self.assertAlmostEqual(width / qt.EMU_PER_MM, before / qt.EMU_PER_MM, delta=0.01)
+        self.assertEqual(logo, logo_before)
+
+    def test_a_currency_code_fits_beside_the_totals(self):
+        standard = qt.load_standard_quote_template()
+        room = standard["grid"]["columns"][5]["width"] * qt.width_unit_points(standard["theme"]) - qt.CELL_TEXT_PADDING_POINTS
+        for code in ("SGD", "AUD", "CNY", "EUR", "GBP", "IDR", "MYR", "THB", "USD"):  # the ones the app offers
+            with self.subTest(code=code):
+                self.assertLess(sum(qt.text_em(letter, "Calibri", True) for letter in code) * 13, room)
+
+    def test_the_earlier_standard_matches_the_bundled_quotation_layout(self):
+        standard = qt.read_quote_template(standard_in_calibri_13())
         with zipfile.ZipFile(BUNDLED_LAYOUT) as layout:
             sheet = ET.fromstring(layout.read("xl/worksheets/sheet1.xml"))
             workbook = layout.read("xl/workbook.xml").decode("utf-8")
@@ -342,7 +377,7 @@ class HostileDefinitionTest(unittest.TestCase):
             with self.subTest(digits=digits):
                 huge = "1" + "0" * digits
                 self.assert_refused(standard_text.replace('"row_height_pt": 18.7', f'"row_height_pt": {huge}'), "definition")
-                self.assert_refused(standard_text.replace('"page_rows": 61', f'"page_rows": {huge}'), "definition")
+                self.assert_refused(standard_text.replace('"page_rows": 49', f'"page_rows": {huge}'), "definition")
                 self.assert_refused(standard_text.replace('"row_height_pt": 18.7', f'"row_height_pt": {huge}.5'), "definition")
         self.assert_refused(standard_text.replace('"row_height_pt": 18.7', '"row_height_pt": 1e400'), "definition")
         self.assert_refused(mutated(lambda d: d["page"].update({"row_height_pt": 10 ** 400})), "page.row_height_pt")
@@ -385,15 +420,18 @@ class PageFitTest(unittest.TestCase):
         )
 
     def test_rows_per_page_stop_at_what_the_paper_holds(self):
-        # Standard (Calibri 13) holds 61 rows of 18.7 pt, its own page length: its digit is 6.43 pt (15 px
+        # Standard (Calibri 11) holds 49 rows of 18.7 pt, its own page length; in Calibri 13 it held 61: its digit is 6.43 pt (15 px
         # at 168 dpi, below the 6.59 pt exact width), each row counts 0.75 pt taller, which gives 62.17
         # rows, and a page keeps one row spare.
-        qt.read_quote_template(mutated(lambda d: d["page"].update({"page_rows": 61})))
-        self.assert_refused(mutated(lambda d: d["page"].update({"page_rows": 62})), "page.page_rows")
-        self.assert_refused(mutated(lambda d: d["page"].update({"first_page_rows": 80})), "page.first_page_rows")
+        qt.read_quote_template(STANDARD_RAW)
+        for key in ("first_page_rows", "page_rows"):
+            self.assert_refused(mutated(lambda d: d["page"].update({key: 50})), f"page.{key}")
+        qt.read_quote_template(in_calibri_13(lambda d: d["page"].update({"page_rows": 61})))
+        self.assert_refused(in_calibri_13(lambda d: d["page"].update({"page_rows": 62})), "page.page_rows")
+        self.assert_refused(in_calibri_13(lambda d: d["page"].update({"first_page_rows": 80})), "page.first_page_rows")
         # Taller rows or a landscape page hold fewer rows; a first page of 20 rows fits either, so page_rows is what is refused.
-        self.assert_refused(mutated(lambda d: d["page"].update({"row_height_pt": 40, "first_page_rows": 20, "page_rows": 61})), "page.page_rows")
-        self.assert_refused(mutated(lambda d: d["page"].update({"orientation": "landscape", "first_page_rows": 20})), "page.page_rows")
+        self.assert_refused(in_calibri_13(lambda d: d["page"].update({"row_height_pt": 40, "first_page_rows": 20, "page_rows": 61})), "page.page_rows")
+        self.assert_refused(in_calibri_13(lambda d: d["page"].update({"orientation": "landscape", "first_page_rows": 20})), "page.page_rows")
 
     def test_the_theme_font_sets_how_many_rows_fit(self):
         # Columns are sized in the theme font's widest digit, so a smaller or narrower font prints the same
@@ -412,7 +450,7 @@ class PageFitTest(unittest.TestCase):
         for font, size, rows in limits:
             def with_font(first_page_rows, page_rows):
                 # A 35 mm logo fits column I at every font here (the logo rule is tested in test_quote_template_render).
-                return mutated(lambda d: (
+                return in_calibri_13(lambda d: (
                     d["theme"].update({"font": font, "size_pt": size}),
                     d["page"].update({"first_page_rows": first_page_rows, "page_rows": page_rows}),
                     d["blocks"][0]["logo"].update({"width_mm": 35}),
@@ -424,7 +462,7 @@ class PageFitTest(unittest.TestCase):
                 if rows < 55:
                     self.assert_refused(with_font(rows + 1, rows), "page.first_page_rows")
         # The smallest Calibri holds 36 rows, so Standard's own 55 first-page rows are refused.
-        self.assert_refused(mutated(lambda d: d["theme"].update({"size_pt": 7})), "page.first_page_rows")
+        self.assert_refused(in_calibri_13(lambda d: d["theme"].update({"size_pt": 7})), "page.first_page_rows")
 
     def test_width_unit_follows_the_theme_font(self):
         self.assertEqual(qt.width_unit_points({"font": "Calibri", "size_pt": 11}), 5.25)  # 7 px at 96 dpi
@@ -436,22 +474,22 @@ class PageFitTest(unittest.TestCase):
 
     def test_a_narrow_description_column_is_refused_with_its_path(self):
         # Standard's description spans grid columns C and D (49.375 + 14 units); its first column is blocks[4].columns[2].
-        narrow = mutated(lambda d: (d["grid"]["columns"][2].update({"width": 4}), d["grid"]["columns"][3].update({"width": 4})))
+        narrow = in_calibri_13(lambda d: (d["grid"]["columns"][2].update({"width": 4}), d["grid"]["columns"][3].update({"width": 4})))
         self.assert_refused(narrow, "blocks[4].columns[2]")
         # 16 + 14 = 30 units is the least allowed; with that width, 41 rows on page 1 and 45 later still fit the paper.
         def narrowed(width):
-            return mutated(lambda d: (d["grid"]["columns"][2].update({"width": width}), d["page"].update({"first_page_rows": 41, "page_rows": 45})))
+            return in_calibri_13(lambda d: (d["grid"]["columns"][2].update({"width": width}), d["page"].update({"first_page_rows": 41, "page_rows": 45})))
         qt.read_quote_template(narrowed(16))
         self.assert_refused(narrowed(15.9), "blocks[4].columns[2]")
 
     def test_the_continuation_header_must_leave_room_for_items(self):
         # 20 rows per page with 10 rows above the repeated header leaves 7 rows for items on later pages.
-        self.assert_refused(mutated(lambda d: d["page"].update({"page_rows": 20, "continuation_top_rows": 10})), "page.continuation_top_rows")
-        qt.read_quote_template(mutated(lambda d: d["page"].update({"continuation_top_rows": 2})))
+        self.assert_refused(in_calibri_13(lambda d: d["page"].update({"page_rows": 20, "continuation_top_rows": 10})), "page.continuation_top_rows")
+        qt.read_quote_template(in_calibri_13(lambda d: d["page"].update({"continuation_top_rows": 2})))
 
     def test_the_first_page_must_leave_room_for_items(self):
-        self.assert_refused(mutated(lambda d: d["page"].update({"first_page_rows": 40})), "header.rows")
-        qt.read_quote_template(mutated(lambda d: d["page"].update({"first_page_rows": 41})))
+        self.assert_refused(in_calibri_13(lambda d: d["page"].update({"first_page_rows": 40})), "header.rows")
+        qt.read_quote_template(in_calibri_13(lambda d: d["page"].update({"first_page_rows": 41})))
 
 
 if __name__ == "__main__":

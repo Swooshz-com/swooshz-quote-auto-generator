@@ -8,8 +8,9 @@ drives both.
 This page is the contract for the definition. `scripts/quote_template.py` reads
 and checks it; nothing else may accept a definition without going through
 `read_quote_template`. The built-in read-only **Standard** template is
-`templates/quote-template/standard.json`; it mirrors today's bundled layout
-(`templates/quote-layout/quotation-layout.xlsx`) and is the final fallback.
+`templates/quote-template/standard.json`; it follows the bundled layout
+(`templates/quote-layout/quotation-layout.xlsx`), prints at the same size and is
+the final fallback.
 
 Every quote is laid out by a template. Admins build templates in Settings >
 Quote Templates and tag each workspace pricing reference with one in Settings >
@@ -106,9 +107,9 @@ in Calibri (Carlito) and 1139/2048 em in Arial (Liberation Sans). LibreOffice
 uses that exact width; Excel uses the digit hinted at a whole-pixel font size on
 its display, which the reader approximates by the smallest of the exact width
 and its whole-pixel width at each Windows display scaling from 96 to 336 dpi.
-Standard (Calibri 13: 6.59 pt exact, 15 px at 168 dpi = 6.43 pt) holds 61 rows
-of 18.7 pt, its own page length; at Calibri 11 (7 px at 96 dpi, 5.25 pt) it
-would hold 49. The CI PDF smoke prints Standard, a custom layout, Standard at
+Standard (Calibri 11: 5.58 pt exact, 7 px at 96 dpi = 5.25 pt) holds 49 rows
+of 18.7 pt, its own page length; at Calibri 13 (15 px at 168 dpi, 6.43 pt) it
+would hold 61. The CI PDF smoke prints Standard, a custom layout, Standard at
 Calibri 9 at its 42-row limit and Standard at Arial 16 at its 85-row limit (the
 one whole size whose unit is the exact width LibreOffice prints with), and checks
 the pages are A4. A printer that maps
@@ -134,6 +135,20 @@ Any other number of the quote that its column has no room for (an amount, a unit
 price, a total, a line's number, the number of a term or note) prints whole in
 smaller type (`_keep_numbers_whole`) instead of as `###` or without its end; no
 column width is refused for it, and a number that fits keeps its own cell style.
+A description is broken into lines of a fixed number of letters. Its first line
+stands beside the quantity, the unit price or the amount, and its end would not
+print where that line is wider than its room (wide letters, as in a text in
+capitals, or larger type in the item table). Such a description is broken anew so
+that each line fits, and a section title beside its amount is broken over rows by
+the same rule (`_break_words_cut_beside`); every other description keeps its
+lines. The room is counted at the narrowest width Excel shows (`width_unit_points`),
+so a line that only just fits on another display is broken too. Letters count at
+their measured widths (`text_em`): Latin, Greek, Cyrillic, Hebrew and Arabic ones
+in the cell's font, Thai, Devanagari and Tamil ones in the fonts Excel borrows
+them from, and Chinese, Japanese and Korean ones as a full type size. Letters of
+any other script count as a full type size too: no word of them is lost, but a
+line can be broken that would have fitted. The top section's lines are broken by
+the same widths.
 A line item taller than a later page is refused at render time too. Both refusals
 name the row and what to shorten, so staff can correct it
 (`scripts/quote_line_refusal.py`, [Error codes](error-codes.md)); a template
@@ -176,8 +191,8 @@ or half points. A logo's `width_mm` must fit its block's width
 first text under it starts and keeps its shape, so a tall logo prints smaller than
 its box; later pages show it no larger than page 1 does, and a later page whose
 text stands at the logo's own place goes without it. Standard's 47.8 mm logo fits column I
-at Calibri 13 (193 px, 51.1 mm) and needs a narrower logo or column at smaller
-theme fonts (at most 39.1 mm at Calibri 9).
+at Calibri 11 (47.9 mm) and needs a narrower logo or a wider column at smaller
+theme fonts.
 
 ## Blocks
 
@@ -239,19 +254,31 @@ quantities, tax and totals are calculated exactly as for every other quote; a te
 
 ## Standard template
 
-`templates/quote-template/standard.json` reproduces the bundled layout: the nine
-columns A to I with G and H hidden, the same margins, 18.7 pt rows, 55 rows on
-page 1 and 61 on later pages, the logo (repeated on later pages) and company details on the right,
+`templates/quote-template/standard.json` follows the bundled layout: the nine
+columns A to I with G and H hidden, the same total width and margins, 18.7 pt
+rows, the logo (repeated on later pages) and company details on the right,
 client details and quote details on the left, the `Pos.`, `Quantity`,
 `Service`, `Estimate` table, totals in D to F, the red exclusions text, terms,
-notes, and the signature and acceptance side by side. `tests/test_quote_template_schema.py`
+notes, and the signature and acceptance side by side. Its sheet font is Calibri 11, as in
+the bundled workbook, so the columns are as wide and a quote prints at about 70 %
+of its size on the sheet; the text of the blocks is 13 pt, set on the blocks
+themselves. `tests/test_quote_template_schema.py`
 checks it against the bundled workbook so the two cannot drift apart.
 `tests/test_quote_template_render.py` compares the rendered Standard quote with
 the bundled one: cell text, alignment, row heights and the text box.
 
-One difference is accepted. The bundled workbook sets 18.7 pt only on rows 1 to
-89; its later rows keep stray heights (the sheet default 17 pt, and 17.35 pt and
-17.7 pt on a few rows) that no layout asks for. Standard keeps 18.7 pt on every
-row, so on quotes longer than 89 rows the later pages have a slightly taller row
-pitch. Matching the stray heights would need per-row data, and it is recorded
-here until an owner decides otherwise.
+Three differences are accepted:
+
+- **Rows on a page:** 49 on every page, the most a page holds at this size. The
+  bundled workbook has 55 and 61, so a quote can take a page more.
+- **Columns F and I:** I is wider and F narrower by the same amount, so that the
+  logo keeps its size inside column I. The company details box ends nearer the
+  right edge of I and keeps its width.
+- **Row heights of long quotes:** the bundled workbook sets 18.7 pt only on rows 1 to
+  89; its later rows keep stray heights (the sheet default 17 pt, and 17.35 pt and
+  17.7 pt on a few rows) that no layout asks for. Standard keeps 18.7 pt on every
+  row. Matching the stray heights would need per-row data, and it is recorded
+  here until an owner decides otherwise.
+
+A copy of Standard saved before it printed at this size keeps its own sheet font
+(Calibri 13) and still prints at about 59 %.
