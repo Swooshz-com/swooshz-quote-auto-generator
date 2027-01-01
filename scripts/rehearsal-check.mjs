@@ -36,8 +36,8 @@
 // "not_tested", never a pass, and the exit code is 3.
 // --helper-off first does the same without the helper: a .blend must be refused in the app's own words, unpaid, and a picture
 // analysed (a second paid analysis). Stopping and starting the helper stays the operator's: the script says when, and goes on
-// at Enter or at the file it names. A run that ends before its last analysis passed says helper_left_off. Live has no such case: like every writing
-// profile, this one refuses a live host.
+// at Enter or at the file it names. A run that ends before its last analysis passed says helper_left_off. Live has no such
+// case: like every writing profile, this one refuses a live host.
 // live-readonly with --manifest is the live-data walk (Pass A on the copy of
 // live, Pass B on live): it reopens the manifest quotes and the newest quotes
 // the login owns, checks their files, blocks, booth box and quantity boxes,
