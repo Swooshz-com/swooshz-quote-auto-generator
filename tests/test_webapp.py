@@ -15497,7 +15497,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         self.assertIn('class="dropzone"', html)
         self.assertIn("Up to 8 references", html)
-        self.assertIn('accept="image/png,image/jpeg,image/webp,application/pdf,.pdf"', html)
+        self.assertIn('accept="image/png,image/jpeg,image/webp,application/pdf,.pdf,.blend,.fbx,.3ds,.obj,.glb,.zip"', html)
         self.assertIn(".dropzone.is-dragging", css)
         self.assertIn(".file-thumb-file", css)
         self.assertIn("elements.dropzone.addEventListener(\"dragover\"", js)
@@ -19914,6 +19914,7 @@ function quoteDraftHasOutputState() { return Boolean(state.outputRows.length); }
 function isAcceptedReferenceFile() { return true; }
 function fileToDataUrl(file) { return Promise.resolve(file.dataUrl); }
 const FILE_READ_MAX_MS = 60000;
+function designFileType() { return ""; } // A 3D file has its own tests (tests.test_upload_counts, tests.test_design_upload_browser).
 function syncRichTextSources() {}
 function collectQuoteCompanyProfileDetails() { return { company: { name: quoteCompanyName } }; }
 function markOutputRowsDirty() {
@@ -25090,7 +25091,7 @@ function extractFunction(name) {
   throw new Error(`Unclosed function ${name}`);
 }
 
-eval(["normalizedContentFingerprint", "imageDuplicateKey", "uniqueImageEntries"].map(extractFunction).join("\n"));
+eval(["normalizedContentFingerprint", "imageDuplicateKey", "referenceFileHasPayload", "uniqueImageEntries"].map(extractFunction).join("\n"));
 const existing = [{ name: "a.jpg", type: "image/jpeg", size: 10, data_url: "data:image/jpeg;base64,AAA" }];
 const result = uniqueImageEntries([
   { name: "copy.jpg", type: "image/jpeg", size: 10, data_url: "data:image/jpeg;base64,AAA" },
@@ -29311,7 +29312,7 @@ if (scenario.path === "duplicate") constantNames.push("CURRENCY_KEPT_SOURCE", "P
   "DEFAULT_CURRENCY_LABEL", "CUSTOMER_STEP_CHECKPOINT_ADDED_FIELDS", "DUPLICATE_HAS_NO_FILES_MESSAGE");
 if (scenario.originalBoundary || scenario.path === "duplicate") constantNames.push("WAITING_STAGES", "QUOTE_SESSION_STORAGE_KEY", "QUOTE_SESSION_STATE_VERSION",
   "MAX_REFERENCE_IMAGES");
-constantNames.push("PRICING_AUTHORITY_VARIANTS");
+constantNames.push("PRICING_AUTHORITY_VARIANTS", "DESIGN_FILE_TYPES");
 if (source.includes("const ANALYSIS_INPUTS_CHANGED_MESSAGE = ")) constantNames.push("ANALYSIS_INPUTS_CHANGED_MESSAGE");
 const constantSource = constantNames.map(name => {
   const match = source.match(new RegExp(`const ${name} = [\\s\\S]*?;`));
