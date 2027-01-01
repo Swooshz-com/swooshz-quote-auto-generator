@@ -5,6 +5,7 @@ rename, restyle or drop exactly what it says. All data here is synthetic.
 """
 import base64
 import copy
+import dataclasses
 import json
 import os
 import random
