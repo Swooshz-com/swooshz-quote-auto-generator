@@ -241,7 +241,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      proxy in step 7 when it is due. Both test apps name their helper's network,
      so without that OK neither can be deployed. For paid AI,
      list the checklist lines marked `$` with the app each runs on, count their
-     calls with the checks' own (steps 4 and 6, and `verify` on the copy), and ask
+     calls with the checks' own (steps 4 and 6, and `verify` and the
+     helper-off check on the copy), and ask
      for that sum and a third more. Run those lines together, last on each app.
      Only the picked quotes (8.1) and the UAT pass (8.2) are asked later.
    - The candidate leaves out nothing live has. A live fix may sit on its own
@@ -507,6 +508,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      `deploy/blender-helper/instances.txt`, and nobody else. To compare, `check`
      makes a container for a moment, never starts it and removes it again.
 
+   - **The first time a deployment of a test app fails**, whatever the reason,
+     look in its log in Coolify for the error in Docker's own words, and write
+     down what it says. Step 8.5 tells the reader to know a fault on live by such
+     words, and nobody has seen yet that Coolify prints them unchanged. If it does
+     not, correct 8.5 before live.
+
 4. **Seed on the current image.** `scripts/rehearsal-check.mjs` reads its
    credentials from the environment only and refuses them as arguments. For
    the rehearsal, sign in as the compose file's synthetic admin alias with the
@@ -588,6 +595,21 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
    Six lines, each with `"result": "read"`, 4 pictures and the booth's size:
    6 x 3 x 2.55 m with 9 parts, but 6 x 3 x 2.5 m with 8 parts for `booth.3ds`.
    Any other line holds promotion.
+
+   Then one of them the way staff send it. Fetch the made-up `.blend` once, and
+   run the check that adds it to a new quote and has it analysed. It is one paid
+   analysis:
+
+   ```powershell
+   scp.exe -o BatchMode=yes "swooshz-vps:$helperFolder/models/booth.blend" "$out\booth.blend"
+   node scripts\rehearsal-check.mjs --profile design-file --design-file "$out\booth.blend" --base-url $rehearsal --result "$out\design-file.json" --ai-ok --ai-ledger $ledger --db-guard $guard
+   ```
+
+   It waits for a slow 3D file as long as the app itself does (33 minutes, on top
+   of the 4 minutes a picture gets). It must pass. Exit code 3 with
+   `"result":"not_tested"` means that the page takes no 3D files: that is right
+   only for a release whose page does not take them yet, and is recorded as not
+   tested, never as passed.
 
 7. **Rollback drill.** Set `REHEARSAL_IMAGE_ID` back to the current image,
    redeploy and run the reopen profile with `--db-guard $guard` (result
@@ -908,7 +930,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      runs the lines it has steps for, exactly as 8.6 does on live, as the
      first thing after 8.1: what it reads as `PART` or `NOT RUN` is the list for
      the hand work, which starts after it. It needs an
-     OK of its own for the copy's host and the copy's `--db-guard` record, and
+     OK of its own for the copy's host and the copy's `--db-guard` record, takes
+     step 6's made-up 3D file with `--design-file "$out\booth.blend"`, and
      signs in with `SQAG_REHEARSAL_LOGIN_EMAIL`, `SQAG_REHEARSAL_LOGIN_PASSWORD`
      and, for staff, `SQAG_REHEARSAL_STAFF_LOGIN_EMAIL` and
      `SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD`. The agent does the rest by hand,
@@ -981,12 +1004,27 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
         curl.exe -sI "https://<live host>/api/health" | Select-String "cf-ray"
         ```
 
-     6. **Helper off.** Stop the copy's helper, and on the page start the analysis
-        of a quote that has only a `.blend`. Staff must read "The 3D converter
-        could not convert this file right now. Try again later, or send the design
-        package or a .glb export.", and the AI account must show no new call. Start
-        the helper again with `--keep-key`: the same analysis then works, and is
-        paid.
+     6. **Helper off** (checklist line ER-13). The check does the staff side and
+        says when it is your turn:
+
+        ```powershell
+        node scripts\rehearsal-check.mjs --profile design-file --helper-off --design-file "$out\booth.blend" --base-url $copy --result "$out\copy-helper-off.json" --ai-ok --ai-ledger $ledger --db-guard $copyGuard
+        ```
+
+        When it asks, stop the copy's helper (`stop --instance rehearsal-copy`, as
+        in step 7) and press Enter, or make the file it names. It then adds a
+        `.blend` to a new quote. Staff must read "The 3D converter could not
+        convert this file right now. Try again later, or send the design package or
+        a .glb export.", and that analysis must cost nothing. A picture must be
+        analysed all the same. When it asks again, start the helper with
+        `--keep-key`, wait until its `check` passes, and press Enter: a `.blend` is
+        then analysed. Two paid analyses. The app keeps what it read of a file for
+        two hours, so the very same file would be analysed without the helper: the
+        check sends another file each time. By hand, use a file this copy has not
+        had yet.
+
+        If the check ends before that last analysis passed, it says
+        `helper_left_off`: start the helper again yourself.
 
      Numbers 4 and 6 need the page. While it takes no 3D file (checklist line
      RU-09), record them `NOT RUN` with that reason.
@@ -1387,7 +1425,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
 
    - **The 3D helper stays through a rollback:** its network, both settings and
      the network lines in live's compose file too. The version before starts beside
-     them. The one exception is the next point.
+     them. The one exception is the point **Live is down because of the 3D
+     helper's network lines** below.
      Only when this release changed a helper that live already had, the version
      before needs its own helper back: give live that image and folder with a new
      key (8.3, part 3), then run the rollback, whose deploy brings the key to the
@@ -1480,7 +1519,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      as in 8.4, so the agent never sees them:
 
      ```powershell
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD -- node scripts\live-feature-run.mjs run --ok "<OK file>" --steps "<this release's steps file>"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD -- node scripts\live-feature-run.mjs run --ok "<OK file>" --design-file "$out\booth.blend" --steps "<this release's steps file>"
      ```
 
      Leave out the two staff names while that sign-in does not exist, and
@@ -1524,9 +1563,19 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      owner makes their own quote in their own test. An item the result names as
      left, or as new and not proved the run's (`not_proved_ours`), needs a
      person to look at it.
-   - **3D files:** when the page takes them, this run adds a made-up `.blend` and
-     a made-up `.glb` to its own quotes, inside the same AI cap. Nothing else sends
-     a 3D file to live.
+   - **3D files:** when the page takes them and `release-settings.json` names the
+     3D helper, this run adds step 6's made-up `.blend` to its first quotes, one
+     of each sign-in. The admin's is analysed with it: the same one paid analysis as
+     without it. The app must say that it reads the 3D file and give the booth its
+     6 x 3 m, and the run waits for it as long as the app itself may take (33
+     minutes, on top of the run's own 20). Otherwise the result says "3D upload not
+     switched on: not tested" and UP-02 reads `PART`. That is right only for a
+     release whose page does not take 3D files yet; for any other it is a fault of
+     the release's settings. Where the OK has no paid AI, or its cap is used up,
+     nothing reads the file: the result says so, and UP-02 reads `PART` too.
+     A `.glb` is not sent: steps 6 and 7 have it. The
+     case without the helper (ER-13) is never done on live. Nothing else sends a 3D
+     file to live.
    - **Paid AI** stays inside the cap agreed in 8.2, for this run and every
      repeat together, in the OK's own ledger. A run whose ledger can no longer
      be read stops its paid AI, takes its items away and is no pass: nobody can

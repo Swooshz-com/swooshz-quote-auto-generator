@@ -40,17 +40,26 @@ export class Checklist {
 
   // result: PASS, FAIL or NOT RUN, with seconds, saw (ids, counts, short words of the app) or reason. A step that went well
   // is a PASS of its line only when the run leaves out nothing of it and says what was seen; else the line is PART.
+  // leftOut: what this run left out of a line, as { line: words }, because of how the app is set up: skips of this run only.
   // Returns the worst of what its lines now say.
-  record(step, seat, { result, ...rest }) {
+  record(step, seat, { result, leftOut = {}, ...rest }) {
     if (!["FAIL", "NOT RUN", "PASS"].includes(result)) throw new ChecklistError(`${result} is not a result`);
     const given = step.lines.map((line) => {
       const skips = typeof step.skips === "string" ? step.skips : step.skips?.[line];
-      const left = result === "NOT RUN" ? "" : [skips, result === "PASS" && !Object.keys(rest.saw ?? {}).length ? "a record of what was seen" : ""].filter(Boolean).join("; ");
+      const left = result === "NOT RUN" ? "" : [skips, leftOut[line], result === "PASS" && !Object.keys(rest.saw ?? {}).length ? "a record of what was seen" : ""].filter(Boolean).join("; ");
       const mine = result === "PASS" && left ? "PART" : result;
       this.#find(line, seat).steps.push({ step: step.name, result: mine, ...rest, ...(left ? { not_covered: left } : {}) });
       return mine;
     });
     return WORST.find((worst) => given.includes(worst));
+  }
+
+  // What only the end of the run shows to be left out of a line. Its passes, of either role, are then PART.
+  leaveOut(line, words) {
+    for (const given of this.rows.filter((row) => row.line === line).flatMap(({ steps }) => steps)) {
+      if (given.result === "PASS") given.result = "PART";
+      if (given.result !== "NOT RUN") given.not_covered = [given.not_covered, words].filter(Boolean).join("; ");
+    }
   }
 
   // One row per line, role and width. Several steps on one line: the worst of them counts.

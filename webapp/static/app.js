@@ -16704,8 +16704,10 @@ function basisTotalLineCount(sections = []) {
   }, 0);
 }
 
-function quoteBasisOutputEntries(sections = state.quoteBasisSections) {
-  return normalizeQuoteBasisSections(Array.isArray(sections) ? sections : [])
+// The lines Output has a row for, of sections already read once: read again, a line's own words, such as "Extra: socket",
+// would become its decision, and a ticked line would lose its row (#334).
+function quoteBasisOutputEntries(sections = normalizeQuoteBasisSections(state.quoteBasisSections)) {
+  return sections
     .flatMap((section, sectionIndex) => (section.lines || [])
       .map((line, lineIndex) => ({
         line,
@@ -16717,7 +16719,7 @@ function quoteBasisOutputEntries(sections = state.quoteBasisSections) {
       .filter((entry) => basisLineAllowsOutput(entry.line) && !basisLineIsInformationalDimension(entry.line)));
 }
 
-function basisOutputLineCount(sections = state.quoteBasisSections) {
+function basisOutputLineCount(sections) {
   return quoteBasisOutputEntries(sections).length;
 }
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
@@ -98,6 +99,53 @@ class LiveComposeCheckTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(words, said)
 
+    def test_a_file_that_cannot_be_read_is_told_with_its_line_and_the_reason(self) -> None:
+        right = with_helper_lines(LIVE_COMPOSE)
+        where = {line.strip(): number for number, line in enumerate(right.splitlines(), 1)}
+        address, name = f'ipv4_address: "{LIVE.app}"', f'name: "{LIVE.network}"'
+        for label, text, line, reason in (
+            ("a wrong indent", right.replace("      blender-helper:\n", "       blender-helper:\n", 1).replace(f"        {address}", f"      {address}"),
+             where[address], "unexpected indentation"),
+            ("a missing space", right.replace("ipv4_address: ", "ipv4_address:"), where[address], "expected 'key: value'"),
+            ("a tab", right.replace("    image", "\timage"), 4, "tab indentation"),
+            ("lines in one row", right.replace("  quote-internal:", "  quote-internal: {}"), 3, "unsupported YAML value"),
+            ("an open quote", right.replace(name, name[:-1]), where[name], "unterminated double-quoted string"),
+            ("a bad escape", right.replace(name, name.replace("sqag", "\\q")), where[name], "double-quoted string that cannot be read"),
+            ("the same name twice", right + "services:\n", len(right.splitlines()) + 1, "duplicate key"),
+            ("a first line too far in", " a: 1\n" + right, 3, "less indented than the first line"),
+            ("a mark at the front", "\ufeff" + right, 1, "expected 'key: value'"),
+            ("Windows line ends", right.replace("    image", "\timage").replace("\n", "\r\n"), 4, "tab indentation"),
+            ("not text", right.encode() + b"\xff\n", len(right.splitlines()) + 1, "not UTF-8 text"),
+        ):
+            with self.subTest(label):
+                code, said = self.check(text)
+                self.assertEqual(code, 1)
+                self.assertIn(f"live's compose file cannot be read: line {line}: {reason}", json.loads(said)["errors"][0])
+        (error,) = json.loads(self.check(None)[1])["errors"]
+        self.assertRegex(error, r"cannot be read: (?!line)\w+ \w+")  # the system's own reason, such as "No such file"
+
+    def test_nothing_of_a_faulty_line_is_printed(self) -> None:
+        # A key typed into the file by mistake must not reach the screen, whatever is wrong with its line.
+        value = "made-up-value-7Q"
+        right = with_helper_lines(LIVE_COMPOSE)
+        for label, line, reason in (
+            ("too far in", f"    extra: 1\n      {value}: 1", "unexpected indentation"),
+            ("no name", f"    {value}", "expected 'key: value'"),
+            ("in a list", f"    extra:\n      - a\n      {value}: 1", "expected a list item"),
+            ("a kind it does not take", f"    extra: *{value}", "unsupported YAML value"),
+            ("a row of that kind", f"    *{value}", "unsupported YAML construct"),
+            ("twice", f"    {value}: 1\n    {value}: 2", "duplicate key"),
+            ("an open quote", f'    extra: "{value}', "unterminated double-quoted string"),
+            ("an open single quote", f"    extra: '{value}", "unterminated single-quoted string"),
+            ("a bad escape", f'    extra: "\\q{value}"', "double-quoted string that cannot be read"),
+            ("a tab", f"\t{value}: 1", "tab indentation"),
+        ):
+            with self.subTest(label):
+                code, said = self.check(right.replace("  quote-internal:\n", f"  quote-internal:\n{line}\n", 1))
+                self.assertEqual(code, 1)
+                self.assertRegex(said, rf"cannot be read: line \d+: {re.escape(reason)}")
+                self.assertNotIn(value[:5], said)
+
     def test_the_runbook_asks_it_before_the_push_and_looks_at_the_server_before_the_deploy(self) -> None:
         step = between("**8.3 Switch live**", "**8.4 Pass B")
         order = [step.index(words) for words in (
@@ -129,6 +177,9 @@ class WayBackTests(unittest.TestCase):
         passage = flat(between(self.PASSAGE, "- **A rollback by hand** goes"))
         for words in ("Address already in use", "no configured subnet contains IP address", "declared as external, but could not be found"):
             self.assertIn(words, passage)
+        # Seen from Docker itself, not yet in Coolify's log: the rehearsal looks.
+        self.assertIn("nobody has seen yet that Coolify prints them unchanged",
+                      flat(between("**Look at the helper beside its app.**", "**Seed on the current image.**")))
 
     def test_each_way_back_leads_there(self) -> None:
         by_hand = flat(between("- **A rollback by hand** goes", "Keep the previous version's branch"))
@@ -137,6 +188,15 @@ class WayBackTests(unittest.TestCase):
         self.assertIn("network lines", flat(between("**The 3D helper stays through a rollback:**", self.PASSAGE)))
         # Where the script sends a person whose rollback stopped at the same lines.
         self.assertIn("step 8.5, 'A rollback by hand'", live_rollback.BY_HAND)
+
+    def test_a_failed_deployment_sends_the_reader_there(self) -> None:
+        deployed = flat(between("- Deploy in Coolify.", "- Ask live.", between("**8.3 Switch live**", "**8.4 Pass B")))
+        self.assertIn("If it failed, open live. When it does not answer, go back at once (8.5): "
+                      f"{self.PASSAGE.removesuffix('.**')}** when the deployment's log says so, else **A rollback by hand**.", deployed)
+
+    def test_the_stay_of_the_helper_names_its_one_exception(self) -> None:
+        stays = flat(between("**The 3D helper stays through a rollback:**", "- **3D files off without a rollback**"))
+        self.assertIn(f"The one exception is the point {self.PASSAGE.removesuffix('.**')}** below.", stays)
 
 
 class NightStepTests(unittest.TestCase):
@@ -163,13 +223,15 @@ class NightStepTests(unittest.TestCase):
 
     def test_every_word_of_check_has_its_line(self) -> None:
         # What "check" can say, from the script itself, up to its first name or value.
+        # A fault that names something in its middle ("the network $NETWORK is missing") has the words on both sides in one saying.
         table = [line.split("|")[1] for line in self.SECTION.splitlines() if line.startswith("| ")]
-        said = " ".join(table)
-        words = re.findall(r'\bfault "([^"$]+)', HOST_SCRIPT)
-        self.assertGreater(len(words), 12)
-        for word in words:
-            with self.subTest(word):
-                self.assertIn(word.strip().rstrip(":").removesuffix(" for").removesuffix(" are not those of"), said)
+        sayings = re.findall(r'"([^"]+)"', " ".join(table))
+        faults = re.findall(r'\bfault "([^"\n]+)', HOST_SCRIPT)
+        self.assertGreater(len(faults), 12)
+        for fault in faults:
+            with self.subTest(fault):
+                words = [part.strip().rstrip(":").removesuffix(" for") for part in re.split(r"\$(?:\(.*|\{[^}]*\}|\w+)", fault) if part.strip()]
+                self.assertTrue(any(re.search(".*".join(map(re.escape, words)), saying) for saying in sayings), words)
 
     def test_a_new_key_at_night_has_a_folder_for_its_record(self) -> None:
         self.assertIn("$out = ", self.SECTION)

@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { AI_DRAFT_RESERVE_USD, AI_PRICING_ENRICHMENT_USD } from "./ai-budget.mjs";
 import { pdfFontNames, unexpectedPdfFonts, validatePdf } from "./artifact-checks.mjs";
+import { DESIGN_LINE } from "./design-file.mjs";
 import { showDrawnBooth } from "./drawn-booth.mjs";
 import { answerOf, saysGone } from "./live-run-answer.mjs";
 import { must, mustBeSameRows, SAVE_MS } from "./live-run-page.mjs";
@@ -42,8 +43,9 @@ class LayoutChecks {
 // Letters that no words of a template have in this order so near each other. A look for a leak ignores spaces and capitals and
 // lets other letters in between, so what it looks for has these: "TEST terms" with the heading "Remarks" beside it is no leak.
 const MARK = "JQX";
-// Starts each remark of the made-up price list. A file that has it shows a remark.
-const REMARK = `TEST${MARK}REMARK`;
+// Starts each remark of the made-up price list. A file that has it shows a remark. Short, so that a narrow block of notes or
+// payment terms does not break it in two, with the words of the block beside it in between.
+const REMARK = `TEST${MARK}`;
 // The made-up price list: section, description, unit, cost, markup, remarks.
 export const PRICES = [["Flooring", "TEST needle punch carpet", "sqm", 10, 2, `${REMARK} carpet floor`], ["Flooring", "TEST raised platform", "sqm", 20, 2, `${REMARK} platform`],
   ["Structure", "TEST painted back wall panel", "sqm", 30, 2, `${REMARK} wall partition`], ["Furniture", "TEST reception counter", "no", 100, 2, `${REMARK} counter desk`],
@@ -86,8 +88,9 @@ const SHARED = ["priceList", "template", "tagged", "label"];
 // What the steps share: the signed-in pages, the run's names and files, and what has been made so far.
 export class StepKit {
   // sent(route): how often the guard let that write out. signIn(seat): one more signed-in page in a browser of its own.
-  constructor({ name, tag, sent, signIn }) {
-    Object.assign(this, { name, tag, sent, signIn });
+  // design: what the run knows of 3D files.
+  constructor({ name, tag, sent, signIn, design }) {
+    Object.assign(this, { name, tag, sent, signIn, design });
     this.seats = {};
     this.have = {};
     this.kits = { admin: this };
@@ -130,7 +133,8 @@ export class StepKit {
 
 // lines: the checklist lines it covers. seat: the sign-in that does it. usd: the most its paid AI calls can cost.
 // skips: what those lines also ask for and no step of the run does, in words, or per line as { line: words }. Such a line
-// can never read PASS. A step returns what it saw, for the same reason.
+// can never read PASS. A step returns what it saw, for the same reason, and as left_out, per line, what the app of this run
+// did not let it do.
 export const step = (seat, lines, name, run, { usd = 0, skips = "" } = {}) => ({ seat, lines: lines.split(" "), name, run, usd, skips });
 
 // What no customer's file may show, each in every form in which the app keeps or reads it: a square metre in another word than
@@ -323,13 +327,19 @@ function mustBeForCustomers(words, file, texts, layout) {
   layout.must(!missing.length, "each typed text as it was typed", `the ${file} does not show what was typed as it was typed`, missing.length);
 }
 
-// A new quote with the four files and the picked price list, saved up to Quote Company.
-async function startQuote(kit, app, priceList) {
+// A new quote with the four files and the picked price list, saved up to Quote Company. design: what the run knows of 3D
+// files, for a quote that also takes its made-up one.
+async function startQuote(kit, app, priceList, design = null) {
   const { page } = app;
-  const files = await kit.files(app);
+  const files = [...await kit.files(app)];
   await app.home();
   await page.locator("#newQuoteButton").click();
   await page.locator("#imageIntake").waitFor({ state: "visible" });
+  const leftOut = design && await design.leftOut(page);
+  if (design && !leftOut) {
+    files.push(design.take());
+    kit.have.design = design;
+  }
   await page.locator("#imageInput").setInputFiles(files);
   await page.waitForFunction((count) => state.images.length === count, files.length);
   const shown = await page.locator("#fileList .file-item").evaluateAll((items) => items.map((item) => [item.querySelector("strong").innerText.trim(), item.querySelectorAll("button[data-remove-image]").length]));
@@ -363,7 +373,14 @@ async function startQuote(kit, app, priceList) {
   must(details.currency === picked.currency && taxWords(details.tax) === taxWords(picked.tax), "the quote is not saved with the price list's currency and tax", [details.currency, details.tax]);
   // The page writes Reference basis anew once the price list is the quote's.
   await mustShowBasis();
-  return { quote: id, own_price_list: Boolean(priceList), files: files.length, basis };
+  return { quote: id, own_price_list: Boolean(priceList), files: files.length, basis, ...(leftOut ? { left_out: { [DESIGN_LINE]: leftOut } } : {}) };
+}
+
+// The quote both sign-ins start with: every kind of file the run can send.
+async function startWithEveryFile(kit, app) {
+  const seen = await startQuote(kit, app, kit.have.priceList, kit.design);
+  kit.have.draft = seen.quote;
+  return seen;
 }
 
 // Customer, where Confirm leads: filled in and saved with Next.
@@ -998,16 +1015,8 @@ export const CORE_STEPS = [
     await app.closeSettings();
     return { says: "now use the run's template" };
   }, { skips: "the keyboard, a built-in price list, the names in the list, the box once the template is deleted" }),
-  step("admin", "UP-02 CU-01", "A new quote: four kinds of file and a price list", async (kit, app) => {
-    const seen = await startQuote(kit, app, kit.have.priceList);
-    kit.have.draft = seen.quote;
-    return seen;
-  }),
-  step("staff", "UP-02 CU-01", "Staff: a new quote with four kinds of file and a price list", async (kit, app) => {
-    const seen = await startQuote(kit, app, kit.have.priceList);
-    kit.have.draft = seen.quote;
-    return seen;
-  }),
+  step("admin", "UP-02 CU-01", "A new quote: each kind of file and a price list", startWithEveryFile),
+  step("staff", "UP-02 CU-01", "Staff: a new quote with each kind of file and a price list", startWithEveryFile),
   step("admin", "AN-02", "Start Analysis asks first, and Cancel starts nothing", async (kit, app) => {
     const { page } = app;
     kit.need("draft", "the run's new quote");
@@ -1027,8 +1036,9 @@ export const CORE_STEPS = [
     kit.need("ready", "a quote that is ready to analyse");
     await app.page.locator("#sideNextButton").click();
     await app.page.locator("#analysisConfirmModal.is-open").waitFor();
-    const seen = await app.analyse();
+    const seen = await app.analyse(kit.have.design);
     kit.have.quote = kit.have.draft;
+    must(!kit.have.design || seen.said_reading, "the analysis never said that it was reading the 3D file");
     must(seen.questions === 0, "the analysis stopped to ask", seen.questions);
     return seen;
   }, { usd: AI_DRAFT_RESERVE_USD, skips: { "AN-03": "Known details with a stated size, a part seen in several renders, that no AI spend shows", "AN-06": "where the AI's doubts stand" } }),
@@ -1101,7 +1111,7 @@ export const CORE_STEPS = [
     await app.panel("basis");
     await app.page.locator("#analyseAgainButton").click();
     await app.page.locator("#analysisConfirmModal.is-open").waitFor();
-    const seen = await app.analyse();
+    const seen = await app.analyse(kit.have.design);
     const kept = await app.findLine("ticked");
     must(seen.undecided > 0 && !kept, "a line kept its old decision", { ...seen, ...(kept ? { line: decisionOf(await app.lineNow(kept)) } : {}) });
     await app.confirmRefused();
