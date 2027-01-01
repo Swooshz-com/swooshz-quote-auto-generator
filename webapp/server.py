@@ -742,6 +742,7 @@ ALLOWED_LOG_EVENTS = {
     "client_error",
     "deepseek_basis_chat_model_retry",
     "design_file_read",
+    "design_readings_dropped",
     "draft_blocked",
     "draft_failed",
     "draft_worker_failed",
@@ -1808,6 +1809,8 @@ def log_meaning(event: str, details: dict[str, Any], context: str) -> str:
         meaning = "A Re message was refused before any AI call or spend. details.rule names the rule: selected_line_missing, message_empty, message_too_long, selected_line_stale, or for a reply to the AI's question continuation_missing (unknown, foreign or other quote), continuation_row_changed, continuation_expired or continuation_limit."
     elif event == "design_file_read":
         meaning = "The 3D file of a quote was read for its analysis. details.how: converted (the 3D converter worked on it), kept (its earlier answer was used), read (no converter needed) or refused, with details.code, details.cause and the reference staff saw."
+    elif event == "design_readings_dropped":
+        meaning = "A quote was saved, but its files could not be read again to see which 3D file it still holds, so what was read of its 3D files is no longer kept. The save stands and the next analysis reads the file again. details.cause names the error."
     elif event == "draft_blocked":
         meaning = "AI draft analysis was blocked before provider calls, usually because images or required quote details were missing."
     elif event in {
@@ -19421,10 +19424,18 @@ def quote_workspace_id(storage: LocalSqagStorage | DatabaseSqagStorage) -> str:
 
 
 def with_readings_of_held_files(storage: LocalSqagStorage | DatabaseSqagStorage, saved: dict[str, Any]) -> dict[str, Any]:
-    """The answer of a save, once nothing read of a 3D file is kept that this save took off the quote."""
+    """The answer of a save, once nothing read of a 3D file is kept that this save took off the quote.
+
+    The save is stored by now, so nothing here changes its answer: when the quote's files cannot be read, all that was read of
+    them is dropped, and the next analysis reads its file again."""
     workspace, quote = quote_workspace_id(storage), safe_quote_session_id((saved or {}).get("session_id"), "")
     if quote and MODEL_READINGS.uses(workspace, quote):
-        MODEL_READINGS.forget(workspace, quote, storage.quote_session_file_checksums(quote))
+        try:
+            still_held = storage.quote_session_file_checksums(quote)
+        except Exception as exc:  # whatever it is, the save stands
+            still_held = frozenset()
+            write_local_log("design_readings_dropped", {"cause": type(exc).__name__})
+        MODEL_READINGS.forget(workspace, quote, still_held)
     return saved
 
 

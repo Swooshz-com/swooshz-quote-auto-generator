@@ -1073,6 +1073,21 @@ class StaffDesignReadingTest(QuoteWithDesign):
                 change()
                 self.assertEqual(readings.size_bytes, 0)
 
+    def test_a_stored_save_says_so_also_when_its_files_cannot_be_read_again(self):
+        """Before: 503, and the next try was told that the quote changed in another tab."""
+        self.save_files([model("blend"), logo()])
+        self.drafted([named("blend")])
+        self.log.reset_mock()
+        with mock.patch.object(s.DatabaseSqagStorage, "quote_session_file_checksums", side_effect=s.SavedReferenceFiles._unreadable()):
+            self.save_files([model("blend"), picture(), logo()])
+        held = self.quote.call("GET", f"{SAVE}/{self.quote.session}")["quote_session"]["draft_files"]
+        self.assertEqual([file["session_file_key"] for file in held], ["model-1", "render-1", "logo-1"])
+        self.assertEqual([call.args for call in self.log.call_args_list], [("design_readings_dropped", {"cause": "SqagStorageAccessError"})])
+        self.assertTrue(s.is_loggable_event("design_readings_dropped"))
+        self.assertEqual(s.MODEL_READINGS.size_bytes, 0, "what the quote may no longer hold is not kept")
+        self.drafted([named("blend")])
+        self.assertEqual(self.read_log()["how"], "converted")
+
     def test_a_fourth_file_is_told_busy_before_its_bytes_are_read(self):
         self.set_up_helper(Helper(), places=1)
         working, go_on = threading.Event(), threading.Event()
