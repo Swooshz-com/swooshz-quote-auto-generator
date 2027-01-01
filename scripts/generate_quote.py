@@ -502,8 +502,10 @@ def canonical_pricing_authority_text(value: Any) -> str:
 
 
 def pricing_authority_words(value: Any) -> str:
-    # As webapp/server.py `pricing_authority_words`: a colon before a number counts as a space.
-    return canonical_pricing_authority_text(re.sub(r":\s*(?=[0-9])", " ", canonical_pricing_authority_text(value)))
+    # As webapp/server.py `pricing_authority_words`: a colon before a number, or a run of them, counts as a space.
+    text = canonical_pricing_authority_text(value)
+    return canonical_pricing_authority_text(re.sub(
+        r":[: ]*", lambda run: " " if "0" <= text[run.end():run.end() + 1] <= "9" else run[0], text))
 
 
 def canonical_pricing_authority_unit(value: Any) -> str:

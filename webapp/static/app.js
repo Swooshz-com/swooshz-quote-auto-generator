@@ -3700,10 +3700,12 @@ function canonicalPricingAuthorityText(value = "") {
     .replace(/^ +| +$/g, "");
 }
 
-// A row's words as its price is kept for them: a colon before a number counts as a space. Quotes saved before colons were
-// kept hold "22 00" where a name or a line says "22:00"; both are the same words (server.py `pricing_authority_words`).
+// A row's words as its price is kept for them: a colon before a number counts as a space, and so do two or more. Quotes saved
+// before colons were kept hold "22 00" where a name or a line says "22:00"; both are the same words (server.py
+// `pricing_authority_words`, which says why each run of colons is read once).
 function pricingAuthorityWords(value = "") {
-  return canonicalPricingAuthorityText(canonicalPricingAuthorityText(value).replace(/:\s*(?=[0-9])/g, " "));
+  const text = canonicalPricingAuthorityText(value);
+  return canonicalPricingAuthorityText(text.replace(/:[: ]*/g, (run, at) => (/[0-9]/.test(text.charAt(at + run.length)) ? " " : run)));
 }
 
 function canonicalPricingAuthorityUnit(value = "") {
