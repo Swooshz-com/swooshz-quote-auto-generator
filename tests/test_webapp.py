@@ -23473,6 +23473,7 @@ function neutralizeFormulaText(value = "") { return String(value || ""); }
 function fileToText(file) { return Promise.resolve(file.text); }
 function applyQuoteDetails(defaults) { appliedDefaults = defaults; }
 function renderPresetStatus(message = "") { statuses.push(message); }
+const halfDoneMark = { look() {} };
 function clearGeneratedQuoteState() { clearedGeneratedState = true; }
 function renderMessages() {}
 function invalidateGeneratedExportsForPresentationChange() {}

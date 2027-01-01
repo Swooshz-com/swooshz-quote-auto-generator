@@ -8955,6 +8955,7 @@ function openProfileNameModal(options = {}) {
     elements.profileNameInput.value = state.profileNameMode === "import" ? profileNameFallbackLabel(options.profile) : "";
   }
   renderProfileNameModal();
+  halfDoneMark.look();
   window.setTimeout(() => {
     elements.profileNameInput?.focus();
     elements.profileNameInput?.select();

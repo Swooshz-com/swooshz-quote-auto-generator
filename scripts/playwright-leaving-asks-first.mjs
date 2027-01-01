@@ -893,6 +893,12 @@ async function settingsEdits() {
       buffer: Buffer.from("section,description,unit_hint,internal_cost,markup_multiplier\nSynthetic AV,Synthetic display,nos,80,1.25") });
     await page.waitForFunction(() => state.pendingPricingReference && !pricingReferenceOperationBusy(), null, { timeout: 60000 });
   });
+  // The box for the profile's name opens by itself once the file is read: nobody presses or types anything in that window after it.
+  await silentWindow("logoutAsksAboutAProfileImportInASleepingWindow", async (page) => {
+    await page.locator("#importPresetFile").setInputFiles({ name: "profile.json", mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ label: "Synthetic profile", defaults: { company: { name: "Synthetic Booths" } } })) });
+    await page.locator("#profileNameModal").waitFor({ state: "visible", timeout: 15000 });
+  });
   await silentWindow("logoutAsksAboutAFileASleepingWindowReads", async (page) => {
     await newQuote(page);
     await page.evaluate(() => { readImagesFromFiles = () => new Promise(() => {}); });
