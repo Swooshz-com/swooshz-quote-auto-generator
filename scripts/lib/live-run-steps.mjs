@@ -42,8 +42,9 @@ class LayoutChecks {
 // Letters that no words of a template have in this order so near each other. A look for a leak ignores spaces and capitals and
 // lets other letters in between, so what it looks for has these: "TEST terms" with the heading "Remarks" beside it is no leak.
 const MARK = "JQX";
-// Starts each remark of the made-up price list. A file that has it shows a remark.
-const REMARK = `TEST${MARK}REMARK`;
+// Starts each remark of the made-up price list. A file that has it shows a remark. Short, so that a narrow block of notes or
+// payment terms does not break it in two, with the words of the block beside it in between.
+const REMARK = `TEST${MARK}`;
 // The made-up price list: section, description, unit, cost, markup, remarks.
 export const PRICES = [["Flooring", "TEST needle punch carpet", "sqm", 10, 2, `${REMARK} carpet floor`], ["Flooring", "TEST raised platform", "sqm", 20, 2, `${REMARK} platform`],
   ["Structure", "TEST painted back wall panel", "sqm", 30, 2, `${REMARK} wall partition`], ["Furniture", "TEST reception counter", "no", 100, 2, `${REMARK} counter desk`],

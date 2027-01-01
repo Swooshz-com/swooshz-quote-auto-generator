@@ -1657,7 +1657,7 @@ test("ordinary words of a default template beside the run's own are no remark, n
   assert.deepEqual(wrong, []);
 });
 
-test("a leaked remark is a fault in the Excel and the PDF as typed, in small letters, with _, among letters of the next cell and over two lines", async () => {
+test("a leaked remark is a fault in the Excel and the PDF as typed, in small letters, with _, among letters of the next cell, over two lines and in a narrow block", async () => {
   const cut = (text) => [text.slice(0, 6), text.slice(6, 7), text.slice(7)];
   const leaks = [LIST_PRICES[0][5], LIST_PRICES.at(-1)[5]].flatMap((remark) => {
     const [start, letter, rest] = cut(remark);
@@ -1667,6 +1667,9 @@ test("a leaked remark is a fault in the Excel and the PDF as typed, in small let
     // Each PDF is read by Python, so some at once.
     await inTurns(leaks, 3, async (leak) => assert.equal((await filesOf(file === "Excel" ? "XP-01" : "XP-02", { words: `${FORMULA_WORDS.join(" ")} ${leak}` })).end, `Error: the ${file} shows something a customer must not see`, leak));
   }
+  // A narrow block of notes or payment terms breaks a word after 11 letters, and the block beside it prints its words between.
+  const narrow = [LIST_PRICES[0][5], LIST_PRICES.at(-1)[5]].map((remark) => remark.replace(/^(\S{1,11}) ?/, "2.00 $1 Overtime work is charged at the venue's rates\n"));
+  await inTurns(narrow, 2, async (leak) => assert.equal((await filesOf("XP-02", { words: `${FORMULA_WORDS.join(" ")} ${leak}` })).end, "Error: the PDF shows something a customer must not see", leak));
 });
 
 test("the looks for a remark and for the line with an X know every form in which the app keeps them", async () => {
