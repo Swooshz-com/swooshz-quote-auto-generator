@@ -350,7 +350,9 @@ const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const draft = input.draft;
 const sections = JSON.parse(JSON.stringify(draft.quote_basis_sections));
 sections.forEach((section) => section.lines.forEach((line) => {
-  if (input.edits[line.id] !== undefined) line.quantity = input.edits[line.id];
+  const edit = input.edits[line.id];
+  if (isPlainObject(edit)) Object.assign(line, edit);
+  else if (edit !== undefined) line.quantity = edit;
 }));
 var state = {
   originalAnalysisSnapshot: { quote_basis_sections: draft.quote_basis_sections, line_items: draft.line_items },
@@ -360,6 +362,7 @@ applyKnownDetailsSize(normalizeKnownDetailsSizeProposal(draft.known_details_size
 const lines = state.quoteBasisSections.flatMap((section) => section.lines);
 process.stdout.write(JSON.stringify({
   quantity: String(lines.find((line) => line.id === "carpet").quantity),
+  carpet: lines.find((line) => line.id === "carpet"),
   notes: lines.map((line) => line.text).filter((text) => String(text).includes("Known details")),
 }));
 """
@@ -882,6 +885,16 @@ class KnownDetailsDraftTest(unittest.TestCase):
                     {"line_items": [row]}, webapp.booth_dimensions_result(None, None, 93, "staff"),
                     webapp.booth_dimensions_result(6, 6, None, "ai"), {"raft": item})
                 self.assertEqual(resized["line_items"][0]["description"], "[ Raft 6m x 6m ] - for the 93 sqm booth")
+
+    def test_a_line_in_staffs_own_words_keeps_them_at_the_new_size(self):
+        """Apply on the booth size card gives a line changed in Re its new size; its words, item and mark stay (#430)."""
+        result, _prompt = self.run_draft(self.payload("93 sqm booth"), self.fake_ai(
+            {"booth_width": 6, "booth_depth": 6, "staff_booth_size": staff_reply(area=93)}))
+        self.assertIn("known_details_size_proposal", result)
+        words = {"text": "synthetic carpet tile, full floor coverage", "own_words": True}
+        carpet = run_page_apply(self, result, {"carpet": words})["carpet"]
+        self.assertEqual({key: carpet.get(key) for key in (*words, "pricing_keyword")}, {**words, "pricing_keyword": CARPET})
+        self.assertEqual(webapp.parse_float_or_none(carpet["quantity"]), 93)
 
     def test_resize_note_counts_each_line_as_the_finished_draft_holds_it(self):
         # #385 G2 H1 and M1: the note counts the basis lines Apply resized, whatever a catalogue name or the row says.

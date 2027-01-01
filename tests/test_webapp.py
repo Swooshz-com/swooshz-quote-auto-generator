@@ -15186,6 +15186,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             "/api/draft",
             "/api/generate",
             "/api/line-items/normalize",
+            "/api/line-items/listed-item",
             "/api/pricing-reference/validate",
             "/api/settings/pricing-references/import-preview",
             "/api/settings/pricing-references",
@@ -26302,6 +26303,7 @@ eval([
   "outputRowFromBasisEntry",
   "outputRowsAlignedToBasis",
   "includedBasisOutputRows",
+  "rowLineHasOwnWords",
   "outputRowFromLineItem",
   "categoryOrderValue",
   "pricingReferenceOrder",
@@ -33900,6 +33902,7 @@ function queueQuoteSessionDraftStateSave(){}
 const refusedQuoteSave = { say() {} };
 // What an edit means for a list price chosen before has its own tests (tests.test_typed_prices_after_analysis).
 const ListPriceChoices = { endWhereStaffPriced() {} };
+class OutputItemQuestion { ask() {} } // what Output asks is tested in the browser (test_re_prints_browser)
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
 function normalizeOutputRow(row) { return row; }
@@ -34184,6 +34187,7 @@ eval([
   "normalizeOutputRow",
   "bracketedCatalogReferenceParts",
   "outputCatalogDescription",
+  "rowLineHasOwnWords",
   "outputRowFromLineItem",
   "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "outputPricingIsDeferred",

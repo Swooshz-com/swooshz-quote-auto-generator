@@ -7,6 +7,7 @@ from unittest import mock
 from tests.gateway_test_support import revise_line_reply
 from tests import test_ai_basis_chat_stress as chat
 from tests import test_booth_profile_lines as booth
+from tests import test_webapp as existing
 from webapp import server as webapp
 
 
@@ -119,6 +120,42 @@ class RevisedLineOnTheQuoteTest(unittest.TestCase):
         self.assertIn("own_words", webapp.QUOTE_SESSION_COMMERCIAL_BASIS_LINE_FIELDS)
         for value in (False, "true", 1, None):
             self.assertNotIn("own_words", webapp.normalize_basis_lines({**marked, "own_words": value})[0])
+
+
+class WordsTypedInOutputTest(unittest.TestCase):
+    """The server's answer on words staff type into a row of Output: the page asks about it (test_re_prints_browser)."""
+
+    def setUp(self):
+        self.reset_rate_limit_state()
+        self.addCleanup(self.reset_rate_limit_state)
+
+    reset_rate_limit_state = existing.WebappServerTest.reset_rate_limit_state
+    http_json = existing.WebappServerTest.http_json
+
+    def ask(self, *bodies):
+        token = {webapp.configured_csrf_header_name(): webapp.csrf_token_for_cookie_header("")}
+        with existing.LocalRunnerServer() as runner, mock.patch.object(
+                webapp, "pricing_catalog_runtime_lookup_for_payload", return_value=LISTED):
+            return [self.http_json(runner, "POST", "/api/line-items/listed-item", body=body, headers=token) for body in bodies]
+
+    def test_words_that_are_another_listed_item_give_the_line_as_that_item(self):
+        [answer] = self.ask({"line": line(MARKED, own_words=True), "words": "100mm raised platform with wooden edging, by the door"})
+        self.assertEqual(answer["status"], 200)
+        given = answer["body"]["line"]
+        self.assertEqual({key: given.get(key) for key in ("id", "text", "own_words", "pricing_keyword", "catalog_unit_price", "unit", "tag")},
+                         {"id": "platform", "text": "100mm raised platform with wooden edging, by the door", "own_words": True,
+                          "pricing_keyword": "wood", "catalog_unit_price": 45, "unit": "sqm", "tag": "Include"})
+        self.assertEqual(webapp.parse_float_or_none(given["quantity"]), 36)
+
+    def test_the_lines_own_item_no_item_and_an_open_choice_give_nothing_to_ask(self):
+        answers = self.ask(*({"line": line(MARKED, own_words=True), "words": words} for words in (
+            "100mm raised platform with aluminum edging, by the door", "Hanging banner", "150mm raised platform with wooden edging")))
+        self.assertEqual([(answer["status"], answer["body"]["line"]) for answer in answers], [(200, None)] * 3)
+
+    def test_words_or_a_line_that_cannot_be_read_are_refused(self):
+        answers = self.ask(*({"line": of, "words": words} for of, words in (
+            (line(), ""), (line(), None), (line(), "x" * (webapp.REVISE_LINE_TEXT_MAX_CHARS + 1)), ("words", "chair"), ({}, "chair"))))
+        self.assertEqual([(answer["status"], answer["body"]["errors"]) for answer in answers], [(400, ["The typed words are not valid."])] * 5)
 
 
 class OnlyReMarksALineTest(unittest.TestCase):
