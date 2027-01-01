@@ -15,14 +15,7 @@ const OPERATOR = ["alpha-operator" + "@" + "example.test", "synthetic-browser-op
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const result = { cases: {} };
 
-// The database the app is using, changed from outside the app as support or another sign-in would.
-const database = async (statement, parameters) => {
-  const name = (await fs.readdir(run.dirs.temp)).find((file) => /^browser-harness-\d+\.sqlite3$/.test(file));
-  const code = "import json,sqlite3,sys; c=sqlite3.connect(sys.argv[1], timeout=20); r=c.execute(sys.argv[2], json.loads(sys.argv[3])); rows=r.fetchall(); c.commit(); print(json.dumps([rows, r.rowcount]))";
-  const done = spawnSync(python, ["-c", code, path.join(run.dirs.temp, name), statement, JSON.stringify(parameters)], { encoding: "utf8", windowsHide: true });
-  assert(done.status === 0, "the synthetic database refused a statement", done.stderr);
-  return JSON.parse(done.stdout);
-};
+const database = run.database.bind(run);
 const stored = async (id) => (await database("select session_id from sqag_quote_sessions where session_id = ?", [id]))[0].length === 1;
 const hold = (id) => database("insert into sqag_audit_events (event_id, session_id, workspace_id, actor_tracking_id, actor_key_version, event_type, event_json, "
   + "event_sha256, created_at, retention_expires_at, original_retention_expires_at, legal_hold) values (?, ?, 'workspace-internal-alpha', 'pid-synthetic', "
