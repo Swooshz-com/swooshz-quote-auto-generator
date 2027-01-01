@@ -181,19 +181,21 @@ RELATIONS_AND_RARER = re.compile(
     rf"{RELATIONS.pattern}|\b(?:towards?|within|outside|upon|atop|underneath|beneath|alongside|opposite|beyond|via|throughout|before|during|after)\b",
     re.IGNORECASE)
 # What a thing is where it is part of the quote, and what says that the thing named in front of it is not, or is somebody else's.
-# What others do not provide ("not provided by hall") is for the quote.
-SUPPLIED = r"included|required|needed|(?:provided|supplied)(?!\s+by\b)"
-NOT_SUPPLIED = rf"(?P<left_out>not\s+(?:{SUPPLIED})|excluded)|(?:(?:provided|supplied)\s+)?by\s+others"
+# What others do not provide ("not provided by hall"), or what comes without something ("not provided with sides"), is for the quote.
+SUPPLIED = r"included|required|needed|(?:provided|supplied)(?!\s+(?:by|with)\b)"
+NOT_SUPPLIED = rf"(?:(?:is|are|(?:to|will)\s+be)\s+)?(?:(?P<left_out>not\s+(?:{SUPPLIED})|excluded)|(?:(?:provided|supplied)\s+)?by\s+others)"
 # A mark between two phrases: a stop or a dash on its own.
 PHRASE_MARK = r"[,;:!?()\[\]]|\.(?:\s|$)|\s[-\u2013\u2014]\s"
 # Where a phrase ends: at such a mark, a long dash, a sign that joins two things, a relation word or the end of the wording.
 PHRASE_END = rf"(?=\s*(?:$|[/&+\u2014\u2015]|{PHRASE_MARK})|\s+{RELATIONS.pattern})"
 # Where a phrase turns to what is not there, or to what comes with the thing it names.
 NOT_THERE_OR_WITH = re.compile(rf"\b(?:{DENIALS}|including|incl)\b|\b[a-z]+n['\u2019]t\b|\b(?:c/w\b|w/)", re.IGNORECASE)
-# Behind an item's name, what says that it has, includes or leaves out the thing named next.
+# Right behind an item's name or what the item is like, what says that it has, includes or leaves out the thing named next.
 HAS_OR_LACKS = re.compile(r"\b(?:has|have|inc|includes?|excl|excludes?)\b|\+", re.IGNORECASE)
 # What says how large a thing is or how many there are, not what it is.
 SIZE_COUNT_OR_ONLY = re.compile(r"(?<!\w)(?:x\s*)?\d|\bonly\b", re.IGNORECASE)
+# A number with its unit and the side it measures: "3m", "40 cm", "1m wide".
+NUMBER_UNIT_AND_SIDE = re.compile(r"(?<!\w)\d[\w.]*(?:\s+[mc]?m)?(?:\s+(?:wide|high|tall|deep|long|thick))?(?!\w)", re.IGNORECASE)
 # The common Chinese words for "no" and "not included", which stand in front of a thing or behind it.
 CHINESE_DENIAL = "\u4e0d\u9700\u8981|\u4e0d\u8981|\u4e0d\u5305\u62ec|\u4e0d\u542b|\u6ca1\u6709|\u6c92\u6709|\u65e0|\u7121"
 ITS_NAME = "\ufffc"  # The sign that stands for an item's whole name while a line is read.
@@ -1011,12 +1013,6 @@ def phrases_of(value: Any) -> list[str]:
     return [NOT_THERE_OR_WITH.split(phrase)[0] for phrase in re.split(PHRASE_MARK, in_plain_marks(value)) if phrase.strip()]
 
 
-def leads_on_to_something(phrase: str) -> bool:
-    """Whether a relation word ties what a phrase says to something else, as in "measure on site"."""
-    first, *tied = RELATIONS.split(phrase, maxsplit=1)
-    return bool(tied and name_words(first))
-
-
 def says_the_longer_name(line_text: Any, name: str, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
     """Whether a line calls its item by a longer listed name in which a relation word stands in front of the item's own words
     (#446 row 81). Such a name either describes the item or is another thing's.
@@ -1024,9 +1020,10 @@ def says_the_longer_name(line_text: Any, name: str, item: dict[str, Any], eviden
     "Made to measure curtain" describes it: more stands between the relation word and the item. The line has to say that as the
     name does, in one phrase and not denied: "Curtain in grey, made to measure", not "Curtain, not made to measure".
     "Cushion for bar stool" is a thing for the item. The line means it where the thing's words end what stands behind the item's
-    name: "Bar stool cushion, grey". A word that says what the item has or lacks ends that name before the thing ("Bar stool has
-    cushion"); a size, a count or "only" behind the whole thing only says how the thing is ("Bar stool cushion 5cm thick"). "Bar
-    stool, no cushion", "Bar stool, cushion included" and "White laminate partition wall" are about the item (rows 87 and 88)."""
+    name: "Bar stool cushion, grey". A word that says what the item has or lacks ends that name before the thing, but only right
+    behind the item or what it is like: "Bar stool has cushion", not "Bar stool cover has cushion". A size, a count or "only" behind
+    the whole thing only says how the thing is ("Bar stool cushion 5cm thick"). "Bar stool, no cushion", "Bar stool, cushion
+    included" and "White laminate partition wall" are about the item (rows 87 and 88)."""
     own, written = item_words(item, evidence), RELATIONS.split(name)
     parts = [name_words(part) for part in written]
     subjects = {subject_of(value, evidence) for value in catalog_reference_values(item)} - {frozenset()}
@@ -1035,8 +1032,7 @@ def says_the_longer_name(line_text: Any, name: str, item: dict[str, Any], eviden
     if not in_front:
         return False
     first_behind = next(filter(None, map(name_words, written[at].split())), frozenset())
-    describes = not first_behind <= own
-    if describes:
+    if not first_behind <= own:
         for phrase in phrases_of(line_text):
             said = [name_words(part) for part in RELATIONS.split(phrase)]
             if any(in_front <= frozenset().union(*said[:place]) and more <= frozenset().union(*said[place:]) for place in range(1, len(said))):
@@ -1053,12 +1049,12 @@ def says_the_longer_name(line_text: Any, name: str, item: dict[str, Any], eviden
     likes = frozenset().union(*CATALOG_DISTINGUISHING_ATTRIBUTE_GROUPS) - things
     if not phrases:
         return False
-    the_rest = [phrase for phrase in phrases[1:] if more & name_words(phrase)]
-    if describes and the_rest and not more <= name_words(phrases[0]) and all(map(leads_on_to_something, (phrases[0], *the_rest))):
-        return False  # "Curtain made in one piece, measure on site" says each half of the name of something else.
-    behind = HAS_OR_LACKS.split(RELATIONS.split(phrases[0])[0].rpartition(ITS_NAME)[2])[0]
-    ends = [mark.start() for mark in SIZE_COUNT_OR_ONLY.finditer(behind) if things <= set(words_of(behind[:mark.start()]))]
-    called = ([word for word in words_of(behind[:end]) if word not in likes and not word[0].isdigit()] for end in (*ends, len(behind)))
+    before, its_name, behind = RELATIONS.split(phrases[0])[0].rpartition(ITS_NAME)
+    joined = [mark.start() for mark in HAS_OR_LACKS.finditer(behind)]
+    if its_name and joined and only_says_what_a_thing_is_like(behind[:joined[0]]) and not things <= set(words_of(before)):
+        return False
+    sized = [mark.start() for mark in SIZE_COUNT_OR_ONLY.finditer(behind) if things <= set(words_of(behind[:mark.start()]))]
+    called = ([word for word in words_of(behind[:end]) if word not in likes and not word[0].isdigit()] for end in (*joined, *sized, len(behind)))
     return any(words and words[-1] in things for words in called)
 
 
@@ -1143,8 +1139,8 @@ def with_chinese_denials_in_english(text: str) -> str:
 def only_says_what_a_thing_is_like(value: str) -> bool:
     """Whether a wording holds only colours, shapes, sizes and counts. A material may be work of its own ("laminate by others")."""
     likes = {"x", "is", "are", *COLOURS, *SHAPES}
-    return all(word in likes or re.fullmatch(r"\d[\w.]*", word) or without_leading_unit(f"{normalize_pricing_unit(word)} x".lower()) == "x"
-               for word in value.casefold().split())
+    return all(word in likes or without_leading_unit(f"{normalize_pricing_unit(word)} x".lower()) == "x"
+               for word in NUMBER_UNIT_AND_SIDE.sub(" ", value).casefold().split())
 
 
 def denies_its_own_item(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
@@ -1179,7 +1175,7 @@ def says_it_is_not_there(text: str, item: dict[str, Any], evidence: CatalogEvide
         before, its_name, between = text[:denied.start()].rpartition(ITS_NAME)
         *parted, last = re.split(r"[,:;()\[\]\-\u2013\u2014]", between)
         if (its_name and not RELATIONS.search(re.split(PHRASE_MARK, before)[-1])  # "Cover for gazebo not included".
-                and only_says_what_a_thing_is_like(" ".join([*parted, last])) and not (parted and last.strip() not in ("", "is", "are"))
+                and only_says_what_a_thing_is_like(" ".join([*parted, last])) and not (parted and last.strip())
                 and not (parted and denied["left_out"] and re.match(r"\s*:\s*\S", text[denied.end():]))):
             return True
     return False
