@@ -48,6 +48,7 @@ generation engine and no failed-request fallback to legacy routes.
 | All three `/api/line-items/normalize` calls, including duplicate/Modify before first save | Move to `/api/v1/quote-steps/price`; preserve editable rows and grant checks without saving a new quote or granting copied authority. |
 | Output/download/PDF-view anchors, dashboard actions and saved-list/detail output URLs | Move to v1 proof-bound artifact URLs; retain staff PDF inline disposition. These include navigations, not only fetch calls. |
 | `basis_chat` dispatch and lookups via old POST/GET jobs | Stay internal, selected by fixed operation allowlist; no generic external job-type passthrough. |
+| `/api/line-items/listed-item` | Stay internal; says which other listed item the words typed in Output are, before the page asks staff. It saves nothing and sets no price. |
 | `/api/quote-sessions/pricing-selections` | Stay internal; `apply_pricing_selections` admits authority, then uses the shared pricing service. |
 | `/api/quote-sessions` save/list/detail/delete/retry | Stay internal for autosave, dashboard, restoration, duplicate/Modify and spend; share repositories and publication reader. |
 | `/api/quote-sessions/line-decisions` | Stay internal; a Quote Basis tick or X saves only its lines into the saved draft through the same version check and save as `/api/quote-sessions`. |

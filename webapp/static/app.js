@@ -15939,10 +15939,7 @@ class OutputItemQuestion {
 
   // Only this row asks for its price, as when Reset Draft asks for prices again. Without an answer nothing changes.
   async become(found) {
-    const [row, line] = [this.current(), this.line()];
-    if (!row || !line || appIsBusy()) return;
-    const id = HeldOutput.idOf(row);
-    const before = { outputRows: state.outputRows, lineItems: state.lineItems, quoteBasisSections: state.quoteBasisSections, quoteBasis: state.quoteBasis };
+    if (appIsBusy()) return;
     const recoveryEpoch = browserRecoveryEpoch;
     const isCurrent = () => browserRecoveryEpoch === recoveryEpoch && state.quoteSessionId === this.sessionId;
     const failure = {};
@@ -15951,7 +15948,10 @@ class OutputItemQuestion {
     syncControlStates();
     try {
       while (quoteSessionDraftSavePromise && isCurrent()) await quoteSessionDraftSavePromise.catch(() => null);
-      if (!isCurrent()) return;
+      const [row, line] = [this.current(), this.line()];
+      if (!isCurrent() || !row || !line) return;
+      const id = HeldOutput.idOf(row);
+      const before = { outputRows: state.outputRows, lineItems: state.lineItems, quoteBasisSections: state.quoteBasisSections, quoteBasis: state.quoteBasis };
       state.quoteBasisSections = state.quoteBasisSections.map((section) => ({ ...section, lines: (section.lines || []).map((entry) => (entry === line ? { ...found, tag: "Include" } : entry)) }));
       state.quoteBasis = quoteBasisFromSections(state.quoteBasisSections);
       const { pricing_keyword, catalog_description, pricing_reference_description, catalog_unit_price, unit } = found;
