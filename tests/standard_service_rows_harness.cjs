@@ -111,7 +111,9 @@ draftPricingReferenceBasisIsCurrent = async () => true;
 startJob = async (_type, _payload, options) => ({ ok: true, data: { job_id: options.jobId, generation_run_id: "run-standard-rows" } });
 ensureSavedServerJobStarted = async (job) => ({ ok: true, data: { job_id: job.id } });
 pollJob = async () => answer;
-postJson = async (_url, request) => ({ ok: true, data: JSON.parse(askServer(request)) });
+// Words typed in Output are no other listed item here; scripts/playwright-re-prints.mjs has the question that asks.
+postJson = async (url, request) => (url === "/api/line-items/listed-item" ? { ok: true, data: { status: "read", line: null } }
+  : { ok: true, data: JSON.parse(askServer(request)) });
 ["saveSessionState", "transitionGenerationContext", "restoreQuoteCommercialOverrideSnapshot", "quoteCommercialOverrideSnapshot",
   "setSidePanel", "waitForUiPaint", "clearBasisReviewSurface", "showAiRunningBanner", "clearAiFailureBanner", "showAiFailureBanner", "showAiBlockedBanner",
   "renderClarificationQuestions", "renderBasisFailureState", "logClientEvent", "queueActionButtonFocus",

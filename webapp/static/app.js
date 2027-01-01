@@ -1369,7 +1369,9 @@ function bracketedCatalogReferenceParts(value = "") {
   return reference ? { reference, detail } : null;
 }
 
+// A line whose words staff changed in Re prints those words; any other line prints its item's name (#430, server.py `printed_words`).
 function outputCatalogDescription(value = {}) {
+  if (value.own_words === true) return cleanCustomerQuoteLineText(value.text || "");
   const reference = pricingReferenceLineText(value.pricing_reference_description || value.catalog_description || "");
   if (reference) {
     const bracketedReference = bracketedCatalogReferenceParts(reference);
@@ -11110,6 +11112,7 @@ function normalizeBasisLines(line = "") {
       if (estimate && next.quantity !== undefined) next.quantity_estimate = estimate;
       if (typeof line.booth_profile === "boolean") next.booth_profile = line.booth_profile;
       if (line.note === true) next.note = true;
+      if (line.own_words === true) next.own_words = true;
       if (confidence !== null) next.confidence = confidence;
       if (hasCustomPricing || normalizeBasisTag(parsed.tag) === "Custom") next.custom_pricing = true;
       if (line.custom_confirmed) next.custom_confirmed = true;
@@ -14807,9 +14810,16 @@ function includedBasisOutputRows(existingRows = []) {
     .map(outputRowFromBasisEntry).filter(Boolean);
 }
 
+// Whether staff changed the words of this row's line in Re: the row then keeps the line's words, not its item's name.
+function rowLineHasOwnWords(row = {}) {
+  const id = String(row.source_basis_line_id || "");
+  return Boolean(id) && (state.quoteBasisSections || []).some((section) => (section.lines || [])
+    .some((line) => line.own_words === true && (line.id === id || line.source_line_item_id === id)));
+}
+
 function outputRowFromLineItem(item = {}) {
   const normalized = normalizeLineItem(item);
-  const description = normalized.pricing_keyword ? outputCatalogDescription(normalized) : normalized.description;
+  const description = normalized.pricing_keyword && !rowLineHasOwnWords(normalized) ? outputCatalogDescription(normalized) : normalized.description;
   const lifecycle = String(state.quoteCommercialLifecycle || "");
   const snapshotLifecycle = String(state.quoteCommercialSnapshot?.lifecycle || "");
   const recoveredCommercial = ["EXISTING", "RECOVERED"].includes(lifecycle)
@@ -15868,7 +15878,109 @@ function commitOutputEditor(editor, { commit = true } = {}) {
   renderMatchSummary({ pricing_matches: state.outputRows });
   syncControlStates();
   queueQuoteSessionDraftStateSave({ quoteGenerated: true });
+  if (field === "description") new OutputItemQuestion(currentRow, state.outputRows.find((row) => outputRowIdentity(row) === outputRowIdentity(currentRow))).ask();
   return "committed";
+}
+
+// Words staff typed into a row of Output can be another item of the price list. The row keeps them and its typed price, and
+// staff are asked first: only after their yes is the row, with its Quote Basis line, that item at its price and in its unit
+// (owner, INT-SQAG-202612310004). The server decides which item, as for a line changed in Re (#430).
+class OutputItemQuestion {
+  constructor(before, row) {
+    Object.assign(this, { before, row, sessionId: state.quoteSessionId, identity: row && outputRowIdentity(row) });
+  }
+
+  // The Quote Basis line the row is, in the quote's own Output; null for a standard service and in an older Output, where
+  // the next Confirm writes the row anew.
+  line() {
+    const id = HeldOutput.idOf(this.row);
+    if (!outputRowsAreTheLines() || !state.basisConfirmed || STANDARD_SERVICE_ROWS.some((row) => row.id === id)
+      || state.outputRows.filter((row) => HeldOutput.idOf(row) === id).length !== 1) return null;
+    const lines = state.quoteBasisSections.flatMap((section) => section.lines || []).filter((line) => basisLineAllowsOutput(line) && [line.id, line.source_line_item_id].includes(id));
+    return lines.length === 1 ? lines[0] : null;
+  }
+
+  // The row still says what staff are asked about, on the step they are on.
+  current() {
+    const row = state.outputRows.find((entry) => outputRowIdentity(entry) === this.identity);
+    return !state.isPageUnloading && state.quoteSessionId === this.sessionId && state.activeAppView === "quote" && state.activeSidePanel === "output"
+      && row?.description === this.row.description && row.unit === this.row.unit ? row : null;
+  }
+
+  async ask() {
+    const line = this.row?.description && !state.quoteViewOnly && !quoteCommercialReviewRequired() ? this.line() : null;
+    if (!line) return;
+    const { profile_id, pricing_reference_id, pricing_reference, pricing_reference_source } = buildLineItemNormalizePayload();
+    const { ok, data } = await postJson("/api/line-items/listed-item", {
+      profile_id, pricing_reference_id, pricing_reference, pricing_reference_source, words: this.row.description,
+      line: { ...line, text: this.before.description, own_words: true, quantity: this.row.quantity, unit: this.row.unit, pricing_keyword: this.before.pricing_keyword || "" },
+    }, { persistSession: false });
+    const [found] = ok && data?.line ? normalizeBasisLines(data.line) : [];
+    this.item = found && pricingReferenceCatalogItem(currentPricingReference(), found.pricing_keyword);
+    if (this.item) this.askWhenFree({ ...found, unit: normalizeUnit(this.item.unit || this.item.unit_hint || found.unit) });
+  }
+
+  askWhenFree(found) {
+    const row = this.current();
+    if (!row) return;
+    if (appIsBusy() || activeOutputEditor || document.querySelector(".modal-overlay:not([hidden])")) {
+      window.setTimeout(() => this.askWhenFree(found), 200);
+      return;
+    }
+    const price = listPriceText(this.item.sale_unit_price, found.unit);
+    const typed = ["manual", "included"].includes(heldPriceAuthority(row)?.variant) ? typedPriceText({ pricing_authority: heldPriceAuthority(row) }) : "";
+    resetDraftConfirm.open({
+      eyebrow: "Output", title: "Change this row to the listed item?",
+      loss: `The new words match "${found.catalog_description}", ${price}.`,
+      detail: typed ? `Yes gives the row that price in place of ${typed}. No keeps ${typed} with the new words.` : "Yes gives the row that price. No keeps the new words, and you type the price.",
+      confirm: "Yes, change it", cancel: "No, keep it",
+    }, null, { confirm: () => this.become(found) });
+  }
+
+  // Only this row asks for its price, as when Reset Draft asks for prices again. Without an answer nothing changes.
+  async become(found) {
+    const [row, line] = [this.current(), this.line()];
+    if (!row || !line || appIsBusy()) return;
+    const id = HeldOutput.idOf(row);
+    const before = { outputRows: state.outputRows, lineItems: state.lineItems, quoteBasisSections: state.quoteBasisSections, quoteBasis: state.quoteBasis };
+    const recoveryEpoch = browserRecoveryEpoch;
+    const isCurrent = () => browserRecoveryEpoch === recoveryEpoch && state.quoteSessionId === this.sessionId;
+    const failure = {};
+    let own = null;
+    state.isPreparingOutput = true;
+    syncControlStates();
+    try {
+      while (quoteSessionDraftSavePromise && isCurrent()) await quoteSessionDraftSavePromise.catch(() => null);
+      if (!isCurrent()) return;
+      state.quoteBasisSections = state.quoteBasisSections.map((section) => ({ ...section, lines: (section.lines || []).map((entry) => (entry === line ? { ...found, tag: "Include" } : entry)) }));
+      state.quoteBasis = quoteBasisFromSections(state.quoteBasisSections);
+      const { pricing_keyword, catalog_description, pricing_reference_description, catalog_unit_price, unit } = found;
+      const unpriced = copiedOutputRow({ ...row, description: basisLineRowText(found), pricing_keyword, catalog_description, pricing_reference_description, catalog_unit_price, unit, status: "matched" },
+        { price_mode: "Priced", pricing_authority: { variant: "historical" } });
+      const rows = before.outputRows.map((entry) => (entry === row ? unpriced : entry));
+      state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems(rows));
+      const answered = await rowsPricedByServer(rows, rows, new Set([id]), isCurrent, failure);
+      if (!isCurrent()) return;
+      const answer = answered && state.lineItems.find((entry) => HeldOutput.idOf(entry) === id);
+      // The row as Confirm gives it, in the section of its item.
+      if (answer?.pricing_authority?.variant === "catalog") own = outputRowFromLineItem(answer);
+      if (own) {
+        state.outputRows = before.outputRows.map((entry) => (entry === row ? preserveOutputRowIdentity(row, own) : entry));
+        state.originalOutputRows = state.originalOutputRows.map((entry) => (HeldOutput.idOf(entry) === id ? normalizeOutputRow({ ...own }) : entry));
+        state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+        ListPriceChoices.note(own);
+      } else Object.assign(state, before);
+      markOutputRowsDirty();
+    } finally {
+      state.isPreparingOutput = false;
+      syncControlStates();
+    }
+    updateQuoteBasisCard("edited");
+    renderPricingMatches(state.outputRows);
+    renderMatchSummary({ pricing_matches: state.outputRows });
+    renderOutputValidationMessages([...(own ? [] : [referencePriceNotGiven(failure.answer?.data)]), ...outputRowsValid(state.outputRows, { messages: true }).errors]);
+    keepQuoteChange({ quoteGenerated: true });
+  }
 }
 
 function applyOutputIncludedAction(button) {
@@ -15912,6 +16024,16 @@ function refuseOutputReferencePricing(index, reason, code = "NEEDS_INPUT") {
 function basisLineWaitsForItsTick(id) {
   const line = state.quoteBasisSections.flatMap((section) => section.lines || []).find((entry) => [entry.id, entry.source_line_item_id].includes(id));
   return Boolean(line) && normalizeBasisTag(line.tag) === "Confirm" && !isCustomPricingBasisLine(line) && !basisLineIsUnsizedNote(line);
+}
+
+function referencePriceNotGiven(data = {}) {
+  const reason = FAILURE_CODE_MESSAGES.get(errorCodeFrom(data, ""));
+  const message = heldBecause(data) ? QUOTE_GONE_MESSAGE
+    : data.status === "conflict" ? PRICING_SELECTION_STALE_MESSAGE
+    : state.pricingDraftVersion === false ? "Reference price could not be confirmed. Reopen the saved quote before trying again."
+    : reason ? `Reference price could not be confirmed. ${reason}`
+    : "Reference price could not be confirmed. Review this row before exporting.";
+  return withErrorCode(message, data.status === "conflict" ? heldBecause(data) || "BASIS_STALE" : errorCodeFrom(data, "PRICING_REFERENCE_UNAVAILABLE"));
 }
 
 async function applyOutputReferencePricing(button) {
@@ -16033,14 +16155,7 @@ async function applyOutputReferencePricing(button) {
     }
     if (!restored && acknowledgement?.outcome !== "selected") {
       if (acknowledgement || selectionDraftKey) saveSessionState();
-      const reason = FAILURE_CODE_MESSAGES.get(errorCodeFrom(data, ""));
-      const message = heldBecause(data) ? QUOTE_GONE_MESSAGE
-        : data.status === "conflict" ? PRICING_SELECTION_STALE_MESSAGE
-        : state.pricingDraftVersion === false ? "Reference price could not be confirmed. Reopen the saved quote before trying again."
-        : reason ? `Reference price could not be confirmed. ${reason}`
-        : "Reference price could not be confirmed. Review this row before exporting.";
-      renderOutputValidationMessages([withErrorCode(message, data.status === "conflict" ? heldBecause(data) || "BASIS_STALE"
-        : errorCodeFrom(data, "PRICING_REFERENCE_UNAVAILABLE"))]);
+      renderOutputValidationMessages([referencePriceNotGiven(data)]);
       return "blocked";
     }
     if (restored && outputPriceAuthority(row)?.variant === "catalog"
@@ -16748,6 +16863,7 @@ function basisPillTitle(line = {}, tag = "") {
 
 function catalogBackedBasisDisplayParts(line = {}) {
   const text = String(line.text || "").trim();
+  if (line.own_words === true) return line.pricing_keyword && line.catalog_description ? { reference: line.catalog_description, detail: text } : null;
   const match = text.match(/^\[\s*([\s\S]*?)\s*\]\s*-\s*([\s\S]+)$/);
   if (!match) return null;
   const reference = String(match[1] || "").trim();
@@ -16767,8 +16883,8 @@ function basisLineTextHtml(line = {}) {
   `;
 }
 
-function listPriceText(price, unit) {
-  return `${formatAmount(price)} ${selectedPricingReferenceCurrency()}${unit ? ` per ${unit}` : ""}`;
+function listPriceText(price, unit, currency = selectedPricingReferenceCurrency()) {
+  return `${formatAmount(price)} ${currency}${unit ? ` per ${unit}` : ""}`;
 }
 
 // The price and unit an offered item has now in the price list in use: what its button says and what the line gets when staff press
@@ -17469,7 +17585,7 @@ function knownDetailsLineWithoutItem(line, item, before = {}, after = {}) {
   const { pricing_keyword, catalog_description, pricing_reference_description, catalog_unit_price, custom_confirmed, ...open } = {
     ...knownDetailsMergedFields(line, before, after), unit: line.unit,
     ...(knownDetailsQuantityIsStaffs(line, before) ? { quantity: line.quantity } : {}) };
-  if (line.text !== before.text) {
+  if (line.own_words !== true && line.text !== before.text) {
     // Choosing an item writes its name in front of the line's words. Where Re changed those words, the name stays: they can be a detail of it.
     const named = bracketedCatalogReferenceParts(line.text);
     if (!named?.detail) open.text = named?.reference || line.text;
@@ -17924,7 +18040,7 @@ function applyPossiblePricingMatch(sectionId, lineIndex, matchIndex) {
   const nextLine = {
     ...currentLine,
     tag: "Include",
-    text: catalogBackedPossibleMatchText(currentLine, match),
+    text: currentLine.own_words === true ? currentLine.text : catalogBackedPossibleMatchText(currentLine, match),
     pricing_keyword: match.pricing_keyword,
     catalog_description: reference,
     pricing_reference_description: reference,
@@ -18851,7 +18967,7 @@ function proposalLineDelta(proposal) {
   return {
     currentQuantity,
     nextQuantity,
-    dropsCataloguePrice: revisedLineDropsCataloguePrice(currentLine, nextLine, linked.length === 1 ? linked[0] : null),
+    price: revisedLinePriceText(currentLine, nextLine, linked.length === 1 ? linked[0] : null),
     currentTag: normalizeBasisTag(currentLine.tag),
     currentConfidence: normalizeConfidence(currentLine.confidence ?? currentLine.confidence_pct),
     currentPricingReferenceDescription: currentLine.pricing_reference_description || "",
@@ -18901,7 +19017,7 @@ function renderBasisChatProposalCard(proposal, changedFields = []) {
           <p><strong>${escapeHtml(basisLinePillLabel({ tag: delta.nextTag, confidence: delta.nextConfidence, pricing_reference_description: delta.nextPricingReferenceDescription }))}</strong> ${escapeHtml([delta.nextQuantity, delta.nextText].filter(Boolean).join(" "))}</p>
         </div>
       </div>
-      ${delta.dropsCataloguePrice ? `<p class="basis-chat-proposal-summary">This is no longer the same catalogue item, so its catalogue price will not be kept.</p>` : ""}
+      ${delta.price ? `<p class="basis-chat-proposal-summary">${escapeHtml(delta.price)}</p>` : ""}
     ` : `
       <p class="basis-chat-proposal-summary">This proposal updates the selected basis line and keeps existing line items available for review.</p>
     `}
@@ -19492,6 +19608,8 @@ function applyRevisedRow(admitted) {
     || normalizeUnit(proposed.unit || "") !== normalizeUnit(before.unit || "");
   const { quantity_estimate, ...measured } = proposed;
   const line = { ...(resized ? measured : proposed), ...(tickTag ? { tag: before.tag } : {}) };
+  // A row that keeps the price staff gave it has no item to pick for it.
+  if (linked.length && ["manual", "included"].includes(heldPriceAuthority(linked[0])?.variant)) delete line.possible_pricing_matches;
   sections.find((section) => section.id === sectionId).lines[lineIndex] = line;
   const lineItems = linked.length
     ? state.lineItems.map((row) => (row === linked[0] ? revisedQuoteRowForApply(row, before, line) : row))
@@ -19526,12 +19644,17 @@ function revisedQuoteRowForApply(row, before, line) {
     quantity: basisQuantityText(line.quantity) !== "" ? line.quantity : row.quantity,
     unit: normalizeUnit(line.unit || "") || row.unit,
   };
-  const differentItem = Boolean(row.pricing_keyword) && String(line.pricing_keyword || "") !== String(row.pricing_keyword);
+  const item = String(line.pricing_keyword || "");
+  const differentItem = item !== String(row.pricing_keyword || "") && Boolean(row.pricing_keyword || line.own_words);
   const reworded = line.text !== before.text || differentItem;
   if (differentItem) {
-    next.pricing_keyword = "";
-    next.status = "custom";
-    ["catalog_description", "pricing_reference_description", "catalog_unit_price"].forEach((key) => delete next[key]);
+    // The row says the line's item now, so that Confirm keeps a typed price on it (HeldOutput.withoutPriceOfOtherItem).
+    next.pricing_keyword = item;
+    next.status = item ? "" : "custom";
+    ["catalog_description", "pricing_reference_description", "catalog_unit_price"].forEach((key) => {
+      if (item && line[key] !== undefined) next[key] = line[key];
+      else delete next[key];
+    });
   }
   if (reworded) next.description = basisLineRowText(line);
   const unitChanged = canonicalPricingAuthorityUnit(next.unit) !== canonicalPricingAuthorityUnit(row.unit || "");
@@ -19560,11 +19683,25 @@ function revisedQuoteRowForApply(row, before, line) {
   };
 }
 
-// A catalogue line Re turns into another item loses its catalogue price (a typed price and Included stay).
-function revisedLineDropsCataloguePrice(before, after, row = null) {
-  if (!before?.pricing_keyword || String(after?.pricing_keyword || "") === String(before.pricing_keyword)) return false;
+// What the preview says of the line's price once the change is applied; "" where nothing is certain or nothing changes (#430).
+function revisedLinePriceText(before, after, row = null) {
+  if (normalizeBasisTag(after.tag) === "Exclude") return "";
+  const unit = normalizeUnit(after.unit || "");
+  const unitChanged = canonicalPricingAuthorityUnit(unit) !== canonicalPricingAuthorityUnit(before.unit || "");
   const held = row ? heldPriceAuthority(row) : null;
-  return !["manual", "included"].includes(held?.variant);
+  const typed = row ? typedPriceAuthority(held, row, { unitChanged }) : null;
+  if (typed?.variant === "included") return "It stays Included.";
+  if (held?.variant === "manual") {
+    return typed && !typedPriceInOtherCurrency(row) ? `It keeps its typed price, ${listPriceText(typed.price, unit, typedPriceCurrency(typed))}.` : "";
+  }
+  if (!after.pricing_keyword) {
+    if (!before.pricing_keyword) return "";
+    return `This is no longer the same catalogue item, so its catalogue price will not be kept.${after.possible_pricing_matches?.length
+      ? " Apply it, then pick a possible match on the line or type its price in Output." : ""}`;
+  }
+  const { price, unit: listed } = possibleMatchPrice(after);
+  if (unitChanged || price === null) return "";
+  return `Price: ${listPriceText(price, listed)}, from "${pricingAuthorityCatalogDescription(pricingReferenceCatalogItem(currentPricingReference(), after.pricing_keyword))}".`;
 }
 
 function keepCurrentBasis() {
@@ -27491,7 +27628,7 @@ class ResetDraftConfirm {
   // words: the elements holding the dialog's texts. Their own texts are Reset Draft's.
   constructor({ modal, words, cancelButton, confirmButton }) {
     this.modal = modal;
-    this.words = { ...words, confirm: confirmButton };
+    this.words = { ...words, confirm: confirmButton, cancel: cancelButton };
     this.resetWords = Object.fromEntries(Object.entries(this.words).map(([name, element]) => [name, element?.textContent || ""]));
     this.cancelButton = cancelButton;
     this.confirmButton = confirmButton;
@@ -27535,7 +27672,7 @@ class ResetDraftConfirm {
   // actions.cancel on every other way out.
   open(words, button, actions) {
     if (!this.modal) return;
-    Object.entries(this.words).forEach(([name, element]) => { if (element) element.textContent = words[name]; });
+    Object.entries(this.words).forEach(([name, element]) => { if (element) element.textContent = words[name] ?? this.resetWords[name]; });
     if (this.words.detail) this.words.detail.hidden = !words.detail;
     this.actions = actions;
     this.button = button;

@@ -656,6 +656,7 @@ POST_RATE_LIMITS = {
     "/api/draft": 15,
     "/api/generate": 15,
     "/api/line-items/normalize": 30,
+    "/api/line-items/listed-item": 60,
     "/api/pricing-reference/validate": 60,
     "/api/settings/pricing-references/import-preview": 10,
     "/api/settings/pricing-references": 20,
@@ -25918,7 +25919,8 @@ def revised_line_with_its_item(
         name = listed_item_name(item)
         line.update(pricing_keyword=clean_text(item.get("id")), catalog_description=clean_customer_quote_line_text(name),
                     pricing_reference_description=name, catalog_unit_price=pricing_reference_sale_unit_price(item))
-        if comparable_catalog_description_key(without_its_unit(name, catalog_item_unit_hint(item))) == comparable_catalog_description_key(words):
+        unit = catalog_item_unit_hint(item)
+        if comparable_catalog_description_key(without_its_unit(name, unit)) == comparable_catalog_description_key(without_its_unit(words, unit)):
             line["text"] = f"[ {clean_customer_quote_line_text(name)} ]"
         else:
             line.update(text=words, own_words=True)
@@ -25940,6 +25942,18 @@ def revised_line_with_its_item(
     if offers:
         line["possible_pricing_matches"] = offers[:revised_line.MOST_OFFERS]
     return line
+
+
+def line_as_other_listed_item(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """A row's line in the words staff typed for it in Output, where they are another item of the quote's price list than its own, decided
+    as for Re; else None. `line` says the row as it was. Nothing is saved: the page asks staff first."""
+    row, words = payload.get("line"), payload.get("words")
+    current = normalize_basis_line(row) if isinstance(row, dict) else None
+    if not current or not isinstance(words, str) or not clean_text(words) or len(words) > REVISE_LINE_TEXT_MAX_CHARS:
+        raise ValueError("The typed words are not valid.")
+    lookup = pricing_catalog_runtime_lookup_for_payload(payload, profile_id_from_payload(payload), auth_session=auth_session)
+    line = revised_line_with_its_item(current, basis_text_of_one_line(words), current, {}, list(lookup.values()))
+    return line if clean_text(line.get("pricing_keyword")) not in {"", clean_text(current.get("pricing_keyword"))} else None
 
 
 def parse_basis_chat_line_index(value: Any) -> int:
@@ -42576,6 +42590,19 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             self.send_json({**normalized_line_items_answer(payload, pricing.line_items),
                             **({"copied_pricing_offers": pricing.copied_offers} if pricing.copied_offers is not None else {})})
+            return
+
+        if parsed.path == "/api/line-items/listed-item":
+            allowed, error = self.require_permission("canGenerateQuote")
+            if not allowed:
+                self.send_json(error, status=403)
+                return
+            try:
+                self.send_json({"status": "read", "line": line_as_other_listed_item(payload, auth_session)})
+            except SqagStorageAccessError as exc:
+                self.send_json(storage_access_error_payload(exc), status=exc.status)
+            except ValueError as exc:
+                self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
             return
 
         if parsed.path in {"/api/quote-sessions", "/api/quote-sessions/pricing-selections"}:
