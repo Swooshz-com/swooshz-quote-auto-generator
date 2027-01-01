@@ -4,7 +4,7 @@ Excel has it (#445 row 60), and prices through a deleted row, a booth size, Rese
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-from tests.test_duplicate_quote_browser import run_part
+from tests.browser_parts_support import run_part
 
 
 class PricesKeptBrowserTest(unittest.TestCase):

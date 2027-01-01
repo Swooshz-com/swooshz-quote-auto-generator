@@ -6,7 +6,7 @@ Each part has a server and a browser of its own, so three run at a time. For one
 from concurrent.futures import ThreadPoolExecutor
 import unittest
 
-from tests.test_duplicate_quote_browser import run_part
+from tests.browser_parts_support import run_part
 
 
 def part(name):
