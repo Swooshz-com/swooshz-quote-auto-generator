@@ -634,8 +634,10 @@ class StandardServiceRowsServerTest(unittest.TestCase):
         self.assertEqual({row["id"] for row in answer["rows"]}, set(webapp.STANDARD_SERVICE_ROW_IDS), "the page and the server name other rows")
 
     def test_a_typed_price_is_kept_only_on_a_line_whose_own_id_is_a_service_row(self):
-        """The page never sends another line with such a second id; a forged Confirm must not get its price through."""
-        for ids, kept in (({"id": WASTE}, True), ({"id": "light", "source_line_item_id": WASTE}, False), ({"id": "light"}, False)):
+        """The page never sends another line with such a second id, nor a service row with another line's; a forged Confirm must
+        not get a price through either way. The price is the row's own only under the row's own id (#445)."""
+        for ids, kept in (({"id": WASTE}, True), ({"id": "light", "source_line_item_id": WASTE}, False), ({"id": "light"}, False),
+                          ({"id": WASTE, "source_line_item_id": "light"}, True)):
             for named in dict.fromkeys(ids.values()):
                 payload = self.payload("Exclude", "Exclude")
                 item = {"section": "Lighting", "source_basis_line_id": named, "quantity": 4, "unit": "nos", "description": "Wall light",
@@ -645,7 +647,7 @@ class StandardServiceRowsServerTest(unittest.TestCase):
                 payload["quote_basis_sections"] = [{"id": "lighting", "title": "Lighting", "lines": [{**ids, "tag": "Include", "text": "Wall light", "quantity": 4, "unit": "nos"}]}]
                 with self.subTest(ids=ids, named=named), mock.patch.dict(os.environ, {"SQAG_DISABLE_DOTENV": "1"}):
                     rows = webapp.normalize_line_items_for_quote_basis_review(payload)
-                    self.assertEqual([row["approved_quote_amount"] for row in rows], [3600] if kept else [])
+                    self.assertEqual([row["approved_quote_amount"] for row in rows], [3600] if kept and named == ids["id"] else [])
 
 
 class TypedServicePriceThroughConfirmTest(unittest.TestCase):

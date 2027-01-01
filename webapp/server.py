@@ -27300,7 +27300,9 @@ def line_items_aligned_to_quote_basis(
                 # standard service row keeps it at a typed price too (#445); any other line still needs a
                 # catalogue match or an accepted proposal before it can reach the quote.
                 line_ids = basis_line_ids(line)
-                kept_variants = {"included", "manual"} if clean_text(line.get("id")) in STANDARD_SERVICE_ROW_IDS else {"included"}
+                own_id = clean_text(line.get("id"))
+                # The typed price is the row's own: a row found by the line's second id is another line's.
+                typed_price_indexes = by_source_id.get(own_id, []) if own_id in STANDARD_SERVICE_ROW_IDS else []
                 priced_indexes = {index for source_id in line_ids for index in by_source_id.get(source_id, [])}
                 if provider_result and len(priced_indexes) == 1:
                     [priced_index] = priced_indexes
@@ -27308,7 +27310,8 @@ def line_items_aligned_to_quote_basis(
                     if (
                         priced_index not in used_item_indexes
                         and isinstance(priced_authority, dict)
-                        and priced_authority.get("variant") in kept_variants
+                        and (priced_authority.get("variant") == "included"
+                             or (priced_authority.get("variant") == "manual" and priced_index in typed_price_indexes))
                     ):
                         aligned.append(take_index([priced_index]))
                 continue
@@ -28526,7 +28529,8 @@ class QuoteGone(PricingSelectionConflict):
 
 
 class BasisLinesUndecided(PricingSelectionConflict):
-    """A Confirm refused because a Quote Basis line is undecided; nothing was saved (`webapp/basis_confirmation.py`)."""
+    """A Confirm, or a request for files, refused because a Quote Basis line is undecided; nothing was saved
+    (`webapp/basis_confirmation.py`)."""
 
 
 def basis_lines_undecided_answer() -> dict[str, Any]:
@@ -41134,6 +41138,13 @@ def _run_quote_job(
                 )
         except SqagStorageAccessError as exc:
             return storage_block(exc)
+    # Before the run is admitted: admission would stop a good run of the same quote that is under way.
+    if BASIS_CONFIRMATION.refuses_files(quote_session_draft_state(quote_session_patch_payload(payload)), existing.get("draft_state")):
+        return finish_generation_forensics(
+            generation_run_id, generation_draft_conflict(job_id, BasisLinesUndecided([], public_pricing_ledger(existing))), auth_session,
+            error_category="quote_draft_stale", validated_session_id=validated_session_id,
+            canonical_manifest=terminal_manifest("failed", "quote_draft_stale"),
+        )
     if "expected_draft_version" in payload:
         try:
             if not quote_session_storage or not session_id:

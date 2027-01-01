@@ -293,6 +293,30 @@ class UnitWordsStayWholeTest(unittest.TestCase):
         self.assertEqual("".join(words[words.index("workstations") + 1:words.index("sets")]), "interconnections-per-hall")
         self.assertEqual(sum(cells.values()), 2)
 
+    def test_a_unit_that_excel_prints_whole_in_its_own_column_is_one_cell(self):
+        # Excel prints the first five at 6.15 to 6.5 points in this column, and the sixth at 5.9 (#445).
+        units = ("kilowatt-hours", "administrators", "square-metres", "square metres", "roll-up banners", "representatives")
+        lines = [dataclasses.replace(line, unit=unit) for line, unit in zip(templates.synthetic_lines(len(units)), units, strict=True)]
+        tmp, path = templates.render(templates.custom_template(), templates.synthetic_brief(), lines)
+        with tmp:
+            cells = self.quantity_cells(path, "C")
+        self.assertEqual([cells.get(unit) for unit in units], [True] * 5 + [None])
+
+    def test_a_wider_unit_column_keeps_more_free_and_none_breaks_what_was_whole(self):
+        # A tenth of the column stays free. With 0.8 of a digit, as at 8 wide, this unit was let in at 10 and Excel printed it at 5.84 points.
+        unit = "metre-banner-trip-ii"
+        for width, whole in ((10, None), (11, True)):
+            definition = templates.custom_template()
+            definition["grid"]["columns"][2]["width"] = width
+            tmp, path = templates.render(definition, templates.synthetic_brief(), [dataclasses.replace(templates.synthetic_lines(1)[0], unit=unit)])
+            with tmp, self.subTest(width=width):
+                self.assertIs(self.quantity_cells(path, "C").get(unit), whole)
+        for font, size in (("Arial", 10), ("Arial", 16), ("Calibri", 13)):
+            printed = files.quote.PrintedText.of(font, False, font, size)
+            for width in (30, 60, 120):
+                with self.subTest(font=font, size=size, width=width):
+                    self.assertGreaterEqual(printed.size_that_fits(unit, width, unit_column=True), printed.size_that_fits(unit, width))
+
 
 if __name__ == "__main__":
     unittest.main()
