@@ -4,7 +4,7 @@
 // in, whose own work it leaves alone. A window that misses the sign-out reaches the sign-in form at its next request. Logout itself always
 // ends or says why not.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
-// The argument is one part (everyWindow, goesOnAgain, samePerson, anotherPerson or freshTab), or a piece of a check's name to
+// The argument is one part (everyWindow, goesOnAgain, asksAgain, samePerson, anotherPerson or freshTab), or a piece of a check's name to
 // run by hand. freshTab keeps its quotes in a database, where each person has their own, so only its own name runs it.
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -15,7 +15,7 @@ import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("signed-out-elsewhere");
 const only = process.argv[2] || "";
-const parts = { everyWindow, goesOnAgain, samePerson, anotherPerson, freshTab };
+const parts = { everyWindow, goesOnAgain, asksAgain, samePerson, anotherPerson, freshTab };
 const cases = new AnalysisCases(run, Object.hasOwn(parts, only) ? "" : only);
 const { result, failed } = cases;
 const testCase = cases.testCase.bind(cases);
@@ -438,13 +438,29 @@ async function everyWindow() {
   }, { expectedStarts: 0 });
 }
 
+// Staff pressed Save, or the window asked the server something, while nobody was signed in: it was refused, and the window
+// says so. Once the same person is signed in again it says so no more and sends again.
+const refusedOnce = (page) => page.waitForFunction(() => state.authenticationRecoveryRequested && !authenticationRecoveryPromise, null, { timeout: 20000 });
+const goesOn = (page) => page.waitForFunction(() => !state.authenticationRecoveryRequested && state.authenticated, null, { timeout: 15000 }).then(() => true, () => false);
+const said = (page) => page.evaluate(() => (document.querySelector("#stepMessagePopup").hidden ? "" : document.querySelector("#stepMessagePopup").innerText));
+// The window's questions who is signed in are answered by the server at once and reach the window only when released.
+const holdSession = async (page) => {
+  await page.evaluate(() => { Logout.SESSION_LIMIT_MS = 60000; });
+  let release;
+  let held = 0;
+  const released = new Promise((resolve) => { release = resolve; });
+  await page.route("**/api/session", async (route) => {
+    const response = await route.fetch();
+    held += 1;
+    await released;
+    await route.fulfill({ response }).catch(() => {});
+  });
+  const answered = async (count = 1) => { for (const until = Date.now() + 20000; held < count && Date.now() < until;) await page.waitForTimeout(50); };
+  return { answered, release };
+};
+
 // The same person signs in again in the other window: a window that stayed open goes on where it was.
 async function goesOnAgain() {
-  // Staff pressed Save, or the window asked the server something, while nobody was signed in: it was refused, and the window
-  // says so. Once the same person is signed in again it says so no more and sends again.
-  const refusedOnce = (page) => page.waitForFunction(() => state.authenticationRecoveryRequested && !authenticationRecoveryPromise, null, { timeout: 20000 });
-  const goesOn = (page) => page.waitForFunction(() => !state.authenticationRecoveryRequested && state.authenticated, null, { timeout: 15000 }).then(() => true, () => false);
-  const said = (page) => page.evaluate(() => (document.querySelector("#stepMessagePopup").hidden ? "" : document.querySelector("#stepMessagePopup").innerText));
   await testCase("aHalfTypedReMessageGoesOutAfterARefusedRequest", async (page) => {
     const { other } = await twoWindows(page);
     await halfTypeReMessage(page, "should be red");
@@ -635,21 +651,6 @@ async function goesOnAgain() {
     return { id, other, logout, sent };
   };
   const changeIsSaved = async (id) => JSON.stringify((await run.record(id)).draft_state).includes(CHANGED);
-  // The window's questions who is signed in are answered by the server at once and reach the window only when released.
-  const holdSession = async (page) => {
-    await page.evaluate(() => { Logout.SESSION_LIMIT_MS = 60000; });
-    let release;
-    let held = 0;
-    const released = new Promise((resolve) => { release = resolve; });
-    await page.route("**/api/session", async (route) => {
-      const response = await route.fetch();
-      held += 1;
-      await released;
-      await route.fulfill({ response }).catch(() => {});
-    });
-    const answered = async (count = 1) => { for (const until = Date.now() + 20000; held < count && Date.now() < until;) await page.waitForTimeout(50); };
-    return { answered, release };
-  };
 
   // Row 90. The question under the new sign-in is cut off, then answered by a proxy: the window goes on all the same.
   await testCase("aWindowGoesOnAfterAFailedQuestion", async (page) => {
@@ -704,7 +705,10 @@ async function goesOnAgain() {
     const saved = await changeIsSaved(id);
     return { ok: stays && ends === "Signed out page" && !before && saved, detail: { stays, ends, before, sent, saved } };
   });
+}
 
+// A window that was refused, or could not leave, asks again by itself until it leaves or goes on.
+async function asksAgain() {
   // Row 91. A name is half typed between the question and its answer: the window stays, and leaves by itself once that is
   // put away.
   await testCase("aNameStartedDuringTheQuestionHoldsTheWindowOnlyUntilItIsPutAway", async (page) => {
@@ -850,8 +854,10 @@ async function goesOnAgain() {
     await signOutIn(other);
     const seen = [];
     for (let tries = 0; tries < 2; tries += 1) {
+      // Both are refused before the message is closed: on a slow computer the later refusal would bring it back.
       await page.locator("#confirmProfileNameButton").click();
-      await page.evaluate(() => { void getJson("/api/quote-sessions"); });
+      await page.waitForFunction(() => !state.profileSaveBusy);
+      await page.evaluate(async () => { await getJson("/api/quote-sessions"); });
       await refusedOnce(page);
       seen.push(await popup(page));
       if (seen.at(-1)) await page.locator("#stepMessagePopupClose").click();

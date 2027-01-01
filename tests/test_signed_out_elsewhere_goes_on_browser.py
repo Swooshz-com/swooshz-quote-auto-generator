@@ -17,6 +17,8 @@ CHECKS = {
         'aWindowGoesOnAfterAFailedQuestion',
         'nothingGoesOutOnceSomebodyElseSignedIn',
         'nothingGoesOutOnceSignedOutAgain',
+    ),
+    'asksAgain': (
         'aNameStartedDuringTheQuestionHoldsTheWindowOnlyUntilItIsPutAway',
         'aRefusalAfterTheSameSignInDoesNotStopTheWindow',
         'aWindowTypedInWhileItsCopyIsStoredLeaves',
@@ -49,6 +51,9 @@ class SignedOutElsewhereGoesOnBrowserTest(SignedOutElsewhereParts, unittest.Test
 
     def test_a_window_that_stayed_open_goes_on(self):
         self.passes('goesOnAgain')
+
+    def test_a_window_that_could_not_leave_asks_again(self):
+        self.passes('asksAgain')
 
     def test_the_same_person_signs_in_again_with_its_work(self):
         self.passes('samePerson')
