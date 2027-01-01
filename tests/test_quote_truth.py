@@ -115,6 +115,26 @@ class PageSaysWhatHoldsTest(unittest.TestCase):
                     self.assertEqual([line["description"] for line in self.printed(payload, now, confirmed)], order, "sent as Quote Basis has them")
                     self.assertEqual(sorted(self.headings(printed)), sorted({line["section"] for line in now}))
 
+    def test_lines_moved_later_one_first_stand_as_quote_basis_has_them(self):
+        """Staff move two listed lines to a section further up, the later one first: both stand there in Quote Basis order at
+        once, and keep it when the next Confirm builds the rows from Quote Basis again (#445 row 88)."""
+        def row(name, section, place, category):
+            return {"source_basis_line_id": name, "description": name, "section": section, "basis_order": place, "category_order": category, "item_order": 1}
+        def names(rows):
+            return [line["description"] for line in rows]
+        reference, payload = self.price_list(["Floors", "Rentals", "Graphics"])
+        confirmed = [row("poster", "Graphics", 1, 3), row("chair", "Rentals", 2, 2), row("carpet", "Floors", 3, 1)]
+        def shown(rows):
+            order, = self.shown([{"reference": reference, "rows": rows, "confirmed": confirmed}])
+            return sorted(rows, key=lambda line: order.index(line["description"]))
+        rows, steps = shown(confirmed), []
+        for name in ("chair", "poster"):
+            rows = shown([{**line, "section": "Floors"} if line["description"] == name else line for line in rows])
+            steps.append(names(rows))
+        self.assertEqual(steps, [["carpet", "chair", "poster"], ["carpet", "poster", "chair"]], "on the page")
+        self.assertEqual(names(shown([{**line, "section": "Floors"} for line in confirmed])), ["carpet", "poster", "chair"], "after the next Confirm")
+        self.assertEqual(names(self.printed(payload, rows, confirmed)), ["carpet", "poster", "chair"], "in the Excel")
+
     def test_lines_that_share_an_id_are_not_taken_for_moved(self):
         """Which of the two staff changed cannot be told, so both stand as the list has them."""
         def row(name, line_id, section, item=None):
