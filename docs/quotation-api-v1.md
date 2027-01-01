@@ -598,7 +598,7 @@ one the analysis excludes and gives no size. Before this, that quote was made wi
 nothing said so. A unit written only in a line's words is the line's unit, on every tag and whatever pricing
 keyword its row has, where it stands beside the line's own quantity at the start of the words or right after a
 name in brackets: "28 nos lit arch", "[ Lit arch ] - 28 nos" and "[ Lit arch ] - 28 nos two sided", each 28, are
-28 nos. The units read there are sqm, m2 and sq m (sqm); nos, no, pc, pcs, piece, pieces, unit and units (nos);
+28 nos. The units read there are sqm, m2, sq m and square metres written out (sqm); nos, no, pc, pcs, piece, pieces, unit and units (nos);
 set and sets (sets); lot and lots (lot); each and ea (each); m length and m run (m length). There is a space
 between the count and the unit. A line that starts with sqm, sq m, m2, nos, no, lot, set, sets, m, m length or
 m run and no count, such as "Set of chairs", 28, is counted in it: 28 sets. After a count, plain metres are not
@@ -614,8 +614,11 @@ line and the other for its price row. Names in different scripts, such as "LED" 
 Names that differ only in capitals, full stops, commas, quotes or the unit in front are the same name.
 A line whose words leave open whether it is the item the analysis names has no item either, and is priced later: work on that
 item or a thing for it ("Labour for removal of carpet tile", "Supply of carpet tile"), part of a longer listed name ("LED TV on
-stand" or "LED TV w/o stand" where "LED TV" and "LED TV on mobile floor stand" are listed), or another listed item's name in its
-own script.
+stand" or "LED TV w/o stand" where "LED TV" and "LED TV on mobile floor stand" are listed) or all of it in another order
+("Curtain, made to measure" beside "Made to measure curtain"), another listed item's name in its own script, or that the item
+itself is not there ("Not a gazebo", "Gazebo not included", "Gazebo by others"; not "Gazebo, no sides"). Such a line keeps its
+words as written. A line that only names a part of its item keeps the item and its price, also where the part is listed ("Bar
+stool, no cushion" beside "Cushion for bar stool").
 If the price list changes after the analysis, a line keeps its own item: the one with the same section, name and remarks, sold
 in the same unit, at that item's price now. Every word of them counts; only capitals and runs of spaces are read alike. An edit
 of another item, or another item of the same name, changes nothing for it. The line is priced later if that item is gone, or if

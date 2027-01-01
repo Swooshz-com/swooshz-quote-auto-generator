@@ -453,7 +453,7 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
     share of the rehearsal check
     (`npm run playwright:rehearsal-check -- --shard N --of 2`): leg 1 the walk on
     database storage, leg 2 the walks on file storage and on another login's quotes
-    side by side, with the live-data and live feature run tests. Each walk has its
+    side by side, with the live-data, live feature run and 3D file tests. Each walk has its
     own synthetic server. As one job it took 557 to 622 s over 18 green runs of 24
     Dec 2026, against its 600-second budget (`.github/ci-checkup.json`); three walks
     at once in one job would still plan at 621 s. The plan is in
@@ -694,7 +694,8 @@ All three run `.github/scripts/personal-data-guard.cjs` (a Toolkit copy) with No
   (`tests/test_live_e2e.mjs` in the same npm step, the Python tests in the unittest step). The feature run on
   live (`scripts/live-feature-run.mjs`) is tested in that npm step too, against local made-up servers only
   (`tests/test_live_feature_run.mjs`, `tests/test_live_feature_run_app.mjs`,
-  `tests/test_live_feature_run_stops.mjs`). In database
+  `tests/test_live_feature_run_stops.mjs`), and so are the 3D cases of both checks
+  (`tests/test_rehearsal_design_file.mjs`, with a stand-in helper and AI). In database
   mode the loopback run fails if Pass B changes any `sqag_` table's row count, telemetry included. The
   production-branch guard (`scripts/neon_branch_guard.py`) is tested offline with a fake production
   host; CI never calls Neon.

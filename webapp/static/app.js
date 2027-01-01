@@ -16704,8 +16704,10 @@ function basisTotalLineCount(sections = []) {
   }, 0);
 }
 
-function quoteBasisOutputEntries(sections = state.quoteBasisSections) {
-  return normalizeQuoteBasisSections(Array.isArray(sections) ? sections : [])
+// The lines Output has a row for, of sections already read once: read again, a line's own words, such as "Extra: socket",
+// would become its decision, and a ticked line would lose its row (#334).
+function quoteBasisOutputEntries(sections = normalizeQuoteBasisSections(state.quoteBasisSections)) {
+  return sections
     .flatMap((section, sectionIndex) => (section.lines || [])
       .map((line, lineIndex) => ({
         line,
@@ -16717,7 +16719,7 @@ function quoteBasisOutputEntries(sections = state.quoteBasisSections) {
       .filter((entry) => basisLineAllowsOutput(entry.line) && !basisLineIsInformationalDimension(entry.line)));
 }
 
-function basisOutputLineCount(sections = state.quoteBasisSections) {
+function basisOutputLineCount(sections) {
   return quoteBasisOutputEntries(sections).length;
 }
 
@@ -16781,7 +16783,7 @@ function possibleMatchTexts(matches) {
   // Names that differ only in capitals, stops, hyphens (any dash is one), brackets or a unit in front, sold by one unit, are one name to the
   // server (ItemsNamedByTheReply.shown), and to a reader. Another script and a minus sign tell two apart.
   const read = (text, match) => {
-    const plain = text.replace(/[\u2010-\u2015\u2212]/g, "-");
+    const plain = text.replace(/[\u2010-\u2015\u2212\ufe63\uff0d]/g, "-");
     return [comparableCatalogueReferenceKey(plain), ...(plain.match(/[^\x00-\x7f]+|(?<![\p{L}\p{N}_])-(?=\d)/gu) || []), match.unit].join(" ");
   };
   return texts.map((text, index) => {

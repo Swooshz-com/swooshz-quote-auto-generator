@@ -11,9 +11,9 @@ export class RunAi {
   #jobs = new Map();
 
   // ledger: null when the OK has no paid AI. A clean-up has the ledger but may book nothing; readerOf(seat) is how it
-  // reads what the run before it sent.
-  constructor({ ok, ledger = null, readerOf = () => null, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
-    Object.assign(this, { ok, ledger, readerOf, wait });
+  // reads what the run before it sent. readingMs(): how much longer a job may take because of the run's 3D file.
+  constructor({ ok, ledger = null, readerOf = () => null, readingMs = () => 0, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+    Object.assign(this, { ok, ledger, readerOf, readingMs, wait });
   }
 
   get #mayPay() {
@@ -94,7 +94,7 @@ export class RunAi {
 
   // What a job the app took has cost, or null when the app cannot say.
   async #cost({ job, quote, before_usd: before }, reader) {
-    for (let waited = 0; reader && waited <= JOB_WAIT_MS; waited += 2000) {
+    for (let waited = 0; reader && waited <= JOB_WAIT_MS + this.readingMs(); waited += 2000) {
       const status = await reader.jobStatus(job).catch(() => "unreadable");
       // It took the job and no longer knows it (a restart): what the quote says now may leave that job out.
       if (status === "missing") return null;

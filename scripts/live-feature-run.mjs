@@ -2,11 +2,14 @@
 // Runs the feature checklist (docs/internal-uat.md) on live, or on the copy of live, with made-up items only, and takes
 // every one of them away again. docs/internal-uat-coolify-deploy.md, steps 8.2 and 8.6, say when and with whose OK.
 //
-//   node scripts/live-feature-run.mjs run --ok <OK file> [--steps <file>] [--db-guard <record>]
+//   node scripts/live-feature-run.mjs run --ok <OK file> [--design-file <made-up booth.blend>] [--steps <file>] [--db-guard <record>]
 //   node scripts/live-feature-run.mjs clean --run <list file>
 //
 // run    needs the owner's OK file and its recorded comment (scripts/lib/live-run-ok.mjs). --steps adds a release's own
 //        steps: a module whose default export takes { step, must, NotRun } and returns a list of steps.
+//        --design-file is the models/booth.blend of the 3D helper's build. It goes on the first quote of each
+//        sign-in, and the admin's is analysed with it, when the page takes 3D files and the release's settings name the
+//        helper. Else the result says "3D upload not switched on: not tested", and that line is no pass.
 //        --db-guard is needed on the copy of live, as for scripts/rehearsal-check.mjs.
 // clean  takes away what an earlier run left, from its list file. It needs no OK and can be run again.
 //
@@ -20,6 +23,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { signIn } from "./internal-password-browser-test.mjs";
+import { DESIGN_LINE, DesignFile, RunDesign } from "./lib/design-file.mjs";
 import { RunAi } from "./lib/live-run-ai.mjs";
 import { LiveRunBrowser } from "./lib/live-run-browser.mjs";
 import { Checklist } from "./lib/live-run-checklist.mjs";
@@ -43,12 +47,12 @@ const STAFF_LIVE = { email: "SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL", password
 const STAFF_REHEARSAL = { email: "SQAG_REHEARSAL_STAFF_LOGIN_EMAIL", password: "SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD" };
 // Read from git before a run: none of these may differ from the release, or from what was merged since.
 // This is every script the run loads or starts, the checklist that says which lines there are, and the drawing it uploads.
-export const RUN_FILES = ["docs/internal-uat.md", "scripts/lib/live-run-booth.svg", "scripts/read_quote_files.py", "scripts/live-feature-run.mjs", "scripts/internal-password-browser-test.mjs", "scripts/rehearsal-check.mjs", "scripts/synthetic-browser-boundary.mjs",
-  ...["ai-budget", "artifact-checks", "basis-click-probe", "drawn-booth", "live-cases", "quote-flow-steps", "synthetic-quote-run"].map((name) => `scripts/lib/${name}.mjs`),
+export const RUN_FILES = ["docs/internal-uat.md", "scripts/lib/live-run-booth.svg", "scripts/read_quote_files.py", "webapp/design_converter.py", "scripts/live-feature-run.mjs", "scripts/internal-password-browser-test.mjs", "scripts/rehearsal-check.mjs", "scripts/synthetic-browser-boundary.mjs",
+  ...["ai-budget", "artifact-checks", "basis-click-probe", "design-file", "drawn-booth", "live-cases", "operator-step", "quote-flow-steps", "synthetic-quote-run"].map((name) => `scripts/lib/${name}.mjs`),
   ...["ai", "answer", "browser", "checklist", "clean-up", "guard", "items", "ledger", "ok", "page", "steps", "view"].map((name) => `scripts/lib/live-run-${name}.mjs`)];
 // Every sign-in a script of this repository takes. Windows does not tell capitals from small letters in these names.
 const SIGN_IN_NAME = /^(SWOOSHZ_SQAG|SQAG_REHEARSAL)_.*LOGIN_(EMAIL|PASSWORD)$/i;
-const FLAGS = { run: ["--ok", "--steps", "--db-guard"], clean: ["--run"] };
+const FLAGS = { run: ["--ok", "--design-file", "--steps", "--db-guard"], clean: ["--run"] };
 
 export function parseArgs(argv, env = process.env) {
   const secrets = Object.entries(env).filter(([name, value]) => SIGN_IN_NAME.test(name) && value.length >= 4).map(([, value]) => value);
@@ -127,6 +131,8 @@ class LiveFeatureRun {
     this.#logins = logins;
     this.windows = {};
     this.pages = [];
+    // What the app of this run did not let its steps do, in words.
+    this.leftOut = new Set();
   }
 
   say(value) { return withoutPrivate(value, Object.values(this.#logins)); }
@@ -211,11 +217,12 @@ class StepRunner {
       app.limited = false;
       const boxes = app.notices.length;
       try {
-        const saw = await item.run(kit, app);
+        const { left_out: leftOut, ...saw } = await item.run(kit, app) ?? {};
         // Its last save can still be refused.
         await app.mustEndWithNoBox();
         const seconds = Math.round((Date.now() - started) / 1000);
-        const result = checklist.record(item, seat, { result: "PASS", seconds, ...(saw ? { saw } : {}) });
+        const result = checklist.record(item, seat, { result: "PASS", seconds, leftOut, saw });
+        for (const words of Object.values(leftOut ?? {})) live.leftOut.add(words);
         return live.print(`${result.padEnd(8)} ${item.lines.join(" ")} (${seat}, ${seconds} s)  ${item.name}`);
       } catch (error) {
         if (error instanceof NotRun) {
@@ -267,7 +274,7 @@ export const isPass = ({ stopped, errors, notices, clean_up: cleanUp, counts, ai
 
 const seatsOf = (logins) => Object.fromEntries(Object.entries(logins).map(([seat, { email }]) => [seat, { email }]));
 
-async function run(options, { taken, readComment, releaseFiles, chromium, logs, ledgers, wait, print }) {
+async function run(options, { taken, readComment, releaseFiles, chromium, logs, ledgers, coreSteps, wait, print }) {
   const ok = await ReleaseOk.read(options.ok, { readComment });
   const baseUrl = addressOf(ok.host, options);
   const copy = new URL(baseUrl).hostname.includes("rehearsal");
@@ -275,9 +282,10 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   const dbGuard = copy ? await readDbGuard(options.dbGuard, baseUrl) : null;
   const reviewed = await releaseFiles.requireReviewed(ok.release, RUN_FILES);
   const appHash = await releaseFiles.appHash(ok.release);
+  const design = new RunDesign({ helperOn: await releaseFiles.helperIsOn(ok.release), file: options.designFile ? await DesignFile.read(options.designFile) : null });
   const checklist = await Checklist.read(CHECKLIST);
   const extra = await extraSteps(options.steps);
-  checklist.requireKnown([...SIGNED_OUT_STEPS, ...SIGNED_IN_STEPS, ...CORE_STEPS, ...extra.steps, ...DELETE_STEPS, ...SIGN_OUT_STEPS]);
+  checklist.requireKnown([...SIGNED_OUT_STEPS, ...SIGNED_IN_STEPS, ...coreSteps, ...extra.steps, ...DELETE_STEPS, ...SIGN_OUT_STEPS]);
   const { logins, staffMissing } = loginsFor(taken, baseUrl);
 
   const tag = `${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${randomBytes(4).toString("hex")}`;
@@ -285,7 +293,7 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   const list = path.join(out, "items.jsonl");
   const ledger = ok.paidAi ? OkLedger.open(OkLedger.file(ledgers ?? await releaseFiles.ledgerFolder(), ok.record), { record: ok.record, capUsd: ok.aiCapUsd, tag }) : null;
   const items = RunItems.create(list, { tag, host: ok.host, release: ok.release, okRecord: ok.record, aiCapUsd: ok.aiCapUsd });
-  const ai = new RunAi({ ok, ledger, wait });
+  const ai = new RunAi({ ok, ledger, readingMs: () => design.readingMs, wait });
   const guard = new LiveRunGuard({ baseUrl, ok, items, ai, seats: seatsOf(logins), appHash });
   const result = { schema: "sqag-live-run/v1", tag, host: ok.host, release: ok.release, ok_record: ok.record, run_files_as_in: reviewed, extra_steps: extra.used, db_guard: dbGuard, started_at: new Date().toISOString() };
   print(`Run ${tag} on ${ok.host}. If it stops half way: node scripts/live-feature-run.mjs clean --run ${path.relative(process.cwd(), list)}`);
@@ -296,7 +304,7 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   const interrupt = () => guard.stop("stopped by hand");
   process.once("SIGINT", interrupt);
   try {
-    const kit = new StepKit({ name: items.name, tag, sent: (route) => guard.sent[route] ?? 0, signIn: (seat) => live.signIn(seat) });
+    const kit = new StepKit({ name: items.name, tag, sent: (route) => guard.sent[route] ?? 0, signIn: (seat) => live.signIn(seat), design });
     const steps = new StepRunner({ live, kit, checklist });
     for (const seat of ["admin", "staff"]) {
       const app = logins[seat] ? await live.openPage(seat) : null;
@@ -309,7 +317,7 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
     const before = await listAll(live.windows);
     items.saveBefore(before.ids, before.defaultTemplate);
     guard.start();
-    await steps.all([...SIGNED_IN_STEPS, ...CORE_STEPS, ...extra.steps, ...DELETE_STEPS]);
+    await steps.all([...SIGNED_IN_STEPS, ...coreSteps, ...extra.steps, ...DELETE_STEPS]);
     for (const app of live.pages) if (!app.page.isClosed()) await app.noteBox();
     const titles = (boxes) => [...new Set(boxes.map(({ title }) => title))];
     result.errors = live.pages.flatMap((app) => app.errors);
@@ -333,6 +341,10 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
     items.close();
   }
   result.stopped ??= guard.stopReason && live.say(guard.stopReason);
+  if (design.notAnalysed) {
+    checklist.leaveOut(DESIGN_LINE, design.notAnalysed);
+    live.leftOut.add(design.notAnalysed);
+  }
   const lines = checklist.results(staffMissing);
   const count = (wanted) => lines.filter((row) => row.result === wanted).length;
   Object.assign(result, {
@@ -341,6 +353,8 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
     finished_at: new Date().toISOString(),
   });
   const passed = isPass(result);
+  result.not_tested = [...live.leftOut];
+  for (const words of result.not_tested) print(`${words}.`);
   if (result.notices?.length) print(`The app had these boxes open, so a save was lost: ${result.notices.join(", ")}.`);
   if (result.waited_out?.length) print(`Closed after the wait for the request limit, and the step done again: ${result.waited_out.join(", ")}.`);
   await fs.writeFile(path.join(out, "result.json"), JSON.stringify({ result: passed ? "pass" : "fail", ...result, lines }, null, 2) + "\n");
@@ -396,11 +410,11 @@ async function clean(options, { taken, releaseFiles, chromium, ledgers, wait, pr
 }
 
 // The parts that differ between the command and its tests are handed in: nothing in here knows about a test.
-export async function liveFeatureRun(argv, { env = process.env, readComment = readRecordedComment, releaseFiles = new ReleaseFiles(root), chromium, logs = path.join(root, "_logs", "live-run"), ledgers = null, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), print = console.log } = {}) {
+export async function liveFeatureRun(argv, { env = process.env, readComment = readRecordedComment, releaseFiles = new ReleaseFiles(root), chromium, logs = path.join(root, "_logs", "live-run"), ledgers = null, coreSteps = CORE_STEPS, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), print = console.log } = {}) {
   try {
     const options = parseArgs(argv, env);
     const taken = takeSignIns(env);
-    const parts = { taken, readComment, releaseFiles, chromium: chromium ?? (await import("playwright")).chromium, logs, ledgers, wait, print };
+    const parts = { taken, readComment, releaseFiles, chromium: chromium ?? (await import("playwright")).chromium, logs, ledgers, coreSteps, wait, print };
     return await (options.command === "run" ? run : clean)(options, parts);
   } catch (error) {
     print(`Not started: ${scrub(String(error.message).split("\n")[0])}`);

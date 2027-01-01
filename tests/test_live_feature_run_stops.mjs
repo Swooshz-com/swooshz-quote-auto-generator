@@ -229,7 +229,7 @@ test("the OK's AI ledger can no longer be read: the run stops, says so, and stil
   const code = await drive(settings, (line) => {
     printed.push(line);
     // The run's first quote is there, and nothing has been paid for on it yet.
-    if (/^PASS +UP-02 .*\(admin/.test(line)) { fs.appendFileSync(path.join(settings.work, "ledgers", "ok-12345.jsonl"), "junk\n"); made += 1; }
+    if (/^PART +UP-02 .*\(admin/.test(line)) { fs.appendFileSync(path.join(settings.work, "ledgers", "ok-12345.jsonl"), "junk\n"); made += 1; }
   });
   assert.equal(made, 1);
   assert.deepEqual(await app.everything(), before, "something of the run is left");
