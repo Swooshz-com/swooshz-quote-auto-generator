@@ -180,10 +180,19 @@ RELATIONS = re.compile(
 RELATIONS_AND_RARER = re.compile(
     rf"{RELATIONS.pattern}|\b(?:towards?|within|outside|upon|atop|underneath|beneath|alongside|opposite|beyond|via|throughout|before|during|after)\b",
     re.IGNORECASE)
-# What says that the thing named right in front of it is not there.
-NOT_SUPPLIED = r"not\s+included|not\s+required|excluded|by\s+others"
-# Where a phrase ends: at a stop, a dash on its own, a relation word or the end of the wording.
-PHRASE_END = rf"(?=\s*(?:$|[,;:!?()\[\]/&+]|\.(?:\s|$)|\s[-\u2013\u2014]\s)|\s+{RELATIONS.pattern})"
+# What says that the thing named right in front of it is not there. Behind a colon stands what is left out instead ("excluded: transport").
+NOT_SUPPLIED = r"(?:not\s+included|not\s+required|excluded)(?!\s*:\s*\S)|by\s+others"
+# A mark between two phrases: a stop or a dash on its own.
+PHRASE_MARK = r"[,;:!?()\[\]]|\.(?:\s|$)|\s[-\u2013\u2014]\s"
+# Where a phrase ends: at such a mark, a sign that joins two things, a relation word or the end of the wording.
+PHRASE_END = rf"(?=\s*(?:$|[/&+]|{PHRASE_MARK})|\s+{RELATIONS.pattern})"
+# Where a phrase turns to what is not there, or to what comes with the thing it names.
+NOT_THERE_OR_WITH = re.compile(rf"\b(?:{DENIALS}|including|incl)\b|\b[a-z]+n['\u2019]t\b|\b(?:c/w\b|w/)", re.IGNORECASE)
+ITS_NAME = "\ufffc"  # The sign that stands for an item's whole name while a line is read.
+# The marks of a Chinese keyboard, each as the plain one that the rules about phrases read.
+PLAIN_MARKS = str.maketrans({
+    "\uff0c": ", ", "\u3001": ", ", "\uff1b": "; ", "\uff1a": ": ", "\u3002": ". ", "\uff01": "! ", "\uff1f": "? ", "\uff08": " (", "\uff09": ") ",
+    "\u3010": " [", "\u3011": "] ", "\uff3b": " [", "\uff3d": "] ", "\ufe63": "-", "\uff0d": "-"})
 # What rules out or joins in a wording.
 NEGATION_OR_COORDINATION = re.compile(
     rf"\b(?:{DENIALS}|and|or|only)\b|\b[a-z]+n['\u2019]t\b",
@@ -979,6 +988,57 @@ def says_some_of(more: frozenset[str], said: frozenset[str]) -> bool:
     return bool(words & said or more - words and more - words <= said)
 
 
+def in_plain_marks(value: Any) -> str:
+    return clean_customer_quote_line_text(str(value or "").translate(PLAIN_MARKS))
+
+
+def with_its_name_as_one_sign(line_text: Any, item: dict[str, Any]) -> str:
+    """A line with this item's whole name as one sign, so that a comma, a relation word or a "no" within the name says nothing."""
+    names = [in_plain_marks(name).casefold() for name in catalog_reference_values(item)]
+    whole = sorted({*names, *map(without_leading_unit, names)} - {""}, key=len, reverse=True)
+    return re.sub(rf"(?<!\w)(?:{'|'.join(map(re.escape, whole))})(?:e?s)?(?!\w)", ITS_NAME, in_plain_marks(line_text), flags=re.IGNORECASE)
+
+
+def phrases_of(value: Any) -> list[str]:
+    """A wording's phrases, as its marks part them, each up to what it says is not there or comes with the thing."""
+    return [NOT_THERE_OR_WITH.split(phrase)[0] for phrase in re.split(PHRASE_MARK, in_plain_marks(value)) if phrase.strip()]
+
+
+def says_the_longer_name(line_text: Any, name: str, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
+    """Whether a line calls its item by a longer listed name in which a relation word stands in front of the item's own words
+    (#446 row 81). Such a name either describes the item or is another thing's.
+
+    "Made to measure curtain" describes it: more stands between the relation word and the item. The line has to say that as the
+    name does, in one phrase and not denied: "Curtain in grey, made to measure", not "Curtain, not made to measure".
+    "Cushion for bar stool" is a thing for the item. The line names it only where the thing comes right behind the item: "Bar stool
+    cushion, grey". "Bar stool, no cushion", "Bar stool, cushion included" and "White laminate partition wall" are about the item."""
+    own, written = item_words(item, evidence), RELATIONS.split(name)
+    parts = [name_words(part) for part in written]
+    subjects = {subject_of(value, evidence) for value in catalog_reference_values(item)} - {frozenset()}
+    at = next((place for place, part in enumerate(parts) if any(subject <= part for subject in subjects)), 0)
+    in_front, more = frozenset().union(*parts[:at]) - own, parts[at] - own
+    if not in_front:
+        return False
+    first_behind = next(filter(None, map(name_words, written[at].split())), frozenset())
+    if not first_behind <= own:
+        for phrase in phrases_of(line_text):
+            said = [name_words(part) for part in RELATIONS.split(phrase)]
+            if any(in_front <= frozenset().union(*said[:place]) and more <= frozenset().union(*said[place:]) for place in range(1, len(said))):
+                return True
+
+    def words_of(text: str) -> list[str]:
+        return [catalog_inference_token(word) for word in re.findall(rf"[a-z0-9{ITS_NAME}]+", text.lower())]
+
+    # A line with its item in brackets may say the same again behind them, or only what the item is like.
+    bracketed = evidence.read(bracketed_catalog_reference_parts, line_text)
+    said_again = bracketed and own <= evidence.read(name_words, bracketed[1])
+    phrases = phrases_of(with_its_name_as_one_sign(bracketed[1] if said_again else line_text, item))
+    things = {word for part in written[:at] for word in words_of(part)} - own
+    likes = frozenset().union(*CATALOG_DISTINGUISHING_ATTRIBUTE_GROUPS) - things
+    called = [word for word in words_of(RELATIONS.split(phrases[0])[0]) if word not in likes and not word[0].isdigit()] if phrases else []
+    return bool(called) and called[-1] in things
+
+
 def longer_items_named_in_part(
     line_text: Any, item: dict[str, Any], evidence: CatalogEvidence, *, behind_a_relation: bool = True,
 ) -> list[str]:
@@ -986,19 +1046,15 @@ def longer_items_named_in_part(
     all of it and more, and the line says some of that more: "LED TV on stand" beside "LED TV" and "LED TV on mobile floor stand"
     (#446 row 65). Of many longer names only those the line says most of: "white, with door" is no "blue, with door".
 
-    A relation word may stand in front of the thing in the longer name ("Made to measure curtain"), which then seems to be about
-    another. It is the same thing where the line says the whole name, and some of the more in front of its own first relation
-    word: "Curtain, made to measure", but not "Spotlight over display shelf" for "Display shelf with spotlight" (#446 row 81).
-    That only ever makes a line wait: the check that refuses lines leaves such names out (`behind_a_relation`)."""
+    A name with a relation word in front of the thing ("Made to measure curtain") seems to be about another. It counts where the line
+    says all of it and calls its item that (`says_the_longer_name`). That only ever makes a line wait: the check that refuses lines
+    leaves such names out (`behind_a_relation`)."""
     own, said = item_words(item, evidence), evidence.read(name_words, line_text)
     subjects = {subject_of(name, evidence) for name in catalog_reference_values(item)}
-    # "Made-to-measure" is one word to `is_about`, and three here.
-    first = subject_of(line_text, evidence) | subject_of(str(line_text or "").replace("-", " "), evidence)
 
     def same_thing(name: str) -> bool:
-        words = evidence.read(name_words, name)
         return any(subject <= subject_of(name, evidence) for subject in subjects) or (
-            behind_a_relation and words <= said and bool((words - own) & first))
+            behind_a_relation and evidence.read(name_words, name) <= said and says_the_longer_name(line_text, name, item, evidence))
 
     said_of = {(identity, name): len(evidence.read(name_words, name) & said) for identity, name in evidence.names_with(own, said - own)
                if same_thing(name) and says_some_of(evidence.read(name_words, name) - own, said)}
@@ -1060,10 +1116,7 @@ def denies_its_own_item(line_text: Any, item: dict[str, Any], evidence: CatalogE
     """Whether a line says that this item itself is not there: "Not a gazebo", "No gazebo" or "Gazebo not included" for "Gazebo"
     (#446 row 71). What is denied has to be the thing the item is, in no words but the item's own, so "no sides", "not white" and
     "no gazebo weights" deny nothing of it. In "2 no gazebo" the "no" counts."""
-    names, its_name = [name.casefold() for name in catalog_reference_values(item)], "\ufffc"
-    whole = sorted({*names, *map(without_leading_unit, names)} - {""}, key=len, reverse=True)
-    # The item's whole name is one sign, so that a comma or a "no" within it says nothing.
-    text = re.sub(rf"(?<!\w)(?:{'|'.join(map(re.escape, whole))})(?:e?s)?(?!\w)", its_name, clean_customer_quote_line_text(line_text), flags=re.IGNORECASE)
+    names, text = [name.casefold() for name in catalog_reference_values(item)], with_its_name_as_one_sign(line_text, item)
 
     def every_word(value: str) -> list[str]:
         return [catalog_inference_token(word) for word in re.findall(r"\w+", value.casefold())]
@@ -1072,10 +1125,10 @@ def denies_its_own_item(line_text: Any, item: dict[str, Any], evidence: CatalogE
     for denied in re.finditer(
             rf"\b(?!(?<=\d )no\b)(?:{DENIALS}|[a-z]+n['\u2019]t)\s+(?:(?:an?|the|any)\s+)?(\S.*?)(?:\s+(?:included|required))?{PHRASE_END}", text, re.IGNORECASE):
         words, said_in_a_name = set(every_word(denied[1])), any(" ".join(every_word(denied[0])) in " ".join(every_word(name)) for name in names)
-        if words <= own and (its_name in denied[1] or words & subject and not said_in_a_name):  # "No smoking" for "No smoking sign".
+        if words <= own and (ITS_NAME in denied[1] or words & subject and not said_in_a_name):  # "No smoking" for "No smoking sign".
             return True
-    return any(not RELATIONS.search(re.split(r"[,;:!?()\[\]]", text[:denied.start()])[-1])  # "Cover for gazebo not included".
-               for denied in re.finditer(rf"{its_name}[\s,:;()\[\]\-\u2013\u2014]*(?:{NOT_SUPPLIED}){PHRASE_END}", text, re.IGNORECASE))
+    return any(not RELATIONS.search(re.split(PHRASE_MARK, text[:denied.start()])[-1])  # "Cover for gazebo not included".
+               for denied in re.finditer(rf"{ITS_NAME}[\s,:;()\[\]\-\u2013\u2014]*(?:{NOT_SUPPLIED}){PHRASE_END}", text, re.IGNORECASE))
 
 
 def only_an_allowance_keeps(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:

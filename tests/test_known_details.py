@@ -2695,6 +2695,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
                 self.assertEqual(webapp.normalize_pricing_unit(unit).lower(), "sqm")
                 written = webapp.with_areas_in_sqm({"line_items": [{"description": f"Carpet, 72 {unit}, 4 square metal frames and 8m x 9{unit}"}]}, {}, 72)
                 self.assertEqual(written["line_items"][0]["description"], f"Carpet, 72 sqm, 4 square metal frames and 8m x 9{unit}")  # The second states two sides.
+        self.assertEqual(webapp.with_areas_in_sqm({"line_items": [{"description": "Wall height 4m 2, white"}]}, {}, 72)["line_items"][0]["description"], "Wall height 4m 2, white")
 
     def test_floor_line_text_after_apply_never_blocks_the_draft(self):
         # PR 622 G2 M1, L1, L2 on the real draft path: the reviewer's shapes draft, offer Apply and draft again after it,

@@ -561,12 +561,29 @@ class ListedLinesTest(unittest.TestCase):
                         listed("spot", "Spotlight", "nos", 25, object_families=["spotlight"]), listed("lit-shelf", "Display shelf with spotlight", "nos", 90, object_families=["lit_shelf"]))
         drafted = self.assert_drafted(
             {"plain": ("Curtain, made to measure", "curtain", 2, "nos"), "hyphen": ("[ Curtain ] - Made-to-measure, grey", "curtain", 3, "nos"),
-             "right": ("Curtain, white, made in one piece", "curtain", 4, "nos"), "place": ("Spotlight over display shelf", "spot", 5, "nos")},
+             "right": ("Curtain, white, made in one piece", "curtain", 4, "nos"), "place": ("Spotlight over display shelf", "spot", 5, "nos"),
+             "colour": ("Curtain in grey, made to measure", "curtain", 6, "nos")},
             {"plain": ("", "Curtain, made to measure", "nos", ["curtain", "made"]), "hyphen": ("", "Curtain - Made-to-measure, grey", "nos", ["curtain", "made"]),
-             "right": ("curtain", "[ Curtain ] - White, made in one piece", "nos", []), "place": ("spot", "[ Spotlight ] - Over display shelf", "nos", [])})
+             "right": ("curtain", "[ Curtain ] - White, made in one piece", "nos", []), "place": ("spot", "[ Spotlight ] - Over display shelf", "nos", []),
+             "colour": ("", "Curtain in grey, made to measure", "nos", ["curtain", "made"])})
         self.assertEqual({row["source_basis_line_id"] for row in drafted["line_items"] if row.get("effective_unit_price")}, {"right", "place"})
-        self.assertEqual(sorted(self.excel(drafted, {"plain": "made", "hyphen": "curtain"})), sorted(
-            [("Made to measure curtain", "2 nos", "60.0"), ("Curtain", "3 nos", "36.0"), ("Curtain", "4 nos", "48.0"), ("Spotlight", "5 nos", "125.0")]))
+        self.assertEqual(sorted(self.excel(drafted, {"plain": "made", "hyphen": "curtain", "colour": "made"})), sorted(
+            [("Made to measure curtain", "2 nos", "60.0"), ("Curtain", "3 nos", "36.0"), ("Curtain", "4 nos", "48.0"), ("Spotlight", "5 nos", "125.0"), ("Made to measure curtain", "6 nos", "180.0")]))
+
+    def test_a_line_that_names_a_listed_part_of_its_item_keeps_its_price(self):
+        # "Cushion for bar stool" is a thing for the stool, no longer name of it.
+        self.list_items(listed("stool", "Bar stool", "nos", 25, object_families=["bar_stool"]), listed("cushion", "Cushion for bar stool", "nos", 6, object_families=["seat_pad"]),
+                        listed("table", "Round table", "nos", 45, object_families=["round_table"]), listed("cloth", "Cloth for round table", "nos", 9, object_families=["tablecloth"]),
+                        listed("wall", "Partition wall", "sqm", 60, object_families=["partition"]), listed("laminate", "Laminate finish to partition wall", "sqm", 35, object_families=["surface"]))
+        lines = {"no": ("Bar stool, no cushion", "stool", 2, "nos"), "others": ("Round table, cloth by others", "table", 3, "nos"), "without": ("Partition wall, no laminate", "wall", 4, "sqm"),
+                 "front": ("White laminate partition wall", "wall", 5, "sqm"), "bracket": ("[ Bar stool ] - No cushion", "stool", 6, "nos"), "part": ("Bar stool cushion, grey", "stool", 7, "nos")}
+        drafted = self.staff_draft(lines)
+        for path, draft in (("staff", drafted), ("api", self.api_draft(lines))):
+            for line_id, (item_id, words, _unit, offers) in self.as_drafted(draft).items():
+                with self.subTest(path, words=words):
+                    self.assertEqual((item_id, offers), ("", ["stool", "cushion"]) if line_id == "part" else (lines[line_id][1], []))
+        self.assertEqual(sorted(size_and_amount for _name, *size_and_amount in self.excel(drafted, {"part": "cushion"})),
+                         [["2 nos", "50.0"], ["3 nos", "135.0"], ["4 sqm", "240.0"], ["5 sqm", "300.0"], ["6 nos", "150.0"], ["7 nos", "42.0"]])
 
     def test_a_line_whose_words_rule_the_shorter_item_out_is_still_priced_later(self):
         # Where the longer item's labels hold its whole name, the words rule the shorter one out, as they did before.
@@ -885,6 +902,33 @@ class LeftOpenTest(unittest.TestCase):
             with self.subTest(words=words, item=item_id):
                 self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup[item_id], evidence), items)
 
+    def test_which_lines_call_their_item_by_a_longer_name_with_a_word_of_relation_in_front(self):
+        for item, longer, waits, kept in (
+                # The longer name describes the item: the line says so as the name does, in one phrase, and does not deny it.
+                ("Curtain", "Made to measure curtain", ("Curtain made to measure", "Curtain for stage, made-to-measure", "Curtain\uff08made to measure\uff09", "[ Curtain ] - In grey, made to measure",
+                                                         "Curtain made to measure without lining"),
+                 ("Curtain, not made to measure", "Curtain, to measure, made in one piece", "Curtain isn't made to measure")),
+                ("Banner", "Ready to hang banner", ("Banner for entrance, ready to hang",), ("Banner, ready for use, to hang at 3m",)),
+                ("Banner on stand", "Ready to hang banner on stand", ("Banner on stand, ready to hang",), ()),
+                # It is a thing for the item: the line names that only right behind the item.
+                ("Bar stool", "Cushion for bar stool", ("Bar stool cushion", "White bar stool cushion grey 40cm", "Bar stool cushions for lounge", "[ Bar stool ] - Bar stool cushion", "Bar stool cushion\uff0cgrey"),
+                 ("Bar stool, no cushion", "Bar stool\uff0cno cushion", "Bar stool, cushion included", "Bar stool, white cushion", "[ Bar stool ] - White cushion", "Bar stool c/w cushion", "Bar stool w/ cushion",
+                  "Bar stool including cushion", "Bar stool excluding cushion", "White cushion bar stool", "Bar stool, cushion to one side", "Bar stool cushion mounted")),
+                ("Bar stool", "Cushion for high bar stool", ("High bar stool cushion",), ("High bar stool, no cushion",)),
+                ("Bar stool", "Cushion with zip for bar stool", (), ("Bar stool, cushion with zip", "Bar stool, no cushion with zip")),
+                ("Bar stool", "Cushion for bar stool and table", (), ("Bar stool and table, no cushion",)),
+                ("Bar stool on base", "Cap for bar stool on base", ("Bar stool on base cap",), ("Bar stool on base, no cap",)),
+                ("Counter, curved, 2m", "Skirting to counter, curved, 2m", ("Counter, curved, 2m skirting",), ("Counter, curved, 2m, skirting by others",)),
+                ("Counter", "Laminate finish to counter top", (), ("Counter, no laminate to top", "Counter, white laminate to top")),
+                ("Partition wall", "Laminate finish to partition wall", ("Partition wall laminate finish",), ("White laminate partition wall",))):
+            lookup = s.pricing_catalog_runtime_lookup({"items": [listed("item", item, "nos", object_families=["own_label"]), listed("longer", longer, "nos", object_families=["another_label"]),
+                                                                 listed("third", f"Zip for {longer.lower()}", "nos", object_families=["third_label"])]})
+            evidence = quote_engine.CatalogEvidence(list(lookup.values()))
+            for words, offered in (*((words, ["item", "longer"]) for words in waits), *((words, []) for words in kept)):
+                with self.subTest(longer=longer, words=words):
+                    self.assertFalse(quote_engine.catalog_line_contradicts_item(words, lookup["item"], catalog_items=evidence))
+                    self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup["item"], evidence), offered)
+
     def test_which_lines_say_their_own_item_is_not_there(self):
         lookup = s.pricing_catalog_runtime_lookup({"items": [
             listed("gazebo", "nos gazebo", "nos"), listed("sign", "No smoking sign", "nos"), listed("counter", "Curved counter, 2m", "nos", object_families=["curved_counter"]),
@@ -892,9 +936,14 @@ class LeftOpenTest(unittest.TestCase):
         evidence = quote_engine.CatalogEvidence(list(lookup.values()))
         for item_id, denied, kept in (
                 ("gazebo", ("No gazebo", "Not a gazebo", "[ nos gazebo ] - Without any gazebos", "[ nos gazebo ] - This isn't a gazebo", "White, no gazebo for stage", "No gazebo required",
-                            "[ nos gazebo ] - Not included", "Gazebos (not required)", "White gazebo by others", "Gazebo excluded from scope"),
+                            "[ nos gazebo ] - Not included", "Gazebos (not required)", "White gazebo by others", "Gazebo excluded from scope",
+                            # Where the phrase ends, and only the phrase that names the item counts.
+                            "Gazebo by others - see plan", "Gazebo not included. White.", "Lights over stage, gazebo not included", "For stage: gazebo by others", "For stage - gazebo not included", "No gazebo: open corner", "Gazebo excluded:",
+                            # The marks of a Chinese keyboard.
+                            "Gazebo\uff08by others\uff09", "Gazebo\uff0cby others", "Gazebo\uff1aby others", "No gazebo\uff0cwhite", "Gazebo not included\u3002White", "\u3010Gazebo\u3011not required"),
                  # Something else is denied, or "no" counts.
                  ("Gazebo, no gazebo weights", "Gazebo, not in white", "Gazebo, not only a gazebo", "Gazebo, sides not included", "Gazebo with sides by others", "Gazebo, excluded sides",
+                  "Gazebo (excluded: transport)", "[ nos gazebo ] - Excluded: delivery", "Gazebo - not included: sides", "Gazebo\uff08not required\uff1alighting\uff09",  # Behind the colon stands what is left out.
                   "Gazebo, cover for gazebo not included", "Gazebo weights not included", "Gazebo printed by others", "2 no gazebo", "No. gazebo")),
                 # A "no" or a comma in the item's own name says nothing.
                 ("sign", ("No smoking sign not included", "[ No smoking sign ] - Not a no smoking sign"), ("No smoking sign", "[ No smoking sign ] - No smoking sign, A4", '[ No smoking sign ] - "No smoking" in red')),

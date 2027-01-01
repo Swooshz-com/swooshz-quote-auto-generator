@@ -616,7 +616,9 @@ A line whose words leave open whether it is the item the analysis names has no i
 item or a thing for it ("Labour for removal of carpet tile", "Supply of carpet tile"), part of a longer listed name ("LED TV on
 stand" or "LED TV w/o stand" where "LED TV" and "LED TV on mobile floor stand" are listed) or all of it in another order
 ("Curtain, made to measure" beside "Made to measure curtain"), another listed item's name in its own script, or that the item
-itself is not there ("Not a gazebo", "Gazebo not included"; not "Gazebo, no sides").
+itself is not there ("Not a gazebo", "Gazebo not included", "Gazebo by others"; not "Gazebo, no sides"). Such a line keeps its
+words as written. A line that only names a part of its item keeps the item and its price, also where the part is listed ("Bar
+stool, no cushion" beside "Cushion for bar stool").
 If the price list changes after the analysis, a line keeps its own item: the one with the same section, name and remarks, sold
 in the same unit, at that item's price now. Every word of them counts; only capitals and runs of spaces are read alike. An edit
 of another item, or another item of the same name, changes nothing for it. The line is priced later if that item is gone, or if

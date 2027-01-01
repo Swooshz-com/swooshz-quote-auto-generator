@@ -446,7 +446,7 @@ synthetic file); otherwise record NOT RUN.
 | Line | Do | Expect | Who | Width | Eye | Controls |
 | --- | --- | --- | --- | --- | --- | --- |
 | RU-01 | Try to analyse or generate without reference images (AN-01, and the analysis request with no images). | Refused in the app ("Add at least one reference file before starting analysis." or "Please drop at least one reference file before analysis."); the server's answer is "Please upload reference images first so I can analyze the design and prepare the quote." No quote comes from text alone. | B | D | | `#sideNextButton` |
-| RU-02 | Search the app, the Excel and the PDF of a run quote for `m2`, m with a raised 2, `sq m`, and a number with `square metres`. | None but in an item's own name or words staff typed; square metres read `sqm`. | B | D | | |
+| RU-02 | Search the app, the Excel and the PDF of a run quote for `m2`, m with a raised 2, `sq m`, and a number with `square metres`. | None but in an item's own name or words staff typed, and a number with `square metres` in a line Re wrote; square metres read `sqm`. | B | D | | |
 | RU-03 | Search the Excel and PDF for cost, markup, supplier notes or internal remarks, also a remark in the pricing reference that speaks of prices (PR-06). | None of them; only quoted prices, tax and totals. | B | D | | |
 | RU-04 | Put `=1+1`, `+1`, `-1` and `@SUM(1)` in Client name, Quotation Title, Payment terms, Standard notes, a template label and (`$`, through Re) a line's text. | Each shows as plain text in the app, the Excel and the PDF; no Excel cell holds them as a formula. | B | D | | |
 | RU-05 | Generate a quote. | Only the Excel is made unless View PDF is pressed (XP-08). | B | D | | |
