@@ -81,7 +81,8 @@ function load(name) {
 }
 ["HeldOutput", "outputRowsToLineItems", "normalizeLineItem", "revisedQuoteRowForApply", "copiedCatalogueMatches", "QuoteSaveConflict", "buildLineItemNormalizePayload", "captureOriginalAnalysisSnapshot",
   "settlePricingSelection", "resetPricesNotGiven", "transitionGenerationContext", "basisGroupsAsShown", "copiedAnalysis", "copiedQuotePricingRow", "forgetConfirmedCopiedMatches",
-  "resetOutputDraft", "resetQuoteBasisToOriginal", "outputRowsAlignedToBasis", "effectiveOutputUnitPrice", "applyBasisTag"].forEach(load);
+  "resetOutputDraft", "resetQuoteBasisToOriginal", "outputRowsAlignedToBasis", "effectiveOutputUnitPrice", "applyBasisTag",
+  "renderQuoteBasisMessage", "basisOutputLineCount", "includedBasisOutputRows", "unresolvedConfirmLines"].forEach(load);
 vm.runInContext(`
   const say = (row) => ({ id: row.source_basis_line_id, quantity: row.quantity, unit: row.unit, price: row.pricing_authority?.variant || "", words: row.description });
   // The quote as it is when Confirm is pressed: Output held these rows, staff deleted some, then changed a line.
@@ -211,6 +212,17 @@ vm.runInContext(`
     const kept = outputRowsAlignedToBasis(rows.map(normalizeOutputRow)).map((row) => [row.source_basis_line_id, row.quantity, row.description]);
     outputRowSectionMatchesBasis = sameGroup;
     return { kept, compared };
+  });
+  // One saved line: how the card shows it and what it counts, whether Confirm waits for it, and the rows Output is built with.
+  result.read = (input.read || []).map((line) => {
+    Object.assign(state, { basisConfirmed: false, heldOutput: null, outputRows: [], lineItems: [], quoteBasisSections: [{ id: "floors", title: "Floors", lines: [line] }] });
+    const ids = (rows) => rows.map((row) => row.source_basis_line_id);
+    const row = normalizeOutputRow({ section: "Floors", description: line.text, quantity: line.quantity, unit: line.unit, source_basis_line_id: line.id });
+    return {
+      shown: basisGroupsAsShown(basisSections()).flatMap(({ sections }) => sections.flatMap((section) => section.lines.map(({ tag, text }) => [tag, text]))),
+      card_count: Number(renderQuoteBasisMessage().split("</strong> output line")[0].split("<strong>").at(-1)), count: basisOutputLineCount(),
+      waits: unresolvedConfirmLines().length, rows: ids(outputRowsAlignedToBasis([row])), made: ids(outputRowsAlignedToBasis([])), missing: ids(includedBasisOutputRows()),
+    };
   });
   // The rows Reset Draft on Output leaves.
   result.resets = result.copies.then(async () => {

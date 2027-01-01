@@ -20,19 +20,21 @@ const asClient = (address) => ({
 });
 
 // parts: what a test hands in besides, such as its own wait.
-// settings: { command: "run"|"clean", baseUrl, work, env, address, steps?, list?, cap? }. Each "work" folder is an OK of its own.
-export async function drive({ command, baseUrl, work, env, address, steps, list, cap = 1 }, print = console.log, parts = {}) {
+// settings: { command: "run"|"clean", baseUrl, work, env, address, steps?, list?, cap?, designFile?, helperOn?, page? }. Each
+// "work" folder is an OK of its own. helperOn: what the release's settings say of the 3D helper. page: the page file served,
+// where that is not the one on disk.
+export async function drive({ command, baseUrl, work, env, address, steps, list, cap = 1, designFile, helperOn = true, page = path.join(root, "webapp/static/app.js") }, print = console.log, parts = {}) {
   const now = new Date(Math.floor(Date.now() / 1000) * 1000);
   const stamp = (at) => at.toISOString().replace(".000Z", "Z");
   const ok = { schema: "sqag-live-run-ok/v1", record: "12345", release_commit: RELEASE, host: new URL(baseUrl).host, roles: "admin+staff", ai_cap_usd: cap, high_quality: false, expires_at: stamp(new Date(now.getTime() + 3600000)) };
   const file = path.join(work, "ok.json");
   fs.writeFileSync(file, JSON.stringify(ok));
   const line = `LIVE-RUN-OK v1 release=${RELEASE} host=server-ip:${new URL(baseUrl).port} roles=admin+staff ai_cap_usd=${cap} high_quality=no expires=${ok.expires_at}`;
-  const argv = command === "clean" ? ["clean", "--run", list] : ["run", "--ok", file, ...(steps ? ["--steps", steps] : [])];
+  const argv = command === "clean" ? ["clean", "--run", list] : ["run", "--ok", file, ...(steps ? ["--steps", steps] : []), ...(designFile ? ["--design-file", designFile] : [])];
   return liveFeatureRun([...argv, "--allow-loopback-http"], {
     ...parts, env: { ...env }, chromium: asClient(address), print, logs: path.join(work, "live-run"), ledgers: path.join(work, "ledgers"),
     readComment: async () => ({ id: 12345, author_association: "MEMBER", created_at: stamp(now), body: `Made up.\n\n${line}\n` }),
-    releaseFiles: { requireReviewed: async () => "release", appHash: async () => createHash("sha256").update(fs.readFileSync(path.join(root, "webapp/static/app.js"))).digest("hex") },
+    releaseFiles: { requireReviewed: async () => "release", appHash: async () => createHash("sha256").update(fs.readFileSync(page)).digest("hex"), helperIsOn: async () => helperOn },
   });
 }
 
