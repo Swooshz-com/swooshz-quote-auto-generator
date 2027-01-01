@@ -1114,11 +1114,11 @@ the owner-approved CI lane.
   tick that sets Output aside on a confirmed quote: that one may save it whole,
   once. On a reopened quote the byte budgets are its own sizes plus an allowance
   read from its own lines and Output rows (what a tick writes on a line, in the
-  basis text and in the browser copy's restore key, a line's entry in the save, a
-  row's price checks, a second one where the row no longer has the words its price
-  was given for), never as large as the quote, so one extra copy fails whatever its
-  size; the job confirms its quote, measures what the ticks wrote and what the price
-  checks cost, and makes the page check every price once more, which must fail.
+  basis text and in the browser copy's restore key, a line's entry in the save, and in
+  a whole-quote save a row's price checks, a second one where the row no longer has
+  the words its price was given for), never as large as the quote, so one extra copy fails whatever its
+  size; the job confirms its quote, measures what the ticks wrote, holds a
+  click to no price check, and makes a click check them for Output's hidden buttons, which must fail.
   Serialised bytes, text encoding, long frames and
   input-to-paint have budgets. The build before this check was added fails it.
   The quote is then grown, reopened from the dashboard and probed as Pass A

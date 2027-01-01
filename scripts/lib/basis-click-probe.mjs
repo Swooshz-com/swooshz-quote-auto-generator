@@ -110,8 +110,8 @@ export const SMALL_CALLS_BYTES = 2 * 1024;
 // A quote opens before its pictures (#429). Settles once the page has them, or could not read them: it renders once more then.
 // An app from before that opens a quote with its pictures.
 export const picturesHere = (page) => page.waitForFunction(() => !draftFileContents.picturesAreComing?.(), null, { timeout: 60000 });
-// A click checks each priced Output row four times: twice for the Excel button and twice for the PDF button. A
-// whole-quote save does too, for the dashboard's totals; a line save checks none.
+// A whole-quote save checks each priced Output row four times, for the dashboard's totals. A click and a line save check none:
+// until #445 row 87 a click did too, for Output's Excel and PDF buttons, which are hidden on Quote Basis.
 export const PRICE_CHECKS = 4;
 // What the browser copy holds besides the draft and the restore key (ledger revisions, ids): 920 to 2,270.
 export const COPY_EXTRA_BYTES = 8 * 1024;
@@ -129,7 +129,7 @@ const BASIS_TEXTS_PER_SAVE = 4;
 export const ticksInDraft = (sizes) => sizes.line_flags_bytes + sizes.row_marks_bytes + sizes.basis_flags_bytes;
 export const ticksInBrowserCopy = (sizes) => ticksInDraft(sizes) + sizes.restored_ticks_bytes;
 const copyAndTexts = (sizes) => SMALL_CALLS_BYTES + ticksInBrowserCopy(sizes) + BASIS_TEXTS_PER_CLICK * sizes.basis_flags_bytes;
-const clickAllowance = (sizes) => copyAndTexts(sizes) + sizes.line_flags_bytes + PRICE_CHECKS * sizes.price_check_bytes;
+const clickAllowance = (sizes) => copyAndTexts(sizes) + sizes.line_flags_bytes;
 const idleAllowance = (sizes) => SMALL_CALLS_BYTES + sizes.line_flags_bytes;
 const lineSaveAllowance = (sizes) => copyAndTexts(sizes) + sizes.line_request_bytes;
 const quoteSaveAllowance = (sizes) => SMALL_CALLS_BYTES + DRAFT_SERIALISATIONS_PER_SAVE * ticksInDraft(sizes) + ticksInBrowserCopy(sizes)
@@ -447,13 +447,11 @@ export async function probeOpenQuote(page, { quotePosts, facts, check, draftLimi
   await installClickProbe(page);
   const judge = async (sample, posts) => {
     if (!sample.outputSetAside) return judgeClickCounts(sample, posts, budget, check);
-    const checked = sizes.price_check_bytes;
     sizes = await measureQuoteSizes(page);
     judgeQuoteSizes(sizes, draftLimit, check);
     budget = quoteClickBudget(sizes);
     facts.after_output_set_aside = { ...sizes, budget };
-    // The click clears Output before it checks a price; only clicks before it in the same sample checked those rows.
-    return judgeClickCounts(sample, posts, quoteClickBudget({ ...sizes, price_check_bytes: sample.clicks > 1 ? checked : 0 }), check);
+    return judgeClickCounts(sample, posts, budget, check);
   };
   const measure = async (options) => clickFacts(await measureClicks(page, { ...options, quotePosts, judge }));
   for (const group of ["Matched", "Review", "Unmatched"]) {
