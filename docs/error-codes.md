@@ -144,8 +144,8 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Start Analysis, any save of a large quote | A picture or PDF could not be read; the message names it and asks for another format, or for a PDF without a password | Message only (a PDF got the general words) | FILE_UNREADABLE |
 | Quote Basis | Confirm when no analysis has given the quote a basis | Message only (asked for decisions on rows that are not there) | NEEDS_INPUT |
 | Upload | Start Analysis or Next pressed with something missing: a pricing reference, a currency or an exchange rate | Message only | NEEDS_INPUT |
-| Start Analysis, Excel, PDF, any save (server only: the page does not take 3D files yet) | A file of another type; one named as a PDF or picture that is none (it is named, as damaged); a second 3D file, one over 128 MiB, or one with which the files are too many or too large together; one that is not saved with the quote; one that could not be read | Unmapped (the file was left out without a word) | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED, DESIGN_REQUIRED, FILE_UNREADABLE |
-| Start Analysis (server only: the page does not take 3D files yet) | The analysis could not read the quote's 3D file, so it ended before the AI was asked: the file is damaged, too large, too complex or shows nothing (FILE_UNREADABLE, UPLOAD_LIMIT_EXCEEDED); the 3D converter is busy or failed (CAPACITY_UNAVAILABLE) or is not set up (UNSUPPORTED_MEDIA); a design package has no pictures and there is none beside it, or the quote no longer holds the file (DESIGN_REQUIRED). For a `.glb` on its own the message also says that a picture or PDF of the booth is enough | Unmapped (such an analysis was refused) | FILE_UNREADABLE, UPLOAD_LIMIT_EXCEEDED, CAPACITY_UNAVAILABLE, UNSUPPORTED_MEDIA, DESIGN_REQUIRED, with a reference |
+| Start Analysis, Excel, PDF, any save | A file of another type; one named as a PDF or picture that is none (it is named, as damaged); a second 3D file, one over 128 MiB, or one with which the files are too many or too large together; one that is not saved with the quote; one that could not be read | Unmapped (the file was left out without a word) | UNSUPPORTED_MEDIA, UPLOAD_LIMIT_EXCEEDED, DESIGN_REQUIRED, FILE_UNREADABLE |
+| Start Analysis | The analysis could not read the quote's 3D file, so it ended before the AI was asked: the file is damaged, too large, too complex or shows nothing (FILE_UNREADABLE, UPLOAD_LIMIT_EXCEEDED); the 3D converter is busy or failed (CAPACITY_UNAVAILABLE) or is not set up (UNSUPPORTED_MEDIA); a design package has no pictures and there is none beside it, or the quote no longer holds the file (DESIGN_REQUIRED). For a `.glb` on its own the message also says that a picture or PDF of the booth is enough | Unmapped (such an analysis was refused) | FILE_UNREADABLE, UPLOAD_LIMIT_EXCEEDED, CAPACITY_UNAVAILABLE, UNSUPPORTED_MEDIA, DESIGN_REQUIRED, with a reference |
 | Start Analysis | AI failed, unusable answer, reading limit, or its activity record would be refused | Message only | ANALYSIS_FAILED, UPLOAD_LIMIT_EXCEEDED, CAPACITY_UNAVAILABLE |
 | Start Analysis | The analysis's status could not be read, so it is kept and may still be running | Message only | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
 | Quote Basis | Confirm refused, by the page or the server: lines to decide, a question without an answer, a quantity missing, no lines, a price choice that could not be saved, changed price, refused old price, typed prices in another currency | Message only | NEEDS_INPUT, BASIS_STALE |
@@ -238,7 +238,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `A quote in another tab was deleted, or you can no longer open it. Its last changes may not be saved and may be lost.` | 1 | A question before logging out |
 | `AI analysis failed. ...` | 1 | Its code is added where it is shown |
 | `AI failed` | 1 | A title, step state or short label; the message beside it has the code |
-| `Add JPG, PNG, WebP or PDF files only.` | 1 | Its code is added where it is shown |
+| `Add JPG, PNG, WebP, PDF or 3D files (.blend, .fbx, .3ds, .obj, .glb, .zip) only.` | 1 | Its code is added where it is shown |
 | `Any files or logo you added, replaced or removed may not be saved yet, because the files already saved with this quote could not be read. Your other changes are saved. Keep this page open and try again.` | 1 | Its code is added where it is shown |
 | `Built in, so it cannot be changed. Copy it to make your own.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Cannot delete "..."` | 1 | A title, step state or short label; the message beside it has the code |
@@ -246,9 +246,9 @@ state beside a message that has its code, or a text whose code is added where it
 | `Default pricing references cannot be deleted.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Excel stopped` | 1 | A title, step state or short label; the message beside it has the code |
 | `Failed. Please try again. Contact support if this keeps happening.` | 1 | Its code is added where it is shown |
+| `Files from this saved quote are unavailable in this browser. Upload the reference files again before re-analysing.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Hidden (does not print)` | 1 | Information; nothing failed |
 | `I could not use that question any more. Please send the full change in one message.` | 1 | Its code is added where it is shown |
-| `Images from this saved quote are unavailable in this browser. Upload the reference images again before re-analysing.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Import error` | 1 | A title, step state or short label; the message beside it has the code |
 | `It is also too long for this browser to keep: refreshing or closing this page loses it.` | 1 | Its code is added where it is shown |
 | `It may still be running. Press Re on that line to check it again. This does not send your message again. If you change or leave this quote first, the reply is not used.` | 1 | Its code is added where it is shown |
@@ -267,7 +267,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `PDF unavailable` | 2 | A title, step state or short label; the message beside it has the code |
 | `Pricing reference unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `Quote context could not be verified. This report will be submitted without an automatic link.` | 1 | Information; nothing failed |
-| `Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files, or split a very long quote into two, and try again.` | 1 | Its code is added where it is shown |
+| `Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, a 3D file up to 128 MiB, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files, or split a very long quote into two, and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved because there were too many requests. Wait a moment and try again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved with a verified acknowledgement. Reopen the saved quote before trying again.` | 1 | Its code is added where it is shown |
 | `Quote could not be saved. ...` | 1 | Its code is added where it is shown |
@@ -279,7 +279,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Quote could not be saved. Please try again before generating the quote.` | 1 | Its code is added where it is shown |
 | `Quote templates are not available on this server.` | 1 | Information; nothing failed |
 | `Quote templates could not be loaded.` | 1 | A title, step state or short label; the message beside it has the code |
-| `Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis.` | 1 | Why a button is off, or what to do next; nothing was tried |
+| `Reference files from this quote are unavailable in this browser. Upload the reference files again before starting analysis.` | 1 | Why a button is off, or what to do next; nothing was tried |
 | `Reference price could not be confirmed. ...` | 1 | Its code is added where it is shown |
 | `Reference price could not be confirmed. Reopen the saved quote before trying again.` | 1 | Its code is added where it is shown |
 | `Reference price could not be confirmed. Review this row before exporting.` | 1 | Its code is added where it is shown |

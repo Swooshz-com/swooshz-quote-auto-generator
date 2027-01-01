@@ -193,7 +193,7 @@ try {
   page.off("request", noteSave);
   await page.evaluate(() => { removeImageAt(1); removeImageAt(0); });
   // #443: a GIF is refused at Upload, by the picker and by drag and drop, with what to add instead.
-  const typeMessage = "Add JPG, PNG, WebP or PDF files only.";
+  const typeMessage = "Add JPG, PNG, WebP, PDF or 3D files (.blend, .fbx, .3ds, .obj, .glb, .zip) only.";
   const gif = { name: "synthetic.gif", mimeType: "image/gif", buffer: Buffer.from("GIF89a synthetic") };
   await page.evaluate(() => setImageUploadStatus(""));
   await fileInput.setInputFiles(gif);

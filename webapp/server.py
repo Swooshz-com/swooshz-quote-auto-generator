@@ -307,7 +307,7 @@ DEFAULT_LOG_ROOT = PROJECT_ROOT / "_logs" / "app"
 DEFAULT_TAX_LABEL = "GST"
 DEFAULT_TAX_RATE = 0.09
 DEFAULT_CURRENCY_LABEL = "SGD"
-MISSING_IMAGES_MESSAGE = "Please upload reference images first so I can analyze the design and prepare the quote."
+MISSING_IMAGES_MESSAGE = "Please upload the booth render images or a 3D design first so I can analyze the design and prepare the quote."
 MAX_REQUEST_BYTES = 24 * 1024 * 1024
 MAX_PDF_BYTES = 48 * 1024 * 1024
 # Uploaded reference images share the PDF ceiling; the AI only ever receives a

@@ -119,7 +119,9 @@ file is sent to the server once. Every answer lists it without its contents and 
 the quote, or in the quote it is a copy of when this person may open that one, checks the stored
 bytes against their recorded checksum and saves them again. A key that names no such file refuses
 the whole save. An Excel and a PDF take only its size and checksum. A Re needs nothing of it: its
-page names each file by name and type alone. The page does not take 3D files yet.
+page names each file by name and type alone. The page
+keeps such a file in its list as the server described it (`isHeldDesign` in `app.js`): a save, an
+analysis and the first save of a copy name it by its key.
 
 A file a request names by its key is what the quote recorded, not what the page calls it
 (`payload_with_saved_pictures`): a PDF saved without a type is read as the PDF it is. The analysis job
@@ -136,7 +138,8 @@ added, within the same limits (8 pictures, 128 MiB). While the helper works on a
 it, the job's status has `stage: "reading_3d_file"`. The answer has `design_model`
 (`model_intake.design_model`): what the file says about the booth and each quote line, by the line's id. The
 page keeps it as one finding with the id `design-model`, which no later analysis reads. Each reading writes
-one `design_file_read` log event with its kind, time and outcome, and nothing of the file.
+one `design_file_read` log event with its kind, time and outcome, and nothing of the file; none when storage
+fails while the file is loaded.
 
 ## Quote Basis confirmation
 

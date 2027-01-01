@@ -1,7 +1,7 @@
 {
  "draft: missing images: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload the booth render images or a 3D design first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
  ],
  "draft: missing details: start": [
   202,
@@ -33,7 +33,7 @@
  ],
  "basis chat: missing images: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload the booth render images or a 3D design first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
  ],
  "normalize: drafted rows priced": [
   200,
@@ -93,15 +93,15 @@
  ],
  "draft: missing images and details: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload the booth render images or a 3D design first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
  ],
  "basis chat: missing images and details: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload the booth render images or a 3D design first so I can analyze the design and prepare the quote.\"\n  ],\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
  ],
  "generate: missing images and profile: start": [
   400,
-  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload reference images first so I can analyze the design and prepare the quote.\"\n  ],\n  \"generation_run_id\": \"run-00000000000000000000004b\",\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
+  "{\n  \"status\": \"blocked\",\n  \"errors\": [\n    \"Please upload the booth render images or a 3D design first so I can analyze the design and prepare the quote.\"\n  ],\n  \"generation_run_id\": \"run-00000000000000000000004b\",\n  \"error_code\": \"DESIGN_REQUIRED\"\n}"
  ],
  "generate: missing details and profile: start": [
   400,

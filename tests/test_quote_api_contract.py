@@ -488,7 +488,7 @@ class QuoteApiContractTest(unittest.TestCase):
         for word in ("final quotation", "internal cost", "supplier"):
             self.assertIn(word, forbidden_list.lower())
             self.assertNotIn(word, (prefix + suffix).lower())
-        self.assertIn("Please upload the booth render images first so I can analyze the design and prepare the quote.", DOC)
+        self.assertIn("Please upload the booth render images or a 3D design first so I can analyze the design and prepare the quote.", DOC)
         self.assertIn("Contract proposal, not implemented", DOC)
 
     def test_money_partial_null_and_unresolved_semantics(self):
