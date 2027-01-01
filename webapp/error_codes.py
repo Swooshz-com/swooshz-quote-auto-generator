@@ -107,7 +107,6 @@ REASON_CODES = MappingProxyType({
     "profile_layout_unavailable": "PROFILE_UNAVAILABLE",
     "workspace_profile_missing_or_unavailable": "PROFILE_UNAVAILABLE",
     "object_draft_recovery_required": "RECOVERY_REQUIRED",
-    "basis_chat_reply_unusable": "ANALYSIS_FAILED",
 })
 
 # The code a failed job has when nothing more exact is known.

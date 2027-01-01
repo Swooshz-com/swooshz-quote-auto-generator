@@ -189,10 +189,18 @@ earlier operator turns count as stated; numbers that appear only in an
 assistant question never do. The record never reaches the job result, logs or
 browser storage, is dropped from memory after expiry, and ends with a restart.
 When the item changes, the proposed text is the whole new line: the old item's
-detail is never carried onto it. A refused reply fails once with
-`failure_code=basis_chat_reply_unusable`, a plain message and one reference;
-the `basis_chat_failed` log carries `failure_kind=model_output_invalid` and the
-refusing rule in `response_contract_reason`. Contract violations, cut-off and
+detail is never carried onto it.
+
+A reply the app refuses ends the job as completed, with a question back: Re says
+sorry, what is wrong and what to tell it (`REVISE_REFUSALS`), with one reference
+and `failure_code=basis_chat_reply_unusable` in the result. Where the size of a
+note is unclear, it quotes the words staff typed around each number. The
+`basis_chat_failed` log carries that reference, `failure_kind=model_output_invalid`
+and the refusing rule in `response_contract_reason`, never the words. The next
+message continues that job. The AI reads the refused message in `conversation`,
+but no server check counts its numbers. A refusal uses none of the 3 replies and
+gives an open question no more time. After 10 minutes, or on a changed row, the
+next message is simply a new one. Contract violations, cut-off and
 refused replies are not replayed; schema rejection by the provider is terminal.
 Transient transport errors keep the two same-route retries. Only Apply in the
 browser changes a row.

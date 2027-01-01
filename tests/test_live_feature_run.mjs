@@ -1454,7 +1454,7 @@ test("Re: what a model's words decide is not run and leaves the line as it was, 
   for (const [reply, end] of [
     [{ proposed: now }, another], [{ proposed: { ...good, unit: "nos" } }, another], [{ proposed: { ...good, quantity: "2" } }, another], [{ proposed: { ...good, tag: "Exclude" } }, another],
     [{ said: { kind: "clarification", code: "", unusable: false } }, "NotRun: the AI asked a question back"], [{ said: { kind: "answer", code: "", unusable: false } }, "NotRun: the AI answered without a change"],
-    [{ said: { kind: "error", code: "ANALYSIS_FAILED", unusable: true } }, "NotRun: the AI's reply could not be used"],
+    [{ said: { kind: "clarification", code: "", unusable: true } }, "NotRun: the AI's reply could not be used"],
     [{ said: { kind: "error", code: "ANALYSIS_FAILED", unusable: false } }, 'Error: Re gave an error in place of the AI\'s reply: "ANALYSIS_FAILED"'],
   ]) assert.deepEqual(await run(reply), [end, ["left"]], JSON.stringify(reply));
   const lost = "Error: the row does not have the words that Apply gave its line";
