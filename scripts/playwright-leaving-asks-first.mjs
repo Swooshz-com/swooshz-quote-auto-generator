@@ -22,6 +22,8 @@ const FINISH_THERE = "Finish or save it in that tab first.";
 const LEFT = "This new quote was left in another tab.";
 const EMPTY_NEXT = `${LEFT} To start an empty one, press Dashboard, then New Quote.`;
 const ANOTHER_NEXT = `${LEFT} Another new quote left the same way opens at the next New Quote.`;
+// The owner's words (INT-SQAG-202612300014).
+const CHANGES_ELSEWHERE = "This is the last saved version. Another tab holds changes to this quote that are not saved. Finish or save them there first.";
 const PICTURE_GONE = "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis.";
 const DASHBOARD = "#backToDashboardButton";
 const APP_NAME = "#topbarBrandButton";
@@ -133,6 +135,16 @@ async function leavingNewQuotes() {
   }
 }
 
+// Waits in `page` until the browser says tab `id` is open, or is not; not at all where it cannot tell. waitForFunction would
+// take the promise itself for a yes.
+const tabIsOpen = (page, id, open = true) => page.evaluate(async ([tabId, wanted]) => {
+  const until = Date.now() + 15000;
+  while (await window.openTabLock?.isHeld(tabId) === !wanted) {
+    if (Date.now() > until) throw new Error(`tab ${tabId} is still ${wanted ? "not " : ""}open after 15 s`);
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+  }
+}, [id, open]);
+
 // Closed as staff close a tab, so the page may write its copy first. Says which tab it was.
 const closeTab = async (page) => {
   const id = await page.evaluate(() => browserTabRecovery.id);
@@ -140,13 +152,8 @@ const closeTab = async (page) => {
   await page.close({ runBeforeUnload: true });
   await gone;
   // The browser lets go of the closed tab's lock a moment after the close event; until then its other windows take it for open.
-  await page.context().pages().find((other) => other.url().startsWith(run.server.baseUrl))?.evaluate(async (tabId) => {
-    const until = Date.now() + 15000;
-    while (await openTabLock.isHeld(tabId)) {
-      if (Date.now() > until) throw new Error("a closed tab still holds its lock after 15 s");
-      await new Promise((resolve) => { setTimeout(resolve, 5); });
-    }
-  }, id);
+  const other = page.context().pages().find((each) => each.url().startsWith(run.server.baseUrl));
+  if (other) await tabIsOpen(other, id, false);
   return id;
 };
 // A tab closed with a new quote still on Upload.
@@ -163,8 +170,8 @@ const opensLeftQuote = async (page) => {
   return { ...await work(page), said: await popup(page) };
 };
 
-// A tab seen a moment ago may be one that loads again, so New Quote leaves its quote for the next press (TAB_JUST_SEEN_MS in
-// app.js). Every tab but this one was last seen that much longer ago; newQuoteOpensTheOneAClosedTabLeft waits for real.
+// A tab seen a moment ago may be one that loads again, so New Quote waits until that much time has passed (TAB_JUST_SEEN_MS in
+// app.js). Every tab but this one was last seen that much longer ago; the first two checks of closedTabs press at once.
 const JUST_SEEN_MS = 5000;
 const sinceClosed = (page) => page.evaluate((ago) => {
   for (const key of Object.keys(localStorage)) {
@@ -323,7 +330,8 @@ async function lostPictures() {
 }
 
 async function closedTabs() {
-  // On no Dashboard, and its tab is gone: Logout says where it is, and New Quote opens it again, once.
+  // On no Dashboard, and its tab is gone: Logout says where it is, and New Quote opens it again, once, also right after the
+  // tab was closed.
   await testCase("newQuoteOpensTheOneAClosedTabLeft", async (page) => {
     const closed = await LogoutPage.otherWindow(run, page);
     const logout = new LogoutPage(page);
@@ -332,28 +340,24 @@ async function closedTabs() {
     const besideOpenTab = await opensLeftQuote(page);
     await leaveBy(page, DASHBOARD);
     await closeTab(closed);
-    const rightAway = await opensLeftQuote(page);
-    await leaveBy(page, DASHBOARD);
     const asked = await logout.press();
     await logout.cancel();
-    await page.waitForTimeout(JUST_SEEN_MS);
     const opened = await opensLeftQuote(page);
-    if (!holds(opened)) return { ok: false, detail: { besideOpenTab, rightAway, asked, opened } };
+    if (!holds(opened)) return { ok: false, detail: { besideOpenTab, asked, opened } };
     await leaveBy(page, DASHBOARD);
     await leaveAnyway(page);
     const after = await opensLeftQuote(page);
-    return { ok: isEmpty(besideOpenTab) && !besideOpenTab.said && isEmpty(rightAway) && !rightAway.said && logout.asks(asked, OTHER_TAB, `${FINISH_THERE} If that tab is closed, press New Quote on the Dashboard: it opens again.`)
-      && opened.said === EMPTY_NEXT && isEmpty(after) && !after.said, detail: { besideOpenTab, rightAway, asked, opened, after } };
+    return { ok: isEmpty(besideOpenTab) && !besideOpenTab.said && logout.asks(asked, OTHER_TAB, `${FINISH_THERE} If that tab is closed, press New Quote on the Dashboard: it opens again.`)
+      && opened.said === EMPTY_NEXT && isEmpty(after) && !after.said, detail: { besideOpenTab, asked, opened, after } };
   }, { expectedStarts: 0 });
 
-  // The line promises an empty quote only when no other one waits.
+  // The line promises an empty quote only when no other one waits, and what it says opens next does, also pressed at once.
   await testCase("twoClosedTabsOpenOneAfterTheOther", async (page) => {
     // Both are open before either is closed: a tab opened after the first one would take its quote over.
     const tabs = [await LogoutPage.otherWindow(run, page), await LogoutPage.otherWindow(run, page)];
     await newQuoteWithWork(tabs[0], "Made-up first booth");
     await newQuoteWithWork(tabs[1], "Made-up second booth");
     for (const tab of tabs) await closeTab(tab);
-    await sinceClosed(page);
     const seen = [];
     for (let press = 0; press < 3; press += 1) {
       seen.push(await opensLeftQuote(page));
@@ -436,23 +440,34 @@ async function closedTabs() {
   }, { expectedStarts: 0 });
 }
 
-// A browser without locks cannot tell a closed tab from a silent one, so New Quote starts an empty quote, nothing says that it
-// opens the left one, and the copy stays.
+// A browser without locks, or a page whose first script (tab-open.js) did not load, cannot tell a closed tab from a silent one:
+// New Quote starts an empty quote without a wait, nothing says that it opens the left one, and the copy stays.
 async function withoutLocks() {
-  await testCase("aBrowserWithoutLocksStartsAnEmptyQuote", async (page) => {
-    await page.context().addInitScript(() => Object.defineProperty(Navigator.prototype, "locks", { value: undefined }));
-    await page.reload();
-    await LogoutPage.booted(page);
-    const id = await leftInAClosedTab(page);
-    await sinceClosed(page);
-    const opened = await opensLeftQuote(page);
-    await leaveBy(page, DASHBOARD);
-    const logout = new LogoutPage(page);
-    const asked = await logout.press();
-    await logout.cancel();
-    const kept = await page.evaluate((tab) => localStorage.getItem(`swooshz_quote_session_v2:${tab}`) !== null, id);
-    return { ok: isEmpty(opened) && !opened.said && logout.asks(asked, OTHER_TAB, FINISH_THERE) && kept, detail: { opened, asked, kept } };
-  }, { expectedStarts: 0 });
+  for (const [name, without] of [
+    ["aBrowserWithoutLocksStartsAnEmptyQuote", (context) => context.addInitScript(() => Object.defineProperty(Navigator.prototype, "locks", { value: undefined }))],
+    ["aPageWithoutItsFirstScriptStartsAnEmptyQuote", (context) => context.route("**/static/tab-open.js*", (route) => route.abort())],
+  ]) {
+    await testCase(name, async (page) => {
+      await without(page.context());
+      await page.reload();
+      await LogoutPage.booted(page);
+      const id = await leftInAClosedTab(page);
+      // Every look at a closed tab by New Quote, and no wait of TAB_JUST_SEEN_MS.
+      await page.evaluate(() => {
+        window.waits = [];
+        const { setTimeout: start } = window;
+        window.setTimeout = (run, ms, ...rest) => { window.waits.push(ms); return start(run, ms, ...rest); };
+      });
+      const opened = await opensLeftQuote(page);
+      const waited = await page.evaluate(() => window.waits.filter((ms) => ms > 2500 && ms < 5500));
+      await leaveBy(page, DASHBOARD);
+      const logout = new LogoutPage(page);
+      const asked = await logout.press();
+      await logout.cancel();
+      const kept = await page.evaluate((tab) => localStorage.getItem(`swooshz_quote_session_v2:${tab}`) !== null, id);
+      return { ok: isEmpty(opened) && !opened.said && !waited.length && logout.asks(asked, OTHER_TAB, FINISH_THERE) && kept, detail: { opened, waited, asked, kept } };
+    }, { expectedStarts: 0 });
+  }
 }
 
 // Photos as a camera makes them, so the page is busy while it reads them.
@@ -490,6 +505,20 @@ const putToSleep = async (page) => {
   await paused;
   return async () => { await session.send("Debugger.resume"); await asleep; await session.send("Debugger.disable"); };
 };
+
+// A saved quote open in a window of its own, with a change there that the server never got.
+const changeNotSaved = async (page) => {
+  const first = await LogoutPage.otherWindow(run, page);
+  await newQuoteWithWork(first, "Synthetic saved details");
+  await savedOnUpload(first);
+  await first.waitForFunction(() => !recoveryRecordIsUnsaved(safeSessionJson()), null, { timeout: 15000 });
+  const id = await first.evaluate(() => state.quoteSessionId);
+  await first.route("**/api/quote-sessions*", (route) => (route.request().method() === "POST" ? route.abort() : route.continue()));
+  await first.locator("#knownDetails").fill("Synthetic changed details");
+  await first.waitForFunction(() => recoveryRecordIsUnsaved(safeSessionJson()), null, { timeout: 15000 });
+  return { first, id };
+};
+const stepMessageClosed = (page) => page.evaluate(() => stepMessagePopup.dismiss());
 
 // A window that cannot answer just then is open all the same: New Quote in another window starts an empty quote, and the
 // first window keeps its own, its picture included, also after a refresh.
@@ -543,24 +572,47 @@ async function openTabs() {
     await wake();
   });
 
-  // Modify quote beside a sleeping window is as beside any open one: the quote as it was saved, and the window keeps its change.
+  // Modify quote beside a sleeping window is as beside any open one: the quote as it was saved, with a line that says so, and the
+  // window keeps its change.
   await testCase("modifyQuoteLeavesASleepingWindowsChange", async (page) => {
-    const first = await LogoutPage.otherWindow(run, page);
-    await newQuoteWithWork(first, "Synthetic saved details");
-    await savedOnUpload(first);
-    await first.waitForFunction(() => !recoveryRecordIsUnsaved(safeSessionJson()), null, { timeout: 15000 });
-    const id = await first.evaluate(() => state.quoteSessionId);
-    await first.route("**/api/quote-sessions*", (route) => (route.request().method() === "POST" ? route.abort() : route.continue()));
-    await first.locator("#knownDetails").fill("Synthetic changed details");
-    await first.waitForFunction(() => recoveryRecordIsUnsaved(safeSessionJson()), null, { timeout: 15000 });
+    const { first, id } = await changeNotSaved(page);
     const wake = await putToSleep(first);
     await page.reload();
     await LogoutPage.booted(page);
     await run.openDashboardQuote(page, id);
-    const opened = await page.locator("#knownDetails").inputValue();
+    const opened = await page.locator("#knownDetails").inputValue(), said = await popup(page);
     await wake();
     const kept = await first.locator("#knownDetails").inputValue();
-    return { ok: opened === "Synthetic saved details" && kept === "Synthetic changed details", detail: { opened, kept, copies: await first.evaluate(() => Boolean(safeSessionJson())) } };
+    return { ok: opened === "Synthetic saved details" && said === CHANGES_ELSEWHERE && kept === "Synthetic changed details", detail: { opened, said, kept, copies: await first.evaluate(() => Boolean(safeSessionJson())) } };
+  }, { expectedStarts: 0 });
+
+  // The same beside a window that waits on the sign-in page with its change. Once its tab is closed there is no "there" to
+  // finish it in, so nothing says so, and Modify quote on the Dashboard brings the change over.
+  await testCase("modifyQuoteBesideTheSignInPageSaysSo", async (page) => {
+    const { first, id } = await changeNotSaved(page);
+    await page.context().clearCookies();
+    await first.reload();
+    const waits = await first.locator("#authPageTitle").innerText();
+    await signIn(page, run.server.baseUrl);
+    await LogoutPage.booted(page);
+    const seen = async () => ({ details: await page.locator("#knownDetails").inputValue(), said: await popup(page) });
+    await run.openDashboardQuote(page, id);
+    const beside = await seen();
+    await stepMessageClosed(page);
+    const tab = await page.evaluate(() => browserTabRecovery.otherTabCopies(() => true)[0].tabId);
+    await first.close();
+    await tabIsOpen(page, tab, false);
+    await sinceClosed(page);
+    // As "Reopen" does, from the quote itself.
+    await page.evaluate((quote) => modifyDashboardQuote(quote), id);
+    const closed = await seen();
+    await leaveBy(page, DASHBOARD);
+    await onDashboard(page);
+    await run.openDashboardQuote(page, id);
+    const brought = await seen();
+    return { ok: waits === "Sign in required" && beside.details === "Synthetic saved details" && beside.said === CHANGES_ELSEWHERE
+      && closed.details === "Synthetic saved details" && !closed.said && brought.details === "Synthetic changed details" && !brought.said,
+      detail: { waits, beside, closed, brought } };
   }, { expectedStarts: 0 });
 
   // The sign-in ended and the window waits on the sign-in page; the same person signs in again in the other one.
@@ -597,7 +649,114 @@ async function openTabs() {
       return { ok: opened.length === 1 && seen.filter((one) => isEmpty(one) && !one.said).length === 1, detail: { seen } };
     }, { expectedStarts: 0 });
   }
+  // The second window looked at the closed tab before the first one took its quote, and asks for it after: the tab was seen again
+  // meanwhile, so it starts an empty quote and does not load again for one that is gone.
+  await testCase("aPressThatLookedBeforeTheOtherTookItStartsEmpty", async (page) => {
+    const other = await LogoutPage.otherWindow(run, page);
+    await leftInAClosedTab(page);
+    await sinceClosed(page);
+    await other.evaluate(() => {
+      const claim = browserTabRecovery.claim.bind(browserTabRecovery);
+      browserTabRecovery.claim = async (...args) => {
+        await new Promise((resolve) => { window.goOnToClaim = resolve; });
+        return claim(...args);
+      };
+      window.samePage = true;
+    });
+    await other.locator("#newQuoteButton").click();
+    await other.waitForFunction(() => window.goOnToClaim, null, { timeout: 15000 });
+    const first = await opensLeftQuote(page);
+    await other.evaluate(() => window.goOnToClaim());
+    await LogoutPage.booted(other);
+    await other.waitForFunction(() => state.activeAppView === "quote", null, { timeout: 5000 }).catch(() => {});
+    const second = { ...await work(other), said: await popup(other), samePage: await other.evaluate(() => window.samePage === true) };
+    return { ok: holds(first) && first.said === EMPTY_NEXT && isEmpty(second) && !second.said && second.samePage, detail: { first, second } };
+  }, { expectedStarts: 0 });
   await withoutLocks();
+}
+
+// A tab opened with what another one's sessionStorage held, as the browser does for Duplicate, for a tab it brings back after a
+// crash, and for Reopen closed tab.
+const tabWith = async (page, entries, { onlyOpened = false } = {}) => {
+  const tab = await page.context().newPage();
+  tab.on("pageerror", (error) => run.pageErrors.push(error.message));
+  await tab.addInitScript((kept) => {
+    if (!window.sessionStorage.length) kept.forEach(([key, value]) => window.sessionStorage.setItem(key, value));
+  }, entries);
+  await tab.goto(run.server.baseUrl, onlyOpened ? { waitUntil: "commit" } : {});
+  if (!onlyOpened) await LogoutPage.booted(tab);
+  return tab;
+};
+const tabId = (page) => page.evaluate(() => browserTabRecovery.id);
+const sessionEntries = (page) => page.evaluate(() => Object.entries(sessionStorage));
+
+// Each tab writes a browser copy of its own, so none writes over another's (#209 row 99).
+async function copiedTabs() {
+  // The first page cannot answer that it is there: its lock does.
+  await testCase("aTabDuplicatedWhileItsPageIsSilentIsItsOwn", async (page) => {
+    const first = await LogoutPage.otherWindow(run, page);
+    await newQuoteWithWork(first);
+    await settled(first);
+    await first.waitForTimeout(500);
+    const [id, entries] = [await tabId(first), await sessionEntries(first)];
+    const wake = await putToSleep(first);
+    const copy = await tabWith(page, entries);
+    const opened = await work(copy);
+    const own = await tabId(copy);
+    await wake();
+    if (own === id) return { ok: false, detail: { id, own, opened } };
+    await newQuoteWithWork(copy, "Made-up booth of the copy");
+    await first.reload();
+    await LogoutPage.booted(first);
+    await copy.reload();
+    await LogoutPage.booted(copy);
+    const after = { first: await work(first), copy: await work(copy), ids: [await tabId(first), await tabId(copy)] };
+    return { ok: isEmpty(opened, "dashboard") && own !== id && holds(after.first) && holds(after.copy, "Made-up booth of the copy")
+      && after.ids[0] === id && after.ids[1] === own, detail: { id, own, opened, after } };
+  }, { expectedStarts: 0 });
+
+  // A tab the browser brings back is no copy: after a crash it still says that its page runs, a closed one that it ended. The
+  // lock of the page that went may still be held for a moment.
+  for (const [name, live] of [["aCrashedTabBroughtBackKeepsItsQuote", "1"], ["aClosedTabOpenedAgainKeepsItsQuote", "0"]]) {
+    await testCase(name, async (page) => {
+      const first = await LogoutPage.otherWindow(run, page);
+      await newQuoteWithWork(first);
+      await settled(first);
+      await first.waitForTimeout(500);
+      const id = await tabId(first);
+      const entries = (await sessionEntries(first)).map(([key, value]) => [key, key === "swooshz_tab_live_v1" ? live : value]);
+      await first.close();
+      const back = await tabWith(page, entries);
+      const seen = { ...await work(back), id: await tabId(back) };
+      return { ok: entries.some(([key]) => key === "swooshz_tab_live_v1") && holds(seen) && seen.id === id, detail: { id, seen } };
+    }, { expectedStarts: 0 });
+  }
+
+  // Duplicated while it is still loading: it has the lock that its copy waits for, and it is the copy that starts anew.
+  await testCase("aTabBroughtBackIsNotTheCopyOfItsCopy", async (page) => {
+    const first = await LogoutPage.otherWindow(run, page);
+    await newQuoteWithWork(first);
+    await settled(first);
+    await first.waitForTimeout(500);
+    const [id, entries] = [await tabId(first), await sessionEntries(first)];
+    await first.close();
+    const waiting = [];
+    const script = "**/static/app.js*";
+    await page.context().route(script, (route) => { waiting.push(route); });
+    const loading = async (count) => { for (let tries = 0; waiting.length < count && tries < 300; tries += 1) await page.waitForTimeout(50); };
+    const back = await tabWith(page, entries, { onlyOpened: true });
+    await loading(1);
+    await tabIsOpen(back, id);
+    const copy = await tabWith(page, entries, { onlyOpened: true });
+    await loading(2);
+    await waiting[0].continue();
+    await LogoutPage.booted(back);
+    await waiting[1].continue();
+    await LogoutPage.booted(copy);
+    await page.context().unroute(script);
+    const seen = { back: { ...await work(back), id: await tabId(back) }, copy: { ...await work(copy), id: await tabId(copy) } };
+    return { ok: holds(seen.back) && seen.back.id === id && isEmpty(seen.copy, "dashboard") && seen.copy.id !== id, detail: { id, seen } };
+  }, { expectedStarts: 0 });
 }
 
 const openRe = async (page, words = "make it red") => {
@@ -705,6 +864,80 @@ async function settingsEdits() {
     return { ok: changed && logout.asks(asked, OTHER_TAB, FINISH_THERE) && kept && alone.signedOut, detail: { changed, asked, kept, alone } };
   }, { expectedStarts: 0 });
 
+  // A window that is asleep cannot answer, so what it holds half done is known by its mark. Nothing half done: nothing is asked,
+  // also once the prices were saved or the file was read.
+  const silentWindow = (name, prepare, { asked: isAsked = true, calls = 0, reason = FINISH_THERE } = {}) => testCase(name, async (page) => {
+    const silent = await LogoutPage.otherWindow(run, page);
+    const logout = new LogoutPage(page);
+    await prepare(silent);
+    await silent.waitForTimeout(1200);
+    const wake = await putToSleep(silent);
+    try {
+      const asked = await logout.press();
+      return { ok: isAsked ? logout.asks(asked, OTHER_TAB, reason) : asked.signedOut, detail: { asked } };
+    } finally {
+      // Woken after a Logout, the window leaves for the Signed out page.
+      await wake().catch(() => {});
+    }
+  }, { expectedStarts: 0, expectedCalls: calls });
+  const pricesReady = (page) => page.waitForFunction(() => state.editingPricingReferenceId && state.pendingPricingReference?.items?.length && !pricingReferenceOperationBusy(), null, { timeout: 30000 });
+  await silentWindow("logoutAsksAboutUnsavedPricesInASleepingWindow", changePrices);
+  await silentWindow("logoutAsksAboutAnImportInASleepingWindow", async (page) => {
+    await page.locator("#settingsButton").click();
+    await pricesReady(page);
+    await page.locator("#pricingReferenceImportTab").click();
+    await page.locator("#pricingReferenceFile").setInputFiles({ name: "synthetic.csv", mimeType: "text/csv",
+      buffer: Buffer.from("section,description,unit_hint,internal_cost,markup_multiplier\nSynthetic AV,Synthetic display,nos,80,1.25") });
+    await page.waitForFunction(() => state.pendingPricingReference && !pricingReferenceOperationBusy(), null, { timeout: 60000 });
+  });
+  await silentWindow("logoutAsksAboutAFileASleepingWindowReads", async (page) => {
+    await newQuote(page);
+    await page.evaluate(() => { readImagesFromFiles = () => new Promise(() => {}); });
+    await upload(page);
+  });
+  await silentWindow("logoutAsksAboutAReMessageInASleepingWindow", async (page) => {
+    await cases.quoteReady(page);
+    await openRe(page);
+  }, { calls: 1, reason: /^Finish or save it in that tab first\./ });
+  await silentWindow("aSleepingWindowWithNothingHalfDoneIsNotNamed", async (page) => {
+    await page.locator("#settingsButton").click();
+    await pricesReady(page);
+  }, { asked: false });
+  await silentWindow("savedPricesInASleepingWindowAreNotNamed", async (page) => {
+    await changePrices(page);
+    // The run's own list is part of the app, which the server does not save over: its answer comes from here, after a while.
+    await page.route("**/api/settings/pricing-references", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await new Promise((resolve) => { setTimeout(resolve, 800); });
+      const { id, source, label } = await page.evaluate(() => ({ id: state.editingPricingReferenceId, source: state.editingPricingReferenceSource, label: elements.pricingReferenceName.value }));
+      return route.fulfill({ json: { status: "saved", pricing_reference: { id, source, label }, save_revision: "synthetic" } });
+    });
+    await page.locator("#pricingReferenceSaveButton").click();
+    await page.waitForFunction(() => state.pricingReferenceSavedNotice && !pricingReferenceOperationBusy() && !pricingReferenceShouldWarnBeforeUnload(), null, { timeout: 60000 });
+  }, { asked: false });
+  // Loaded again, the window holds nothing half done any more.
+  await silentWindow("aWindowLoadedAgainIsNotNamed", async (page) => {
+    page.on("dialog", (dialog) => { dialog.accept().catch(() => {}); });
+    await changePrices(page);
+    await page.waitForTimeout(700);
+    await page.reload();
+    await LogoutPage.booted(page);
+  }, { asked: false });
+
+  // A window that crashed leaves its mark behind, and what it held is gone with it.
+  await testCase("aCrashedWindowIsNotNamed", async (page) => {
+    const settings = await LogoutPage.otherWindow(run, page);
+    await changePrices(settings);
+    const marks = () => page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith("swooshz_tab_half_done_v1:")));
+    await settings.waitForTimeout(700);
+    const left = await marks();
+    await settings.close();
+    await page.evaluate((entries) => entries.forEach(([key, value]) => localStorage.setItem(key, value)), left);
+    await sinceClosed(page);
+    const asked = await new LogoutPage(page).press();
+    return { ok: left.length === 1 && asked.signedOut, detail: { left, asked } };
+  }, { expectedStarts: 0 });
+
   // Settings covers the top bar: no key acts on Logout behind it (#443 row 25), but voice control and screen readers still
   // press it there. Once agreed, the browser does not ask again.
   await testCase("logoutAsksAboutUnsavedPricesInItsOwnWindow", async (page) => {
@@ -754,7 +987,7 @@ async function bell() {
   }, { expectedStarts: 0 });
 }
 
-const PARTS = { newQuotes: leavingNewQuotes, closedTabs, lostPictures, openTabs, reMessages, settings: async () => { await settingsEdits(); await bell(); } };
+const PARTS = { newQuotes: leavingNewQuotes, closedTabs, lostPictures, openTabs, copiedTabs, reMessages, settings: async () => { await settingsEdits(); await bell(); } };
 try {
   const part = PARTS[process.argv[2]];
   if (!part) throw new Error("no such part: " + process.argv[2]);
