@@ -370,13 +370,13 @@ export class AppPage extends QuoteFlow {
   // What a line's quantity button says: a size with its unit, or Note.
   quantityLabel(line) { return this.#control(line, "[data-basis-quantity-edit]").innerText().then((words) => words.trim()); }
 
-  // Every open line ticked.
+  // Every open line ticked, one after another as staff do, with one wait for the save that takes them all.
   async tickAll() {
     for (let round = 0, line = await this.findLine("undecided"); line; line = await this.findLine("undecided")) {
       must((round += 1) < 150, "a line stays undecided however often it is ticked");
       await this.decide(line, true);
-      await this.idle();
     }
+    await this.idle();
   }
 
   // Every open line ticked, and every ticked line given a quantity, but one that says Note.

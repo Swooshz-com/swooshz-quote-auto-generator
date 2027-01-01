@@ -1181,6 +1181,24 @@ test("every step says what it saw, and a step with two lines says which of them 
   }
 });
 
+test("the wrong sign-ins use the form that is open: with a form opened for each, the run's third sign-in goes over the app's ten forms a minute", async () => {
+  const did = [];
+  const on = (name) => ({ count: async () => 1, fill: async () => {}, waitFor: async () => {}, click: async () => { did.push(name); } });
+  const page = { goto: async () => { did.push("opens the form"); }, getByLabel: on, getByText: on, getByRole: (role, { name }) => on(name) };
+  const app = { page, window: { baseUrl: BASE, seat: { email: mail("owner") } }, text: async () => `Could not sign in. The email or password is not right. Check both, then press Try again. If this keeps happening, contact support with reference ${did.length}.` };
+  const wrong = SIGNED_OUT_STEPS.find(({ lines }) => lines.includes("SI-02"));
+  assert.deepEqual(await wrong.run({}, app), { said_twice: "Could not sign in", back: "Try again" });
+  assert.deepEqual(did, ["Sign in", "Try again", "Sign in", "Try again"]);
+});
+
+test("open lines are ticked one after another, with one wait for the save that takes them all", async () => {
+  const did = [];
+  const open = [["a", 0], ["a", 1], ["b", 0]];
+  const app = Object.assign(Object.create(AppPage.prototype), { findLine: async () => open[0] ?? null, decide: async (line, yes) => { did.push([...open.shift(), yes]); }, idle: async () => { did.push("saved"); } });
+  await app.tickAll();
+  assert.deepEqual(did, [["a", 0, true], ["a", 1, true], ["b", 0, true], "saved"]);
+});
+
 test("a Duplicate refused by the request limit is tried again against the quote it copies, not the refused copy left on the page", async () => {
   const priced = [{ description: "Made up", shown: 12.5 }];
   let made = 0;
@@ -1449,6 +1467,10 @@ test("Re: what a model's words decide is not run and leaves the line as it was, 
 // The sheet of quoteShown's quote: the second row's words go on in the line below.
 const SHEET = { A14: "1.0", C14: "Structure", A16: "1.1", B16: "3 nos", C16: "Planted words", E16: "100.05", A19: "2.1", B19: "1 lot", C19: "Other words", E19: "Included", E22: "100.05", E24: "109.05" };
 
+// The line that the run gives an X, and what each remark of its price list starts with.
+const X_D = LIST_PRICES[4][1];
+const MARK = LIST_PRICES[0][5].split(" ")[0];
+
 test("a row of the Excel whose quantity or amount is another row's, and a line with an X that is still there, are faults", async () => {
   const run = async ({ places = {}, words = "", typed = OWN.quote, tagged = true } = {}) => {
     const app = quoteShown();
@@ -1460,8 +1482,8 @@ test("a row of the Excel whose quantity or amount is another row's, and a line w
   assert.equal((await run()).rows, 2);
   const swapped = /a row of the Excel does not have its own quantity and amount beside it: \{"rows":2,"astray":(1|2)\}/;
   for (const places of [{ E16: "Included", E19: "100.05" }, { B16: "1 lot", B19: "3 nos" }, { E16: "100.06" }, { E19: "0" }, { B16: "" }, { E16: "", E17: "100.05" }]) await assert.rejects(run({ places }), swapped, JSON.stringify(places));
-  await assert.rejects(run({ words: "TEST LED arm light" }), { message: "the line with an X is in the Excel" });
-  assert.equal((await run({ words: "TEST LED arm light", typed: FRESH })).rows, 2);
+  await assert.rejects(run({ words: X_D }), { message: "the line with an X is in the Excel" });
+  assert.equal((await run({ words: X_D, typed: FRESH })).rows, 2);
   // A run that could not make its own template has the workspace's, which may have no quantity.
   assert.equal((await run({ places: { B16: "", B19: "" }, tagged: false })).rows, 2);
 });
@@ -1493,7 +1515,7 @@ test("the workspace's own template can hold words of its own or leave a block ou
   assert.equal((await filesOf("XP-01")).end, "PASS");
   assert.equal((await filesOf("XP-01", { tagged: true, sheet: SHEET })).end, "PASS");
   for (const [words, part, fault] of [
-    ...["cost of storage", "internal_cost", "Supplier", "markup", "per m2", "24m2", "per m\u00b2", "per m \u00b2", "per m^2", "per sq m", "per sq.m.", "per square metre"].map((own) => [`${FORMULA_WORDS.join(" ")} ${own}`, "no word that a customer must not see", "Error: the Excel shows something a customer must not see"]),
+    ...["cost of storage", "internal_cost", "Supplier", "markup", "per m2", "24m2", "per m\u00b2", "per m \u00b2", "per m^2", "per sq m", "per sq.m.", "per square metre", "per square meter", "24 M2", "per SQ M", "per Square Metre"].map((own) => [`${FORMULA_WORDS.join(" ")} ${own}`, "no word that a customer must not see", "Error: the Excel shows something a customer must not see"]),
     [FORMULA_WORDS.slice(0, 2).join(" "), "each typed text as it was typed", "Error: the Excel does not show what was typed as it was typed: 2"],
   ]) {
     const { end, have } = await filesOf("XP-01", { words });
@@ -1504,7 +1526,7 @@ test("the workspace's own template can hold words of its own or leave a block ou
   // No template decides these: a fault, also beside a word that one does.
   const words = "cost";
   for (const [fault, end] of [[{ words: `cost ${LIST_PRICES[0][5]}` }, /^Error: the Excel shows something a customer must not see$/], [{ words, formula: "1+1" }, /^Error: typed words became a formula/], [{ words, stale: true }, /^Error: the Excel is not stored/],
-    [{ words: "cost TEST LED arm light", typed: OWN.quote }, /^Error: the line with an X is in the Excel/], [{ words: "cost test led arm light", typed: OWN.quote }, /^Error: the line with an X is in the Excel/], [{ words, box: true }, /^Error: a box of the app is open at its end/],
+    [{ words: `cost ${X_D}`, typed: OWN.quote }, /^Error: the line with an X is in the Excel/], [{ words: `cost ${X_D.toLowerCase()}`, typed: OWN.quote }, /^Error: the line with an X is in the Excel/], [{ words, box: true }, /^Error: a box of the app is open at its end/],
     [{ words, sheet: { ...SHEET, C16: "Planted" } }, /^Error: a row is missing from the Excel/], [{ words, sheet: { ...SHEET, E16: "" } }, /^Error: the Excel does not have each row's amount/]]) {
     assert.match((await filesOf("XP-01", fault)).end, end, JSON.stringify(fault));
   }
@@ -1538,14 +1560,36 @@ test("a default template may hold any words of the run's price list, and a remar
   for (const [, , , , , remark] of LIST_PRICES) assert.equal((await filesOf("XP-01", { words: `${all} ${remark}` })).end, "Error: the Excel shows something a customer must not see", remark);
   // Each PDF is read by Python, so all of them at once in one file.
   assert.equal((await filesOf("XP-02", { words: `${all} ${owns.join(" ")}` })).end, "PASS");
-  // In capitals, as a match term, and with letters of the cell beside it between its own, as a PDF can have them.
-  const seen = [LIST_PRICES[0][5], LIST_PRICES[0][5].toLowerCase(), "TESTREsMqmARK"];
-  await inTurns(seen, 3, async (words) => assert.equal((await filesOf("XP-02", { words: `${all} ${words}` })).end, "Error: the PDF shows something a customer must not see", words));
   // Square metres over two lines of the PDF.
   assert.equal((await filesOf("XP-02", { words: `${all} 24 sq\nm`, tagged: true })).end, "Error: the PDF shows something a customer must not see");
 });
 
-test("the look for a remark knows every form in which the app keeps it", async () => {
+test("ordinary words of a default template beside the run's own are no remark, no line with an X, no other unit and no cost", async () => {
+  const all = FORMULA_WORDS.join(" ");
+  // The run types "TEST terms" and "Test Team" itself; the heading stands beside or below them.
+  const rights = ["TEST terms Remarks", "TEST terms\nRemarks", "Test Team Remarks", "Test Team\nRemarks", "Items at the client's request are marked with *", "Late payment bears interest\nRemarks",
+    "Power for the latest LED arm lights", "We test LED arm light fittings on site", "Costa Rica pavilion on platform2"];
+  const wrong = [];
+  const look = async (line, right, more) => { const { end } = await filesOf(line, { words: `${all} ${right}`, ...more }); if (end !== "PASS") wrong.push([line, right, end]); };
+  for (const right of rights) await look("XP-01", right, { typed: OWN.quote });
+  // Each PDF is read by Python, so some at once.
+  await inTurns(rights, 3, (right) => look("XP-02", right));
+  assert.deepEqual(wrong, []);
+});
+
+test("a leaked remark is a fault in the Excel and the PDF as typed, in small letters, with _, among letters of the next cell and over two lines", async () => {
+  const cut = (text) => [text.slice(0, 6), text.slice(6, 7), text.slice(7)];
+  const leaks = [LIST_PRICES[0][5], LIST_PRICES.at(-1)[5]].flatMap((remark) => {
+    const [start, letter, rest] = cut(remark);
+    return [remark, remark.toLowerCase(), remark.toLowerCase().replaceAll(" ", "_"), `${start}s${letter}qm${rest}`, `${start}\n${letter}${rest}`];
+  });
+  for (const file of ["Excel", "PDF"]) {
+    // Each PDF is read by Python, so some at once.
+    await inTurns(leaks, 3, async (leak) => assert.equal((await filesOf(file === "Excel" ? "XP-01" : "XP-02", { words: `${FORMULA_WORDS.join(" ")} ${leak}` })).end, `Error: the ${file} shows something a customer must not see`, leak));
+  }
+});
+
+test("the looks for a remark and for the line with an X know every form in which the app keeps them", async () => {
   // The app's own save of the list, with its remarks and without: what only the first has comes from the remark.
   const code = "import json, sys; from webapp.server import sanitize_pricing_reference_item as save; print(json.dumps([[sorted({text for name in ('remarks', 'aliases', 'match_terms', 'object_families') for text in save(dict(row, remarks=remark), 0)[name]}) for remark in (row['remarks'], '')] for row in json.load(sys.stdin)]))";
   const rows = LIST_PRICES.map(([section, description, unit, cost, markup, remarks]) => ({ section, description, unit_hint: unit, internal_cost: cost, markup_multiplier: markup, remarks }));
@@ -1555,10 +1599,15 @@ test("the look for a remark knows every form in which the app keeps it", async (
     const forms = all.filter((text) => !without.includes(text));
     for (const form of [remark, remark.toLowerCase(), remark.toLowerCase().replaceAll(" ", "_")]) assert.ok(forms.includes(form), `the app no longer keeps ${form}`);
     // It also keeps each word of a remark alone. "carpet" or "floor" can be anyone's.
-    for (const form of forms.filter((text) => /[ _]/.test(text) || remark.startsWith(text.toUpperCase()))) {
+    for (const form of forms.filter((text) => /[ _]/.test(text) || text.toUpperCase() === MARK)) {
       assert.equal((await filesOf("XP-01", { words: `${FORMULA_WORDS.join(" ")} ${form}` })).end, "Error: the Excel shows something a customer must not see", form);
     }
   }
+  // The item of the line with an X, which has no other name than its own.
+  const [, names] = kept[LIST_PRICES.findIndex(([, name]) => name === X_D)];
+  const whole = names.filter((text) => /^test[ _]led[ _]/.test(text));
+  for (const form of [X_D.toLowerCase(), X_D.toLowerCase().replaceAll(" ", "_")]) assert.ok(whole.includes(form), `the app no longer keeps ${form}`);
+  for (const form of [X_D, ...whole]) assert.equal((await filesOf("XP-01", { words: `${FORMULA_WORDS.join(" ")} ${form}`, typed: OWN.quote })).end, "Error: the line with an X is in the Excel", form);
 });
 
 test("a row that is lost from the PDF is a fault also where the default template holds the word or the figure in its amount's place", () => {
@@ -1572,7 +1621,7 @@ test("a row that is lost from the PDF is a fault also where the default template
   // A narrow Unit column prints its last letter among the words beside it, as Excel does.
   const lines = ["1.1 TEST needle punch 24 sqm 360.00", "carpet to the floor", "2.1 TEST printed panel 1 lot Included", "over the counter", "3.1 1 noLsump sum for project Included", "management", "Total 360.00", "GST 9% 32.40", "Grand total 392.40"];
   const file = (left, own) => [own, ...left, own].join("\n");
-  for (const own of ["", "Included in the price: storage", "The deposit is 360.00, storage is Included", "Included Included 360.00 360.00", "Lump sums are Included, TEST panels are Included"]) {
+  for (const own of ["", "Included in the price: storage", "The deposit is 360.00, storage is Included", "Included Included 360.00 360.00", "Lump sums are Included, TEST panels are Included", "TEST PRINTED PANELS are Included, LUMP SUM FOR storage is Included"]) {
     assert.equal(says(file(lines, own)), "not run", `a right file, ${own}`);
     for (const lost of [0, 2, 4]) assert.match(says(file(lines.filter((_, at) => at !== lost && at !== lost + 1), own)), /^(a row is missing from the PDF|the PDF does not show each row's amount)$/, `${lines[lost]}, ${own}`);
     assert.match(says(file(lines.map((line) => line.replace("lot Included", "lot")), own)), /^a row is missing/, own);
