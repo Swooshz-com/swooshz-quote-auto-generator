@@ -3,7 +3,7 @@
 import { signIn } from "../internal-password-browser-test.mjs";
 import { picturesHere } from "./basis-click-probe.mjs";
 import { SyntheticBrowserBoundary, freshBrowserRun } from "../synthetic-browser-boundary.mjs";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -284,6 +284,15 @@ export class SyntheticQuoteRun {
     assert(shared.status === 200, "the company profile was not shared", shared);
     this.companyPreset = "company:" + profile.body.profile.id;
     await page.context().close();
+  }
+
+  // A statement on the database this run's server uses, as support or another sign-in would: [its rows, how many it changed].
+  async database(statement, parameters) {
+    const name = (await fs.readdir(this.dirs.temp)).find((file) => /^browser-harness-\d+\.sqlite3$/.test(file));
+    const code = "import json,sqlite3,sys; c=sqlite3.connect(sys.argv[1], timeout=20); r=c.execute(sys.argv[2], json.loads(sys.argv[3])); rows=r.fetchall(); c.commit(); print(json.dumps([rows, r.rowcount]))";
+    const done = spawnSync(python, ["-c", code, path.join(this.dirs.temp, name), statement, JSON.stringify(parameters)], { encoding: "utf8", windowsHide: true });
+    assert(done.status === 0, "the synthetic database refused a statement", done.stderr);
+    return JSON.parse(done.stdout);
   }
 
   // While true, the server saves quotes as it did before PDFs had a page limit.

@@ -2,7 +2,7 @@
 its new Confirm, in the real UI, up to the Excel file (#209 rows 27 and 32). Synthetic data, no paid AI."""
 import unittest
 
-from tests.test_duplicate_quote_browser import run_part
+from tests.browser_parts_support import run_part
 
 
 class ReanalysedOutputBrowserTest(unittest.TestCase):
