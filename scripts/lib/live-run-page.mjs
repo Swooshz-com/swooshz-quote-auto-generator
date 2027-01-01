@@ -258,8 +258,8 @@ export class AppPage extends QuoteFlow {
 
   // Analysis and Quote Basis
 
-  // Start Analysis is open: start it, and wait for the Quote Basis it gives. design: the 3D file among the quote's files, if
-  // it has one. The app may take that much longer, and must give the made-up booth its size.
+  // Start Analysis is open: start it, and wait for the Quote Basis it gives. design: what the run knows of 3D files, if one is
+  // among the quote's files. The app may take that much longer, and must give the made-up booth its size.
   async analyse(design = null) {
     const { page } = this;
     const answers = [];
@@ -267,6 +267,7 @@ export class AppPage extends QuoteFlow {
     if (design) page.on("response", listen);
     await page.evaluate(() => { window.liveRunSnapshot = state.originalAnalysisSnapshot; });
     await page.locator("#analysisConfirmStartButton").click();
+    design?.analysing();
     await page.waitForFunction(() => !state.isAnalysisRunning && !appIsBusy()
       && ((state.originalAnalysisSnapshot && state.originalAnalysisSnapshot !== window.liveRunSnapshot) || !document.querySelector("#stepMessagePopup").hidden), null, { timeout: ANALYSIS_MS + (design?.readingMs ?? 0) });
     if (design) page.off("response", listen);

@@ -111,7 +111,7 @@ class LiveComposeCheckTests(unittest.TestCase):
             ("lines in one row", right.replace("  quote-internal:", "  quote-internal: {}"), 3, "unsupported YAML value"),
             ("an open quote", right.replace(name, name[:-1]), where[name], "unterminated double-quoted string"),
             ("a bad escape", right.replace(name, name.replace("sqag", "\\q")), where[name], "double-quoted string that cannot be read"),
-            ("the same name twice", right + "services:\n", len(right.splitlines()) + 1, "duplicate key 'services'"),
+            ("the same name twice", right + "services:\n", len(right.splitlines()) + 1, "duplicate key"),
             ("a first line too far in", " a: 1\n" + right, 3, "less indented than the first line"),
             ("a mark at the front", "\ufeff" + right, 1, "expected 'key: value'"),
             ("Windows line ends", right.replace("    image", "\timage").replace("\n", "\r\n"), 4, "tab indentation"),
@@ -123,6 +123,28 @@ class LiveComposeCheckTests(unittest.TestCase):
                 self.assertIn(f"live's compose file cannot be read: line {line}: {reason}", json.loads(said)["errors"][0])
         (error,) = json.loads(self.check(None)[1])["errors"]
         self.assertRegex(error, r"cannot be read: (?!line)\w+ \w+")  # the system's own reason, such as "No such file"
+
+    def test_nothing_of_a_faulty_line_is_printed(self) -> None:
+        # A key typed into the file by mistake must not reach the screen, whatever is wrong with its line.
+        value = "made-up-value-7Q"
+        right = with_helper_lines(LIVE_COMPOSE)
+        for label, line, reason in (
+            ("too far in", f"    extra: 1\n      {value}: 1", "unexpected indentation"),
+            ("no name", f"    {value}", "expected 'key: value'"),
+            ("in a list", f"    extra:\n      - a\n      {value}: 1", "expected a list item"),
+            ("a kind it does not take", f"    extra: *{value}", "unsupported YAML value"),
+            ("a row of that kind", f"    *{value}", "unsupported YAML construct"),
+            ("twice", f"    {value}: 1\n    {value}: 2", "duplicate key"),
+            ("an open quote", f'    extra: "{value}', "unterminated double-quoted string"),
+            ("an open single quote", f"    extra: '{value}", "unterminated single-quoted string"),
+            ("a bad escape", f'    extra: "\\q{value}"', "double-quoted string that cannot be read"),
+            ("a tab", f"\t{value}: 1", "tab indentation"),
+        ):
+            with self.subTest(label):
+                code, said = self.check(right.replace("  quote-internal:\n", f"  quote-internal:\n{line}\n", 1))
+                self.assertEqual(code, 1)
+                self.assertRegex(said, rf"cannot be read: line \d+: {re.escape(reason)}")
+                self.assertNotIn(value[:5], said)
 
     def test_the_runbook_asks_it_before_the_push_and_looks_at_the_server_before_the_deploy(self) -> None:
         step = between("**8.3 Switch live**", "**8.4 Pass B")

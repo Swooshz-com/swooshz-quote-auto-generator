@@ -36,7 +36,7 @@
 // "not_tested", never a pass, and the exit code is 3.
 // --helper-off first does the same without the helper: a .blend must be refused in the app's own words, unpaid, and a picture
 // analysed (a second paid analysis). Stopping and starting the helper stays the operator's: the script says when, and goes on
-// at Enter or at the file it names. A run that ends in between says helper_left_off. Live has no such case: like every writing
+// at Enter or at the file it names. A run that ends before its last analysis passed says helper_left_off. Live has no such case: like every writing
 // profile, this one refuses a live host.
 // live-readonly with --manifest is the live-data walk (Pass A on the copy of
 // live, Pass B on live): it reopens the manifest quotes and the newest quotes
@@ -1050,18 +1050,20 @@ export const analysisLimitMs = (design = null) => AI_DRAFT_TIMEOUT_MS + (design?
 
 // How the analysis just started ended, as settleAnalysis takes it, and what the quote's own spend record says of it, whether
 // or not it finished.
-async function analysisEnd(run, sessionId, jobsBefore, limitMs) {
+async function analysisEnd(run, sessionId, jobsBefore, design = null) {
+  const limitMs = analysisLimitMs(design);
   const ended = await waitForJob(run, "draft", jobsBefore, limitMs).then((job) => ({ job }), (error) => ({ error }));
   const usd = await quoteSession(run, sessionId).then((value) => reportedUsd(value.ai_spend?.total), () => null);
-  return { ended, usd };
+  return { ended, usd, limitMs };
 }
 
-async function savedBasis(run, sessionId) {
+// limitMs: how long this analysis was given, for the result to say.
+async function savedBasis(run, sessionId, limitMs) {
   const readback = await waitUntil(async () => {
     const value = await quoteSession(run, sessionId);
     return (value.draft_state?.quoteBasisSections || []).length > 0 ? value : null;
   }, "the AI basis to be saved", 30000);
-  return { basis_sections: readback.draft_state.quoteBasisSections.length, ai_usd: run.budget.entries.at(-1).usd };
+  return { basis_sections: readback.draft_state.quoteBasisSections.length, ai_usd: run.budget.entries.at(-1).usd, wait_limit_s: limitMs / 1000 };
 }
 
 async function aiAnalysis(run, images) {
@@ -1071,9 +1073,9 @@ async function aiAnalysis(run, images) {
   run.budget.admit(IMAGE_ANALYSIS);
   // The same app function the analysis Start button calls.
   await run.page.evaluate(() => confirmStartAnalysis("standard"));
-  const { ended, usd } = await analysisEnd(run, sessionId, jobsBefore, analysisLimitMs());
+  const { ended, usd, limitMs } = await analysisEnd(run, sessionId, jobsBefore);
   settleAnalysis(run.budget, usd, ended);
-  return savedBasis(run, sessionId);
+  return savedBasis(run, sessionId, limitMs);
 }
 
 // The made-up 3D file on a new quote, sent and analysed from the one page, as staff do.
@@ -1084,20 +1086,20 @@ async function sendDesign(run) {
   const jobsBefore = run.trace.jobs.length;
   run.budget.admit(DESIGN_ANALYSIS);
   await run.page.locator("#analysisConfirmStartButton").click();
-  const { ended, usd } = await analysisEnd(run, sessionId, jobsBefore, analysisLimitMs(design));
+  const { ended, usd, limitMs } = await analysisEnd(run, sessionId, jobsBefore, design);
   const polls = run.trace.jobs.slice(jobsBefore).find((job) => job.type === "draft")?.polls ?? [];
-  return { sessionId, ended, usd, saidReading: polls.some((poll) => poll?.stage === READING_STAGE) };
+  return { sessionId, ended, usd, limitMs, saidReading: polls.some((poll) => poll?.stage === READING_STAGE) };
 }
 
 async function designAnalysis(run) {
-  const { sessionId, ended, usd, saidReading } = await sendDesign(run);
+  const { sessionId, ended, usd, limitMs, saidReading } = await sendDesign(run);
   // The app's own words for staff on a 3D file it could not use: one of its fixed sentences.
   const words = ended.job?.result?.limit_message;
   if (words) run.result.app_said = scrub(words);
   settleAnalysis(run.budget, usd, ended, DESIGN_ANALYSIS);
   assert(saidReading, "The analysis ended, but never said that it was reading the 3D file.");
   const booth = measuredBooth(ended.job.result?.design_model);
-  return { ...await savedBasis(run, sessionId), booth };
+  return { ...await savedBasis(run, sessionId, limitMs), booth };
 }
 
 // Without the helper: the app's own words, on the page too, and nothing paid.
@@ -1131,9 +1133,10 @@ async function designFileProfile(run, fixture) {
     await run.step("3D file refused without the helper", () => refusedDesign(run));
     await run.step("AI image analysis without the helper", () => aiAnalysis(run, images));
     await run.step("operator starts the 3D helper", () => operator.wait(HELPER_STEPS.started, "Start the 3D helper of this test app again, with the key it has, and wait until its check passes."));
-    delete run.result.helper_left_off;
   }
   await run.step("AI analysis of a 3D file", () => designAnalysis(run));
+  // Only that analysis shows the helper back: a second Enter at the first question also answers the last one.
+  delete run.result.helper_left_off;
 }
 
 // The browser half of the read-only guard: only reads and the sign-in form go

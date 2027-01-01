@@ -1023,8 +1023,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
         check sends another file each time. By hand, use a file this copy has not
         had yet.
 
-        If the check ends in between, it says `helper_left_off`: start the helper
-        again yourself.
+        If the check ends before that last analysis passed, it says
+        `helper_left_off`: start the helper again yourself.
 
      Numbers 4 and 6 need the page. While it takes no 3D file (checklist line
      RU-09), record them `NOT RUN` with that reason.
@@ -1571,7 +1571,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      minutes, on top of the run's own 20). Otherwise the result says "3D upload not
      switched on: not tested" and UP-02 reads `PART`. That is right only for a
      release whose page does not take 3D files yet; for any other it is a fault of
-     the release's settings. A `.glb` is not sent: steps 6 and 7 have it. The
+     the release's settings. Where the OK has no paid AI, or its cap is used up,
+     nothing reads the file: the result says so, and UP-02 reads `PART` too.
+     A `.glb` is not sent: steps 6 and 7 have it. The
      case without the helper (ER-13) is never done on live. Nothing else sends a 3D
      file to live.
    - **Paid AI** stays inside the cap agreed in 8.2, for this run and every

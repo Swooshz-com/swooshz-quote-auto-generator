@@ -18,6 +18,7 @@ export const READING_STAGE = "reading_3d_file";
 // What staff read when the helper does not answer (webapp/model_intake.py, converter_failed).
 export const HELPER_DOWN = "The 3D converter could not convert this file right now. Try again later, or send the design package or a .glb export.";
 export const NOT_SWITCHED_ON = "3D upload not switched on: not tested";
+export const DESIGN_LINE = "UP-02"; // the checklist's line for an upload of every kind of file, a 3D file too
 
 // How long the app waits for its helper to read one file, in ms, from the app's own numbers (webapp/design_converter.py): a
 // second number here would go wrong the day that one changes.
@@ -62,6 +63,7 @@ export async function pageTakesDesigns(page) {
 // run was given, or null.
 export class RunDesign {
   #sent = false;
+  #analysed = false;
 
   constructor({ helperOn = false, file = null } = {}) { Object.assign(this, { helperOn, file }); }
 
@@ -76,6 +78,13 @@ export class RunDesign {
     this.#sent = true;
     return this.file.fresh();
   }
+
+  // An analysis of a quote with the 3D file starts: how it goes is for the line of that analysis to say.
+  analysing() { this.#analysed = true; }
+
+  // At the run's end: why the 3D file counts as not tested though it was sent, or "". Without paid AI, or with its cap used
+  // up, no analysis ever reads it.
+  get notAnalysed() { return this.#sent && !this.#analysed ? "3D upload not tested: the 3D file was sent, but this run started no analysis of it" : ""; }
 
   // How much longer than an analysis of pictures one of this run may take: nothing until it sent a 3D file.
   get readingMs() { return this.#sent ? this.file.readingMs : 0; }

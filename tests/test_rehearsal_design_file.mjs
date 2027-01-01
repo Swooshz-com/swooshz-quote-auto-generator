@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { DesignFile, HELPER_DOWN, MADE_UP_BOOTH, MAX_DESIGN_BYTES, measuredBooth, NOT_SWITCHED_ON, READING_STAGE, readingMs } from "../scripts/lib/design-file.mjs";
 import { signIn } from "../scripts/internal-password-browser-test.mjs";
-import { CORE_STEPS, PRICES } from "../scripts/lib/live-run-steps.mjs";
+import { CORE_STEPS, PRICES, step } from "../scripts/lib/live-run-steps.mjs";
 import { OperatorSteps } from "../scripts/lib/operator-step.mjs";
 import { chromium } from "playwright";
 import { ADMIN, ADMIN_ENV, outputOf, STAFF_ENV } from "./live_run_app.mjs";
@@ -74,11 +74,13 @@ test("the 3D file is another one each time, and only an uncompressed .blend", ()
   const [one, other] = [design.fresh().buffer, design.fresh().buffer];
   assert.ok(one.subarray(0, BLEND.length).equals(BLEND) && !one.equals(other));
   assert.throws(() => new DesignFile(Buffer.from("glTF"), 1), /not an uncompressed \.blend/);
+  assert.throws(() => new DesignFile(Buffer.concat([BLEND, Buffer.alloc(MAX_DESIGN_BYTES - BLEND.length)]), 1), /larger than the app takes/);
 });
 
 test("another booth, or none, is no pass", () => {
   assert.deepEqual(measuredBooth({ sizes_used: true, booth: { width: 6.004, depth: 3 } }), { width: 6.004, depth: 3 });
   assert.throws(() => measuredBooth({ sizes_used: true, booth: { width: 3, depth: 6 } }), /says 3 x 6 m/);
+  assert.throws(() => measuredBooth({ sizes_used: true, booth: { width: 6, depth: 4 } }), /says 6 x 4 m/);
   for (const model of [undefined, { sizes_used: false, booth: { width: 6, depth: 3 } }, { sizes_used: true, booth: null }]) {
     assert.throws(() => measuredBooth(model), /says no size of it/);
   }
@@ -183,12 +185,12 @@ class App {
   }
 
   // The live feature run with the steps of these lines alone.
-  async liveRun(lines, settings = {}) {
+  async liveRun(lines, settings = {}, { more = [], ...parts } = {}) {
     const work = await fs.mkdtemp(path.join(this.dirs.results, "live-"));
     const printed = [];
     const given = { command: "run", baseUrl: this.origin, work, address: `198.51.100.${this.runs = (this.runs ?? 0) + 1}`, env: { ...ADMIN_ENV, ...STAFF_ENV },
       page: this.pageFile, designFile: path.join(this.dirs.results, "booth.blend"), ...settings };
-    const code = await drive(given, (line) => printed.push(line), { coreSteps: CORE_STEPS.filter((step) => step.lines.some((line) => lines.includes(line))) });
+    const code = await drive(given, (line) => printed.push(line), { ...parts, coreSteps: [...CORE_STEPS.filter(({ lines: own }) => own.some((line) => lines.includes(line))), ...more] });
     return { code, printed: printed.join("\n"), ...outputOf(given) };
   }
 
@@ -207,6 +209,16 @@ async function onApp(checks) {
     await app.close();
   }
 }
+
+// Starts the paid analysis of the run's quote and does not wait for it, as a run that is stopped there.
+const startAndLeave = step("admin", "AN-03", "Start an analysis and leave it", async (kit, { page }) => {
+  await page.locator("#sideNextButton").click();
+  await page.locator("#analysisConfirmModal.is-open").waitFor();
+  const taken = page.waitForResponse((answer) => answer.request().method() === "POST" && new URL(answer.url()).pathname === "/api/jobs");
+  await page.locator("#analysisConfirmStartButton").click();
+  kit.have.draft = null;
+  return { status: (await taken).status() };
+});
 
 // Each on an app of its own, side by side: a quote after a run's first waits a minute for the app's own limit on saves.
 describe("the check on the app", { concurrency: true }, () => {
@@ -228,7 +240,9 @@ describe("the check on the app", { concurrency: true }, () => {
       "AI image analysis without the helper", "operator starts the 3D helper", "AI analysis of a 3D file"]);
     const { basis_sections: sections, ...facts } = run.step("AI analysis of a 3D file").detail;
     assert.ok(sections > 0);
-    assert.deepEqual(facts, { ai_usd: 0.06, booth: { width: 6, depth: 3 } });
+    // The picture beside it got its own 4 minutes, in a run that also has a 3D file.
+    assert.deepEqual(facts, { ai_usd: 0.06, wait_limit_s: 37 * 60, booth: { width: 6, depth: 3 } });
+    assert.equal(run.step("AI image analysis without the helper").detail.wait_limit_s, 4 * 60);
     // The pricing reference counts at its fixed amount, as in the seed.
     assert.deepEqual(run.result.ai_budget.entries.map((entry) => [entry.label, entry.usd]), [["pricing reference enrichment", 0.1], ["AI analysis of a 3D file", 0],
       ["AI image analysis", 0.06], ["AI analysis of a 3D file", 0.06]]);
@@ -249,12 +263,15 @@ describe("the check on the app", { concurrency: true }, () => {
     assert.equal(stale.code, 2);
     assert.match(stale.stderr, /from an earlier run/);
     assert.deepEqual(await app.calls(), []);
-    // The app keeps what it read of a file. The check's next file is another one, so the stopped helper shows.
+    // The app keeps what it read of a file. The check's next file is another one, so the stopped helper shows. A second Enter
+    // at the first question also answers the last one: the check must still say that nobody started the helper.
     await app.set("helper-stopped", true);
-    const next = await app.check("plain");
-    assert.equal(next.code, 1);
-    assert.equal(next.result.app_said, HELPER_DOWN);
-    assert.deepEqual(await app.calls(), []);
+    const twice = await app.check("twice", { flags, onAsk: { "helper-stopped": ({ enter }) => { enter(); setTimeout(enter, 1000); } } });
+    assert.equal(twice.code, 1);
+    assert.equal(twice.step("operator starts the 3D helper").status, "pass");
+    assert.deepEqual([twice.result.app_said, twice.step("AI analysis of a 3D file").status, twice.last.helper_left_off], [HELPER_DOWN, "fail", true]);
+    assert.match(twice.stderr, /may still be stopped/);
+    assert.deepEqual(await app.calls(), ["ai"]);
   }));
 
   test("the live feature run sends the .blend with its first quotes and takes it away again", { timeout: 300000 }, () => onApp(async (app) => {
@@ -288,5 +305,30 @@ describe("the check on the app", { concurrency: true }, () => {
     }
     assert.ok(unnamed.printed.includes(NOT_SWITCHED_ON));
     assert.deepEqual(await app.calls(), []);
+
+    // An OK without paid AI: the file is sent, nothing ever reads it, and the report says that too.
+    await app.set("helper-stopped", false);
+    const unpaid = await app.liveRun(lines, { cap: 0 });
+    assert.equal(unpaid.code, 0, unpaid.printed);
+    const [words, ...others] = unpaid.result.not_tested;
+    assert.match(words, /^3D upload not tested: /);
+    assert.deepEqual([others, unpaid.printed.includes(words), unpaid.row("AN-03", "A").result], [[], true, "NOT RUN"]);
+    for (const role of ["A", "S"]) assert.deepEqual([unpaid.row("UP-02", role).result, unpaid.row("UP-02", role).steps[0].not_covered], ["PART", words]);
+    assert.deepEqual(await app.calls(), []);
+  }));
+
+  test("the live run's AI ledger waits for the cost of a 3D analysis for as long as the app may read the file", { timeout: 300000 }, () => onApp(async (app) => {
+    await app.readyForLiveRun();
+    await app.set("helper-busy", true);
+    // The ledger asks every two seconds. Here that time passes at once, until the helper answers after six of those minutes.
+    let waited = 0;
+    const wait = async (ms) => {
+      if (ms === 2000 && (waited += ms) === 6 * MINUTE) await app.set("helper-busy", false);
+      await new Promise((resolve) => setTimeout(resolve, ms !== 2000 ? ms : waited < 6 * MINUTE ? 10 : 500));
+    };
+    const run = await app.liveRun(["UP-02"], {}, { wait, more: [startAndLeave] });
+    assert.ok(waited >= 6 * MINUTE, run.printed);
+    assert.deepEqual([run.result.ai.within_cap, run.result.ai.entries.map((entry) => [entry.label, entry.usd])], [true, [["draft", 0.06]]], run.printed);
+    assert.equal(run.result.clean_up.ok, true);
   }));
 });

@@ -54,6 +54,14 @@ export class Checklist {
     return WORST.find((worst) => given.includes(worst));
   }
 
+  // What only the end of the run shows to be left out of a line. Its passes, of either role, are then PART.
+  leaveOut(line, words) {
+    for (const given of this.rows.filter((row) => row.line === line).flatMap(({ steps }) => steps)) {
+      if (given.result === "PASS") given.result = "PART";
+      if (given.result !== "NOT RUN") given.not_covered = [given.not_covered, words].filter(Boolean).join("; ");
+    }
+  }
+
   // One row per line, role and width. Several steps on one line: the worst of them counts.
   results(noStaff) {
     return this.rows.map(({ line, seat, width, steps }) => {

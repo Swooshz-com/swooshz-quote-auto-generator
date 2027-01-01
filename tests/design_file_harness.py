@@ -5,7 +5,7 @@ Usage: design_file_harness.py <control folder> <repo root> <data> <output> <tmp>
 
 It is tests/internal_password_browser_harness.py on SQLite with three stand-ins, all made up:
 - the 3D helper, behind the app's own client code: it takes READING_SECONDS for a file, and does not answer while the control
-  folder holds "helper-stopped";
+  folder holds "helper-stopped", nor before the folder no longer holds "helper-busy";
 - the AI provider, behind the app's own request code: it answers each call with one draft and its cost;
 - a page that takes a .blend, until the app's own page does; not while the control folder holds "no-3d-upload".
 What reached the helper and the AI is written, a word a line, to calls.txt in the control folder.
@@ -71,6 +71,8 @@ def main() -> int:
             raise ConnectionRefusedError("made up: the helper is stopped")
         control.note("helper")
         time.sleep(READING_SECONDS)
+        while control.says("helper-busy"):
+            time.sleep(0.1)
         return 200, answer(kind, glb=b64(BOOTH), views=VIEWS, facts={"units": {"known": True, "scale_to_metres": 1.0}, "size": [6.0, 3.0, 2.55], "notes": []})
 
     def provider(request, **_kwargs):

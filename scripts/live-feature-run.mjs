@@ -23,7 +23,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { signIn } from "./internal-password-browser-test.mjs";
-import { DesignFile, RunDesign } from "./lib/design-file.mjs";
+import { DESIGN_LINE, DesignFile, RunDesign } from "./lib/design-file.mjs";
 import { RunAi } from "./lib/live-run-ai.mjs";
 import { LiveRunBrowser } from "./lib/live-run-browser.mjs";
 import { Checklist } from "./lib/live-run-checklist.mjs";
@@ -341,6 +341,10 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
     items.close();
   }
   result.stopped ??= guard.stopReason && live.say(guard.stopReason);
+  if (design.notAnalysed) {
+    checklist.leaveOut(DESIGN_LINE, design.notAnalysed);
+    live.leftOut.add(design.notAnalysed);
+  }
   const lines = checklist.results(staffMissing);
   const count = (wanted) => lines.filter((row) => row.result === wanted).length;
   Object.assign(result, {

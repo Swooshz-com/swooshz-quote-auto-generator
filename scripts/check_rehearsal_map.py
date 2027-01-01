@@ -69,7 +69,10 @@ SYNTHETIC_EMAIL_RE = re.compile(r"^[a-z0-9._-]+@example\.com$")
 
 
 class MiniYamlError(Exception):
-    """Text the reader below does not take. Its words name the line, as an editor counts them, and the reason."""
+    """Text the reader below does not take. Its words name the line, as an editor counts them, and the reason.
+
+    Never anything of the line itself: a key typed there by mistake would be printed.
+    """
 
     def __init__(self, line: int, reason: str) -> None:
         super().__init__(f"line {line}: {reason}")
@@ -129,7 +132,7 @@ def _scalar(text: str, line: int) -> Any:
     if text in {"", "~", "null"}:
         return None
     if text[0] in "{[&*|>!%@`":
-        raise MiniYamlError(line, f"unsupported YAML value: {text[:30]!r}")
+        raise MiniYamlError(line, "unsupported YAML value")
     return text
 
 
@@ -150,7 +153,7 @@ def parse_mini_yaml(text: str) -> Any:
             continue
         content = stripped.strip()
         if content[0] in "{[&*|>!" or content.startswith("- {") or content.startswith("- ["):
-            raise MiniYamlError(number, f"unsupported YAML construct: {content[:30]!r}")
+            raise MiniYamlError(number, "unsupported YAML construct")
         lines.append((len(stripped) - len(stripped.lstrip(" ")), content, number))
 
     def parse_block(index: int, indent: int) -> tuple[Any, int]:
@@ -163,10 +166,10 @@ def parse_mini_yaml(text: str) -> Any:
             if line_indent < indent:
                 break
             if line_indent > indent:
-                raise MiniYamlError(number, f"unexpected indentation at {content[:30]!r}")
+                raise MiniYamlError(number, "unexpected indentation")
             if is_list:
                 if not content.startswith("- "):
-                    raise MiniYamlError(number, f"expected a list item at {content[:30]!r}")
+                    raise MiniYamlError(number, "expected a list item")
                 item = content[2:].strip()
                 if re.match(r"^[A-Za-z0-9_.-]+:(\s|$)", item) and not item.startswith(("'", '"')):
                     raise MiniYamlError(number, "lists of mappings are not supported")
@@ -175,10 +178,10 @@ def parse_mini_yaml(text: str) -> Any:
                 continue
             match = re.match(r'^("(?:[^"\\]|\\.)*"|[A-Za-z0-9_.-]+):(?:\s+(.*))?$', content)
             if not match:
-                raise MiniYamlError(number, f"expected 'key: value' at {content[:30]!r}")
+                raise MiniYamlError(number, "expected 'key: value'")
             key = _scalar(match.group(1), number)
             if key in result:
-                raise MiniYamlError(number, f"duplicate key {key!r}")
+                raise MiniYamlError(number, "duplicate key")
             rest = match.group(2)
             index += 1
             if rest is None or rest == "":
@@ -329,7 +332,7 @@ def check_live_compose(path: Path) -> list[str]:
     helper = read_helper_instances(ROOT / HELPER_INSTANCES)["live"]
     try:
         compose = parse_mini_yaml(path.read_text(encoding="utf-8"))
-    # The file holds no secret, so its line can be shown: at night a bare "cannot be read" is taken for a wrong path.
+    # With the line and the reason: at night a bare "cannot be read" is taken for a wrong path.
     except UnicodeDecodeError as exc:
         return [f"live's compose file cannot be read: line {exc.object.count(b'\n', 0, exc.start) + 1}: not UTF-8 text"]
     except OSError as exc:

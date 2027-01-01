@@ -143,7 +143,11 @@ export class ReleaseFiles {
   // Whether the settings the release runs with name its 3D helper.
   async helperIsOn(release) {
     const text = String(await this.#read(["show", `${release}:deploy/internal/release-settings.json`], "the release's settings"));
-    return Boolean(JSON.parse(text).shared?.SQAG_BLENDER_HELPER_URL);
+    try {
+      return Boolean(JSON.parse(text).shared?.SQAG_BLENDER_HELPER_URL);
+    } catch {
+      return refuse("the release's settings cannot be read: they are no JSON"); // Its own error quotes the file.
+    }
   }
 
   // A guard edited by hand until the run passes is the failure of 17 Dec 2026. Every file must be as it is in the

@@ -1252,10 +1252,12 @@ test("a copy with other rows fails in words that say where, holds no word of the
 test("a line that is not decided as it should be fails with its decision only: a quantity can hold the quote's words", async () => {
   const line = { tag: "Custom", undecided: true, quantity: "Planted words" };
   const app = { findLine: async () => ["planted-section", 0], decide: async (_, yes) => { app.x = !yes; }, lineNow: async () => (app.x ? { ...line, tag: "Exclude" } : line), row: async () => undefined, idle: async () => {},
-    openQuote: async () => {}, panel: async () => {}, analyse: async () => ({ lines: 4, undecided: 3, questions: 0 }), page: { locator: () => ({ click: async () => {}, waitFor: async () => {} }) } };
-  const fails = (name, message) => assert.rejects(CORE_STEPS.find(({ lines }) => lines.includes(name)).run({ have: {}, need: () => OWN.quote }, app), { message });
+    openQuote: async () => {}, panel: async () => {}, analyse: async (design) => { app.design = design; return { lines: 4, undecided: 3, questions: 0 }; }, page: { locator: () => ({ click: async () => {}, waitFor: async () => {} }) } };
+  const fails = (name, message) => assert.rejects(CORE_STEPS.find(({ lines }) => lines.includes(name)).run({ have: { design: "the 3D file" }, need: () => OWN.quote }, app), { message });
   await fails("QB-02", 'the tick did not take: {"tag":"Custom","undecided":true}');
   await fails("AN-05", 'a line kept its old decision: {"lines":4,"undecided":3,"questions":0,"line":{"tag":"Custom","undecided":true}}');
+  // The quote still has its 3D file, so Re-Analyse is waited for as long.
+  assert.equal(app.design, "the 3D file");
 });
 
 test("a ticked line passes only with a label its tag has: none, or any other, is a fault that does not repeat it", async () => {
@@ -1391,19 +1393,41 @@ test("a 3D file is sent only to a page that takes one, in a release that names t
   assert.equal(design.readingMs, 33 * MINUTE);
 });
 
+test("a 3D file that was sent and never analysed is said at the end, and takes the pass of its line from both sign-ins", async () => {
+  const design = new RunDesign({ helperOn: true, file: BLEND });
+  assert.equal(design.notAnalysed, "", "nothing was sent yet");
+  design.take();
+  const words = design.notAnalysed;
+  assert.match(words, /^3D upload not tested: /);
+  const checklist = await Checklist.read(path.join(root, "docs", "internal-uat.md"));
+  const upload = (seat) => step(seat, "UP-02 CU-01", "made up", async () => {});
+  checklist.record(upload("admin"), "admin", { result: "PASS", saw: { files: 5 } });
+  checklist.record(upload("staff"), "staff", { result: "FAIL", reason: "made up" });
+  checklist.leaveOut("UP-02", words);
+  const now = Object.fromEntries(checklist.results("").filter(({ line, width }) => ["UP-02", "CU-01"].includes(line) && width === "D").map(({ line, role, result, steps: [{ not_covered: left }] }) => [`${line} ${role}`, [result, left]]));
+  assert.deepEqual(now, { "UP-02 A": ["PART", words], "CU-01 A": ["PASS", undefined], "UP-02 S": ["FAIL", words], "CU-01 S": ["FAIL", undefined] });
+  // Once an analysis with it has started, that analysis' own line says how it went.
+  design.analysing();
+  assert.equal(design.notAnalysed, "");
+});
+
 test("the release's own settings say whether it has the 3D helper, and settings that cannot be read start no run", async () => {
   const says = (settings) => new ReleaseFiles(root, { git: async (args) => {
     assert.deepEqual(args, ["show", `${RELEASE}:deploy/internal/release-settings.json`]);
     if (settings === null) throw new Error("not there");
-    return JSON.stringify(settings);
+    return typeof settings === "string" ? settings : JSON.stringify(settings);
   } }).helperIsOn(RELEASE);
   assert.deepEqual([await says({ shared: { SQAG_BLENDER_HELPER_URL: "http://helper.test:8080" } }), await says({ shared: { SQAG_BLENDER_HELPER_URL: null } }), await says({ shared: {} })], [true, false, false]);
   await assert.rejects(says(null), OkError);
+  // Without any of the file's own text: a key put there by mistake would be in it.
+  await assert.rejects(says("made-up-value-7Q"), (error) => error instanceof OkError && /settings cannot be read/.test(error.message) && !error.message.includes("made"));
   assert.equal(await new ReleaseFiles(root).helperIsOn("HEAD"), true, "the settings' name for the helper has changed");
 });
 
 test("an analysis with a 3D file is waited for as long as the app may take, and must give the made-up booth its size; one without keeps its time", async () => {
-  const analysed = async (design, jobs) => {
+  const design = new RunDesign({ helperOn: true, file: BLEND });
+  design.take();
+  const analysed = async (given, jobs) => {
     let listener = null;
     const limits = [];
     const page = {
@@ -1412,21 +1436,23 @@ test("an analysis with a 3D file is waited for as long as the app may take, and 
       locator: () => ({ click: async () => { for (const body of jobs) listener?.({ url: () => `${BASE}/api/jobs/job-123456789012`, json: async () => body }); } }),
       waitForFunction: async (_test, _given, { timeout }) => { limits.push(timeout); },
     };
-    const seen = await AppPage.prototype.analyse.call({ page, idle: async () => {} }, design);
+    const seen = await AppPage.prototype.analyse.call({ page, idle: async () => {} }, given);
     return { seen, limits };
   };
   const ends = (result) => [{ status: "running", stage: READING_STAGE }, { status: "running" }, { status: "completed", result }];
   const booth = { width: 6, depth: 3 };
   const plain = { lines: 2, undecided: 2, questions: 0 };
   assert.deepEqual(await analysed(undefined, ends({})), { seen: plain, limits: [20 * MINUTE] });
-  assert.deepEqual(await analysed(BLEND, ends({ design_model: { sizes_used: true, booth } })), { seen: { ...plain, said_reading: true, booth }, limits: [53 * MINUTE] });
-  assert.equal((await analysed(BLEND, ends({ design_model: { sizes_used: true, booth } }).slice(1))).seen.said_reading, false);
-  await assert.rejects(analysed(BLEND, ends({})), /says no size of it/);
-  await assert.rejects(analysed(BLEND, ends({ design_model: { sizes_used: true, booth: { width: 3, depth: 6 } } })), /says 3 x 6 m/);
-  await assert.rejects(analysed(BLEND, [{ status: "failed", result: { limit_message: HELPER_DOWN } }]), /3D helper did not answer/);
+  assert.notEqual(design.notAnalysed, "");
+  assert.deepEqual(await analysed(design, ends({ design_model: { sizes_used: true, booth } })), { seen: { ...plain, said_reading: true, booth }, limits: [53 * MINUTE] });
+  assert.equal(design.notAnalysed, "");
+  assert.equal((await analysed(design, ends({ design_model: { sizes_used: true, booth } }).slice(1))).seen.said_reading, false);
+  await assert.rejects(analysed(design, ends({})), /says no size of it/);
+  await assert.rejects(analysed(design, ends({ design_model: { sizes_used: true, booth: { width: 3, depth: 6 } } })), /says 3 x 6 m/);
+  await assert.rejects(analysed(design, [{ status: "failed", result: { limit_message: HELPER_DOWN } }]), /3D helper did not answer/);
   // The step wants the sign too: without it nobody knows that the file ever reached the helper.
-  const first = (said_reading) => CORE_STEPS.find(({ lines }) => lines.includes("AN-03")).run({ have: { draft: OWN.quote, design: BLEND }, need: () => true },
-    { page: { locator: () => ({ click: async () => {}, waitFor: async () => {} }) }, analyse: async (design) => ({ ...plain, said_reading, given: design === BLEND }) });
+  const first = (said_reading) => CORE_STEPS.find(({ lines }) => lines.includes("AN-03")).run({ have: { draft: OWN.quote, design }, need: () => true },
+    { page: { locator: () => ({ click: async () => {}, waitFor: async () => {} }) }, analyse: async (given) => ({ ...plain, said_reading, given: given === design }) });
   assert.equal((await first(true)).given, true);
   await assert.rejects(first(false), /never said that it was reading the 3D file/);
 });

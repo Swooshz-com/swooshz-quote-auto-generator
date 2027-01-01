@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { AI_DRAFT_RESERVE_USD, AI_PRICING_ENRICHMENT_USD } from "./ai-budget.mjs";
 import { pdfFontNames, unexpectedPdfFonts, validatePdf } from "./artifact-checks.mjs";
+import { DESIGN_LINE } from "./design-file.mjs";
 import { showDrawnBooth } from "./drawn-booth.mjs";
 import { answerOf, saysGone } from "./live-run-answer.mjs";
 import { must, mustBeSameRows, SAVE_MS } from "./live-run-page.mjs";
@@ -337,7 +338,7 @@ async function startQuote(kit, app, priceList, design = null) {
   const leftOut = design && await design.leftOut(page);
   if (design && !leftOut) {
     files.push(design.take());
-    kit.have.design = design.file;
+    kit.have.design = design;
   }
   await page.locator("#imageInput").setInputFiles(files);
   await page.waitForFunction((count) => state.images.length === count, files.length);
@@ -372,7 +373,7 @@ async function startQuote(kit, app, priceList, design = null) {
   must(details.currency === picked.currency && taxWords(details.tax) === taxWords(picked.tax), "the quote is not saved with the price list's currency and tax", [details.currency, details.tax]);
   // The page writes Reference basis anew once the price list is the quote's.
   await mustShowBasis();
-  return { quote: id, own_price_list: Boolean(priceList), files: files.length, basis, ...(leftOut ? { left_out: { "UP-02": leftOut } } : {}) };
+  return { quote: id, own_price_list: Boolean(priceList), files: files.length, basis, ...(leftOut ? { left_out: { [DESIGN_LINE]: leftOut } } : {}) };
 }
 
 // The quote both sign-ins start with: every kind of file the run can send.
