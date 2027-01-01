@@ -800,11 +800,14 @@ async function reMessages() {
     const other = await LogoutPage.otherWindow(run, page);
     const logout = new LogoutPage(other);
     await openRe(page);
+    // From the first save after the typing on, the tab's own copy has the message, so Modify quote can bring it back.
+    await page.evaluate(() => saveSessionState());
+    await page.waitForFunction(() => recoveryReMessage(safeSessionJson() || {})?.text === "make it red", null, { timeout: 15000 });
     const asked = await logout.press();
     if (!asked.signedOut) await logout.anyway();
     await page.waitForTimeout(1500);
     const kept = await reBox(page);
-    return { ok: logout.asks(asked, OTHER_TAB, FINISH_THERE) && kept.open && kept.typed === "make it red", detail: { asked, kept } };
+    return { ok: logout.asks(asked, OTHER_TAB, `${FINISH_THERE} If that tab is closed, press Modify quote on its quote in the Dashboard.`) && kept.open && kept.typed === "make it red", detail: { asked, kept } };
   });
 
   // This window's own message is this window's: with nothing half done in the other one, only it is named.

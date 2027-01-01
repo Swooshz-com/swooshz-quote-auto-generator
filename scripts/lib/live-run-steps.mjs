@@ -39,12 +39,15 @@ class LayoutChecks {
   }
 }
 
-// Starts each remark of the made-up price list. No template has this word, so a file that does shows a remark.
-const REMARK = "TESTREMARK";
+// Letters that no words of a template have in this order so near each other. A look for a leak ignores spaces and capitals and
+// lets other letters in between, so what it looks for has these: "TEST terms" with the heading "Remarks" beside it is no leak.
+const MARK = "JQX";
+// Starts each remark of the made-up price list. A file that has it shows a remark.
+const REMARK = `TEST${MARK}REMARK`;
 // The made-up price list: section, description, unit, cost, markup, remarks.
 export const PRICES = [["Flooring", "TEST needle punch carpet", "sqm", 10, 2, `${REMARK} carpet floor`], ["Flooring", "TEST raised platform", "sqm", 20, 2, `${REMARK} platform`],
   ["Structure", "TEST painted back wall panel", "sqm", 30, 2, `${REMARK} wall partition`], ["Furniture", "TEST reception counter", "no", 100, 2, `${REMARK} counter desk`],
-  ["Electrical", "TEST LED arm light", "no", 15, 2, `${REMARK} light spotlight`], ["Graphics", "TEST printed graphic panel", "sqm", 25, 2, `${REMARK} graphic print`]];
+  ["Electrical", `TEST LED arm light ${MARK}`, "no", 15, 2, `${REMARK} light spotlight`], ["Graphics", "TEST printed graphic panel", "sqm", 25, 2, `${REMARK} graphic print`]];
 const savedUnit = (unit) => (unit === "no" ? "nos" : unit); // The app's own word for it.
 const CSV = ["section,description,unit_hint,internal_cost,markup_multiplier,remarks", ...PRICES.map((row) => row.join(","))].join("\n");
 const CUSTOMER = { "#clientNameEditor": "TEST - live check, please ignore", "#clientAttentionEditor": "Test Team", "#clientTitleEditor": "Test Lead",
@@ -55,6 +58,7 @@ const SAVED_AS = { "#clientNameEditor": ["client", "name"], "#clientAttentionEdi
   "#projectNumberEditor": ["project_number"], "#quoteDate": ["quote_date"] };
 // Words that would be a formula in a sheet, where a quote in another currency has its client, title, terms and notes.
 const FORMULAS = { "#clientNameEditor": "=1+1 TEST - live check, please ignore", "#projectTitleEditor": "+1 TEST booth", "#paymentTermsEditor": "-1 TEST payment terms", "#standardNotesEditor": "@SUM(1) TEST note" };
+// The made-up quote gives LIGHT an X, so its name has the mark too.
 const [CARPET, , WALL, COUNTER, LIGHT] = PRICES.map(([, name]) => name);
 // The Quote Basis of the quote that needs no AI: three lines of the price list, one it does not have, two notes, and one
 // line that Confirm cannot give a quantity by itself, as it makes two rows.
@@ -394,19 +398,22 @@ export const SIGNED_OUT_STEPS = [
   step("each", "SI-02", "A wrong password, then an email that is not allowed: the same answer", async (kit, app) => {
     const { page } = app;
     const answers = [];
+    const password = page.getByLabel("Password", { exact: true });
+    // SI-01 leaves the form open, and so does Try again. The app gives one address ten forms a minute, for both sign-ins.
+    if (!(await password.count())) await page.goto(app.window.baseUrl + "/login", { waitUntil: "domcontentloaded" });
     for (const email of [app.window.seat.email, "not-allowed@example.com"]) {
-      await page.goto(app.window.baseUrl + "/login", { waitUntil: "domcontentloaded" });
       await page.getByLabel("Email", { exact: true }).fill(email);
-      await page.getByLabel("Password", { exact: true }).fill("TEST-not-the-password");
+      await password.fill("TEST-not-the-password");
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
       await page.getByText("Could not sign in").waitFor();
       answers.push((await app.text("body")).replace(/reference \S+/, "reference"));
-      must(await page.getByText("Try again", { exact: true }).count() === 1, "there is no way back to the form");
+      const back = page.getByText("Try again", { exact: true });
+      must(await back.count() === 1, "there is no way back to the form");
+      await back.click();
+      await password.waitFor();
     }
     must(answers[0] === answers[1], "the two answers differ");
     must(answers[0].includes("The email or password is not right. Check both, then press Try again. If this keeps happening, contact support with reference"), "the answer has other words");
-    await page.getByText("Try again", { exact: true }).click();
-    await page.getByLabel("Password", { exact: true }).waitFor();
     return { said_twice: "Could not sign in", back: "Try again" };
   }),
 ];
