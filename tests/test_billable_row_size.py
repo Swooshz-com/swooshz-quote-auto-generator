@@ -928,6 +928,7 @@ class ReviseNoteTest(re_route.ReviseRouteFixture, unittest.TestCase):
                 ("For hall two\nten racks, 5 Jan", None), ("For hall two\r\nten racks, 5 Jan", None),
                 ("For hall two and\nten racks, 5 Jan", None),
                 ("Racks\tten\r\nTables\ttwo\r\nHall five\r\nTwo chairs by 5 Jan", None),
+                ("one hundred and\nfifty for hall 5", '"one hundred and" and "fifty for hall 5"'),
                 ("Shelves: ten\nTwo for hall 5", '"ten" and "Two for hall 5"'),
                 ("for hall 5 we have ten\r\ntwo are spare", '"hall 5 we have ten" and "two are"'),
                 ("please do twenty\nfive by 5 Jan", '"do twenty" and "five by 5 Jan"'),
