@@ -4534,7 +4534,7 @@ eval([
   "quoteFxMultiplier", "outputRowFxMultiplier", "convertedLineAmount", "outputRowQuoteAmount", "quoteUnitPriceValue", "roundCommercialCents", "formatAmount", "pricingAuthorityNumber", "unitPriceEditKind", "numberOrNull", "orderNumber",
   "quoteCommercialStateIsOwned", "effectiveOutputUnitPrice", "synchronizeOwnedOutputRowPrice", "recalculateOutputRow", "normalizeOutputRow", "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "outputPricingIsDeferred", "includedRowIsRefused", "rowNeedsManualInput", "matchSummaryStats", "outputRowsToLineItems", "pricingSelectionReviewMessage", "outputRowsValid", "dashboardCommercialsFromState",
-  "applyQuoteDetails", "applyPricingReferenceCommercialDefaults", "sortOutputRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
+  "applyQuoteDetails", "applyPricingReferenceCommercialDefaults", "outputRowsGivenAnotherSection", "sortOutputRows", "outputRowsShown", "outputRowPlaces", "outputRowLabel"
 ].map(extractFunction).join("\n"));
 
 state.outputRows = [
@@ -26302,7 +26302,7 @@ eval([
   "categoryOrderValue",
   "pricingReferenceOrder",
   "compareOrderValues",
-  "sortOutputRows",
+  "outputRowsGivenAnotherSection", "sortOutputRows",
   "resetOutputSortModeToPricingReference",
   "refreshOutputRowsFromLineItems",
   "ensureOutputRowsFromLineItems",
@@ -26428,16 +26428,17 @@ state.lineItems = [{
 }];
 state.outputRows = [];
 refreshOutputRowsFromLineItems();
+// As the Excel prints them: by the pricing reference, whatever the order of the sections on Quote Basis (#445 row 60).
 assert.deepStrictEqual(
   state.outputRows.map((row) => row.description),
   [
-    "nos. of 1m length x 1m height x 0.5m Width lockable counter; wooden construct in laminated finished as per design proposal",
     "nos. 85\" LED TV Monitor (With Speaker - Full HD)",
+    "nos. of 1m length x 1m height x 0.5m Width lockable counter; wooden construct in laminated finished as per design proposal",
   ]
 );
 assert.deepStrictEqual(
   state.outputRows.map((row) => row.source_basis_line_id),
-  ["basis-counter-selected", "basis-video-selected"]
+  ["basis-video-selected", "basis-counter-selected"]
 );
 state.quoteBasisSections = originalBasisSections;
 
@@ -26770,6 +26771,8 @@ function selectedPricingReferenceCurrency(){return "SGD";}
 function collectQuoteCurrency(){return "SGD";}
 function queueQuoteSessionDraftStateSave(){}
 const refusedQuoteSave = { say() {} };
+// What an edit means for a list price chosen before has its own tests (tests.test_typed_prices_after_analysis).
+const ListPriceChoices = { endWhereStaffPriced() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
 function normalizeOutputRow(row) { return row; }
@@ -27002,6 +27005,8 @@ function selectedPricingReferenceCurrency(){return "SGD";}
 function collectQuoteCurrency(){return "SGD";}
 function queueQuoteSessionDraftStateSave(){}
 const refusedQuoteSave = { say() {} };
+// What an edit means for a list price chosen before has its own tests (tests.test_typed_prices_after_analysis).
+const ListPriceChoices = { endWhereStaffPriced() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
 const assert = require("assert");
@@ -33889,6 +33894,8 @@ function pricingAuthorityContext(){return {};}
 function typedPriceInOtherCurrency(){return null;}
 function queueQuoteSessionDraftStateSave(){}
 const refusedQuoteSave = { say() {} };
+// What an edit means for a list price chosen before has its own tests (tests.test_typed_prices_after_analysis).
+const ListPriceChoices = { endWhereStaffPriced() {} };
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
 function normalizeOutputRow(row) { return row; }
@@ -33951,7 +33958,7 @@ eval([
   "categoryOrderValue",
   "pricingReferenceOrder",
   "compareOrderValues",
-  "sortOutputRows",
+  "outputRowsGivenAnotherSection", "sortOutputRows",
   "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "renderOutputEditCell",
   "renderOutputPriceCells", "renderPricingMatches",
