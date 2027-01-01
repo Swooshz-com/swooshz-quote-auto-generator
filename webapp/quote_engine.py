@@ -971,15 +971,29 @@ def says_some_of(more: frozenset[str], said: frozenset[str]) -> bool:
     return bool(words & said or more - words and more - words <= said)
 
 
-def longer_items_named_in_part(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> list[str]:
+def longer_items_named_in_part(
+    line_text: Any, item: dict[str, Any], evidence: CatalogEvidence, *, behind_a_relation: bool = True,
+) -> list[str]:
     """The ids of the other rows a line may mean, in the price list's order: their name is about the same thing as this one's, says
     all of it and more, and the line says some of that more: "LED TV on stand" beside "LED TV" and "LED TV on mobile floor stand"
-    (#446 row 65). Of many longer names only those the line says most of: "white, with door" is no "blue, with door"."""
+    (#446 row 65). Of many longer names only those the line says most of: "white, with door" is no "blue, with door".
+
+    A relation word may stand in front of the thing in the longer name ("Made to measure curtain"), which then seems to be about
+    another. It is the same thing where the line says the whole name, and some of the more in front of its own first relation
+    word: "Curtain, made to measure", but not "Spotlight over display shelf" for "Display shelf with spotlight" (#446 row 81).
+    That only ever makes a line wait: the check that refuses lines leaves such names out (`behind_a_relation`)."""
     own, said = item_words(item, evidence), evidence.read(name_words, line_text)
     subjects = {subject_of(name, evidence) for name in catalog_reference_values(item)}
+    # "Made-to-measure" is one word to `is_about`, and three here.
+    first = subject_of(line_text, evidence) | subject_of(str(line_text or "").replace("-", " "), evidence)
+
+    def same_thing(name: str) -> bool:
+        words = evidence.read(name_words, name)
+        return any(subject <= subject_of(name, evidence) for subject in subjects) or (
+            behind_a_relation and words <= said and bool((words - own) & first))
+
     said_of = {(identity, name): len(evidence.read(name_words, name) & said) for identity, name in evidence.names_with(own, said - own)
-               if any(subject <= subject_of(name, evidence) for subject in subjects)
-               and says_some_of(evidence.read(name_words, name) - own, said)}
+               if same_thing(name) and says_some_of(evidence.read(name_words, name) - own, said)}
     most = max(said_of.values(), default=0)
     return evidence.in_list_order(identity for (identity, _name), count in said_of.items() if count == most)
 
@@ -1024,7 +1038,7 @@ def names_this_item_and_a_longer_one(line_text: Any, item: dict[str, Any], evide
     names = [evidence.read(name_words, value) for value in catalog_reference_values(item)]
     return (any(name <= said and all(other <= name or name <= other for other in listed) for name in names)
             and not denies_something(detail) and not line_is_about_something_else(detail, item, evidence)
-            and bool(longer_items_named_in_part(detail, item, evidence)))
+            and bool(longer_items_named_in_part(detail, item, evidence, behind_a_relation=False)))
 
 
 def shorter_items_named(detail: Any, item: dict[str, Any], evidence: CatalogEvidence) -> set[str]:

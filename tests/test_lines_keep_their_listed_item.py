@@ -542,6 +542,19 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual(sorted(self.excel(drafted, {"screen": "tv-stand", "wall": "a-white"})), sorted(
             [("LED TV on mobile floor stand", "2 nos", "640.0"), ("Partition wall, white, with window", "9 sqm", "720.0")]))
 
+    def test_a_longer_item_is_offered_where_a_word_of_relation_stands_in_front_of_the_thing(self):
+        # Row 81. The labels differ, as an import may give them: with the longer name as a label the words rule the shorter item out.
+        self.list_items(listed("curtain", "Curtain", "nos", 12, object_families=["curtain"]), listed("made", "Made to measure curtain", "nos", 30, object_families=["tailored_drape"]),
+                        listed("spot", "Spotlight", "nos", 25, object_families=["spotlight"]), listed("lit-shelf", "Display shelf with spotlight", "nos", 90, object_families=["lit_shelf"]))
+        drafted = self.assert_drafted(
+            {"plain": ("Curtain, made to measure", "curtain", 2, "nos"), "hyphen": ("[ Curtain ] - Made-to-measure, grey", "curtain", 3, "nos"),
+             "right": ("Curtain, white, made in one piece", "curtain", 4, "nos"), "place": ("Spotlight over display shelf", "spot", 5, "nos")},
+            {"plain": ("", "Curtain, made to measure", "nos", ["curtain", "made"]), "hyphen": ("", "Curtain - Made-to-measure, grey", "nos", ["curtain", "made"]),
+             "right": ("curtain", "[ Curtain ] - White, made in one piece", "nos", []), "place": ("spot", "[ Spotlight ] - Over display shelf", "nos", [])})
+        self.assertEqual({row["source_basis_line_id"] for row in drafted["line_items"] if row.get("effective_unit_price")}, {"right", "place"})
+        self.assertEqual(sorted(self.excel(drafted, {"plain": "made", "hyphen": "curtain"})), sorted(
+            [("Made to measure curtain", "2 nos", "60.0"), ("Curtain", "3 nos", "36.0"), ("Curtain", "4 nos", "48.0"), ("Spotlight", "5 nos", "125.0")]))
+
     def test_a_line_whose_words_rule_the_shorter_item_out_is_still_priced_later(self):
         # Where the longer item's labels hold its whole name, the words rule the shorter one out, as they did before.
         self.list_items(*SCREENS_BY_NAME)
@@ -764,7 +777,8 @@ class LeftOpenTest(unittest.TestCase):
 
     def test_which_refused_lines_staff_can_pick_the_named_item_for(self):
         lookup = s.pricing_catalog_runtime_lookup({"items": [
-            *self.ITEMS, *LONGER[:2], listed("banner", "Roll up banner", "nos"), listed("plain-stool", "Bar stool", "nos", object_families=["stool"])]})
+            *self.ITEMS, *LONGER[:2], listed("banner", "Roll up banner", "nos"), listed("plain-stool", "Bar stool", "nos", object_families=["stool"]),
+            listed("laminate", "Laminate finish to partition wall", "sqm")]})
         evidence = quote_engine.CatalogEvidence(list(lookup.values()))
         for words, item_id, picked in (
                 ("[ Direct print on 5mm board ] - Direct print on 5mm foam", "on-board", True),
@@ -777,6 +791,8 @@ class LeftOpenTest(unittest.TestCase):
                 ("[ Bar stool ] - Bar stool, no backrest", "plain-stool", False),
                 ("[ Bar stool ] - Bar stool with lock", "plain-stool", False),
                 ("[ Bar stool ] - Bar with backrest", "plain-stool", False),
+                # It is another listed item, whose name ends in this one's (row 81).
+                ("[ Partition wall ] - Laminate finish to partition wall", "wall", False),
                 # It names one more listed item.
                 ("[ Direct print on 5mm board ] - Direct print on 5mm foam and roll up banner", "on-board", False),
                 # It says nothing that the longer name has more, or is about another thing.
