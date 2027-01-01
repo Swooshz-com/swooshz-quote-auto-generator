@@ -535,6 +535,7 @@ async function lifecycleCases() {
     const auth = lifecycleFixture(["recoverRequiredAuthentication"]);
     const a = auth.context, s = auth.state;
     a.authenticationRecoveryPromise = null; a.browserRecoveryEpoch = 1;
+    a.signInMessageIsWanted = false; a.signInElsewhere = { refused() {} };
     a.currentBrowserRecoveryScope = () => "synthetic-scope";
     a.clearQuoteSessionDraftSaveTimer = () => {};
     a.renderAuthState = () => {};

@@ -195,6 +195,15 @@ export class SyntheticQuoteRun {
     this.browser = await chromium.launch({ headless: true });
   }
 
+  // A second pricing reference with the same items, for a run on file storage, where the server saves none. Pages opened from
+  // here on list it.
+  async addPricingReference(label) {
+    const id = "synthetic-second-fixture-pricing", dir = path.join(this.dirs.pricing, id);
+    await fs.cp(path.join(this.dirs.pricing, fixtureId), dir, { recursive: true });
+    const file = path.join(dir, "reference.json");
+    await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, "utf8")), id, label }, null, 2));
+  }
+
   // The canned AI reply; the server reads it at every analysis, so a later one can answer a re-analysis.
   async setScenario(scenario) {
     await fs.writeFile(this.scenarioPath, JSON.stringify(scenario, null, 2));
