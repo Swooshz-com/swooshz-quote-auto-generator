@@ -90,7 +90,7 @@
   "tests/test_copy_live_objects_to_rehearsal.py": 0.6,
   "tests/test_copy_opens_browser.py": 145.0,
   "tests/test_count_undecided_confirmed_quotes.py": 5.1,
-  "tests/test_current_files_browser.py": 74.0,
+  "tests/test_current_files_browser.py": 95.0,
   "tests/test_current_workbook_receipt.py": 0.3,
   "tests/test_customer_checkpoint.py": 0.2,
   "tests/test_customer_file_check.py": 12.7,

@@ -140,6 +140,24 @@ class PicturesByNameTest(unittest.TestCase):
                 self.assertEqual(self.reads.call_count, 0)
         self.assertEqual([how for how in asked if asked[how] != asked["sent"]], [])
 
+    def test_a_pdf_without_a_type_counts_as_a_pdf_by_its_name(self):
+        """Before: a Re on a quote whose only file is a PDF for which the browser gave no type asked for the files again."""
+        def unlabelled(name="Synthetic plan.PDF", type="application/octet-stream"):
+            return {"name": name, "type": type}
+        for images in ([unlabelled()], [unlabelled(type="application/x-pdf")]):
+            with self.subTest("Re", images=images):
+                status, answer, payload = self.start("basis_chat", images)
+                self.assertEqual((status, payload and payload["images"]), (202, images), answer)
+        for images in ([], [unlabelled("notes.txt", "text/plain")], [unlabelled("plan.pdf.txt")], [unlabelled("plan")]):
+            with self.subTest("Re without a file", images=images):
+                status, answer, handed = self.start("basis_chat", images)
+                self.assertEqual((status, answer["errors"], handed), (400, [s.MISSING_IMAGES_MESSAGE], None))
+        for kind in ("draft", "generate"):  # never left out without a word: the page asks again, with the contents
+            for images in ([unlabelled()], [self.named("render-1"), unlabelled()]):
+                with self.subTest(kind, images=len(images)):
+                    self.assert_refused(kind, images)
+        self.assertEqual(s.reference_file_mime_type(unlabelled(type="image/gif")), "image/gif", "a picture stays what its record says")
+
     def test_an_analysis_gets_the_saved_bytes_before_any_money_is_claimed(self):
         _status, _answer, sent = self.start("draft", [self.file("render-1"), self.file("render-2")])
         self.assertEqual(self.reads.call_count, 0)
