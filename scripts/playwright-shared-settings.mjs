@@ -134,13 +134,37 @@ class ProfileEditor {
     for (const [field, text] of Object.entries(fields)) await this.page.locator(`#${field}Editor`).fill(text);
   }
 
-  // Saves under this name, answering yes when asked to overwrite, and returns what staff then see.
-  async save(label) {
+  // Presses Save under this name and returns what the overwrite question says.
+  async ask(label) {
     if (!await this.page.locator("#profileNameModal").isVisible()) await this.page.locator("#savePresetButton").click();
     await this.page.locator("#profileNameInput").fill(label);
+    return this.question();
+  }
+
+  async question() {
     await this.page.locator("#confirmProfileNameButton").click();
-    const asked = this.page.locator("#confirmProfileOverwriteButton");
-    await asked.click();
+    await this.page.locator("#confirmProfileOverwriteButton").waitFor({ state: "visible" });
+    return (await this.page.locator("#profileOverwriteText").innerText()).replace(/\s+/g, " ").trim();
+  }
+
+  // Saves under this name, answering yes when asked to overwrite, and returns what staff then see.
+  async save(label) {
+    await this.ask(label);
+    return this.overwrite();
+  }
+
+  async refuseOverwrite() {
+    await this.page.locator("#cancelProfileOverwriteButton").click();
+    await this.cancel();
+  }
+
+  async importFile(label, defaults) {
+    await this.page.locator("#importPresetFile").setInputFiles({ name: "profile.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ profile: { label, defaults } })) });
+    await this.page.locator("#profileNameModal").waitFor({ state: "visible" });
+  }
+
+  async overwrite() {
+    await this.page.locator("#confirmProfileOverwriteButton").click();
     await this.page.waitForFunction(() => !state.profileSaveBusy, null, { timeout: 30000 });
     return { open: await this.page.locator("#profileNameModal").isVisible(), error: withoutReference(await this.page.locator("#profileNameError").textContent()),
       status: withoutReference(await this.page.locator("#presetStatus").innerText()) };
@@ -148,6 +172,30 @@ class ProfileEditor {
 
   async cancel() {
     await this.page.locator("#cancelProfileNameButton").click();
+  }
+
+  async ready() {
+    await this.page.waitForFunction(() => !state.isBooting && !appIsBusy(), null, { timeout: 30000 });
+  }
+
+  async refresh() {
+    await this.page.reload();
+    await this.ready();
+    await run.openPanel(this.page, "quote_company");
+  }
+
+  // Back to the Dashboard, the page loaded anew, and Modify quote: what Quote Company then knows of the profile.
+  async reopen(address) {
+    const quote = await this.page.evaluate(() => state.quoteSessionId);
+    await this.page.locator("#backToDashboardButton").click();
+    await this.page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+    await run.moveTo(this.page, address);
+    await this.page.reload();
+    await this.ready();
+    await run.openDashboardQuote(this.page, quote);
+    await run.openPanel(this.page, "quote_company");
+    return this.page.evaluate(() => ({ version: state.openedCompanyProfile?.revision, fields: Boolean(state.openedCompanyProfile?.fields),
+      unsaved: recoveryCopyFingerprint(buildSessionSnapshot()) !== recoveryAcknowledgedDraft.fingerprint }));
   }
 
   shown() {
@@ -386,6 +434,94 @@ try {
       && changed.includes("1 pricing row amended in Review Rows.") && namesNoRow(changed), { made: made.status, refused, opened, changed });
   });
 
+  // Row 49: with the Review table still open, the box gives each row as it is now, once.
+  const inOpenTable = async (edit) => {
+    await second.page.locator("#pricingReferenceManageStatus [data-pricing-reference-table-open]").click();
+    const rows = Object.fromEntries(await Promise.all(["carpet", "spotlight", "banner"].map(async (name) => {
+      const index = await second.page.evaluate((text) => state.pendingPricingReference.items.findIndex((item) => item.description === text), row(name));
+      return [name, second.page.locator("#pricingReferenceTableBody tr").nth(index)];
+    })));
+    await edit((name, field, value) => rows[name].locator(`[data-preview-field='${field}']`).fill(String(value)));
+    await second.page.locator("#pricingReferenceTableCloseButton").click();
+  };
+  const once = (said, text) => said.split(text).length === 2;
+
+  await bothOpen("namedRowsFollowTheOpenTable", async (id) => {
+    const refused = await threeRowsRefused();
+    const said = {};
+    await inOpenTable(async (type) => {
+      await type("carpet", "internal_cost", 13);
+      said.cost = await second.says();
+      await type("carpet", "internal_cost", "abc");
+      said.noNumber = await second.says();
+      await type("carpet", "internal_cost", "");
+      said.empty = await second.says();
+      await type("carpet", "description", "synthetic rug");
+      await type("banner", "description", "synthetic flag");
+      said.renamed = await second.says();
+    });
+    said.closed = await second.says();
+    await second.remove("spotlight");
+    said.removed = await second.says();
+    const spotlight = '"synthetic spotlight" (cost: saved 21, yours 22)';
+    const flag = 'Still in the list: "synthetic flag" (you removed it, the newest version changed it).';
+    check("namedRowsFollowTheOpenTable", refused.includes(changedInBoth(12))
+      && said.cost.includes(`${REFUSED} ${changedInBoth(13)} ${STILL_IN_LIST} ${CHECK_AND_SAVE}`)
+      && said.noNumber.includes(`${REFUSED} ${changedInBoth("abc")} ${STILL_IN_LIST} ${CHECK_AND_SAVE}`) && said.empty.includes(changedInBoth("empty"))
+      && Object.values(said).every((text) => once(text, "Changed in both versions") && once(text, "Still in the list"))
+      && [said.renamed, said.closed].every((text) => text.includes(`Changed in both versions: "synthetic rug" (cost: saved 11, yours empty), ${spotlight}. ${flag}`))
+      && said.removed.includes('"synthetic spotlight" (you removed it)'), { refused, said });
+  });
+
+  // The notice after a refused delete is made the same way.
+  await bothOpen("namedRowsFollowAfterARefusedDelete", async (id) => {
+    await first.change("carpet", "internal_cost", 11);
+    await first.save();
+    await second.change("carpet", "internal_cost", 12);
+    await second.askDelete();
+    const refused = await second.pressDelete();
+    await second.page.locator("#cancelPricingReferenceDeleteButton").click();
+    const before = await second.says();
+    let typed = "";
+    await inOpenTable(async (type) => { await type("carpet", "internal_cost", 13); typed = await second.says(); });
+    const said = (cost) => `The newest version is now loaded, with your changes put back on top. Changed in both versions: "synthetic carpet" (cost: saved 11, yours ${cost}). Check them, then press Save again.`;
+    check("namedRowsFollowAfterARefusedDelete", refused.asking && before.includes(said(12)) && typed.includes(said(13)) && once(typed, "Changed in both versions"), { refused, before, typed });
+  });
+
+  // Row 50: the second refusal comes from another field of a row already named.
+  await bothOpen("secondRefusalKeepsTheCosts", async (id) => {
+    await first.change("carpet", "internal_cost", 11);
+    await first.save();
+    await second.change("carpet", "internal_cost", 12);
+    const refused = await second.save();
+    await first.change("carpet", "remarks", "Synthetic remark");
+    await first.save();
+    const again = await second.save();
+    await second.change("carpet", "internal_cost", 11);
+    const equal = await second.says();
+    await second.change("carpet", "internal_cost", 12);
+    const saved = await second.save();
+    const after = await stored(id);
+    const named = 'Changed in both versions: "synthetic carpet" (cost: saved 11, yours 12).';
+    check("secondRefusalKeepsTheCosts", refused.includes(named) && again.includes(`${REFUSED} ${named} ${CHECK_AND_SAVE}`)
+      && equal.includes('Changed in both versions: "synthetic carpet".') && saved.includes("Saved successfully.")
+      && same(after, { tax: 0.09, rows: { ...START, carpet: 12 } }), { refused, again, equal, saved, after });
+  });
+
+  // Row 51: saved on the second press, but the settings list cannot be read.
+  await bothOpen("savedWithTheListUnread", async (id) => {
+    await saveTax(id, 0.08);
+    await second.change("carpet", "internal_cost", 11);
+    const refused = await second.save();
+    await second.page.route("**/api/profiles", (route) => route.fulfill({ status: 502, contentType: "text/html", body: "Synthetic proxy" }));
+    const saved = await second.save();
+    await second.page.unroute("**/api/profiles");
+    const after = await stored(id);
+    const said = `Synthetic shared ${cases} Saved, but the settings list could not refresh. Reload the app and check the pricing reference list. Code: RESULT_NOT_READY.`;
+    check("savedWithTheListUnread", refused.includes(REFUSED) && /^saved reference /i.test(saved) && saved.replace(/ Review$/i, "").endsWith(said)
+      && saved.length - " Review".length === "Saved reference ".length + said.length && same(after, { tax: 0.08, rows: { ...START, carpet: 11 } }), { refused, saved, after });
+  });
+
   // Company profiles: the same on Quote Company, field by field.
   if (!only || only.startsWith("profile")) {
     const PROFILES = "/api/settings/profiles";
@@ -510,6 +646,168 @@ try {
       const saved = await two.save(label);
       const after = await storedProfile(id);
       check("profileOverwrittenByName", !saved.open && same({ ...after, logo: "" }, { header: "Second header", terms: ["Second terms"], notes: ["Second notes"], acceptance: "Second acceptance", logo: "" }), { saved, after });
+    });
+
+    // Row 31: where nothing is merged, the overwrite question says that somebody else changed the profile.
+    const CHANGED = "Someone changed this profile after you opened it. Overwrite replaces that change.";
+    const asksOnly = (label) => `A profile named "${label}" already exists. Overwrite it with the current quote company defaults? The saved profile settings will be replaced.`;
+    const theyChange = async (label, fields) => {
+      await one.type(fields);
+      const saved = await one.save(label);
+      if (saved.open) throw new Error("the other admin's change was not saved: " + saved.error);
+    };
+    const listUnread = async (admin, body) => {
+      const list = (route) => (route.request().method() === "GET" ? route.fulfill({ status: 502, contentType: "text/html", body: "Synthetic proxy" }) : route.fallback());
+      await admin.page.route(`**${PROFILES}`, list);
+      try { return await body(); } finally { await admin.page.unroute(`**${PROFILES}`, list); }
+    };
+    // A save that is done, without its answer, while the list cannot be read either: nobody knows it was done.
+    const saveUnheard = (admin, label) => listUnread(admin, async () => {
+      const lose = async (route) => { if (route.request().method() !== "POST") return route.fallback(); await route.fetch(); return route.abort("connectionreset"); };
+      await admin.page.route(`**${PROFILES}`, lose);
+      try { return await admin.save(label); } finally { await admin.page.unroute(`**${PROFILES}`, lose); }
+    });
+
+    await profileCase("profileByNameListStale", [one], async (id, label) => {
+      await two.type({ standardNotes: "Second notes" });
+      await theyChange(label, { paymentTerms: "First terms" });
+      const newest = await storedProfile(id);
+      const first = await two.ask(label);
+      const refused = await two.overwrite();
+      const kept = await storedProfile(id);
+      const second = await two.question();
+      await two.refuseOverwrite();
+      const cancelled = await storedProfile(id);
+      const third = await two.ask(label);
+      const saved = await two.overwrite();
+      // Their own save is nobody else's.
+      await two.type({ standardNotes: "Second notes again" });
+      const own = await two.ask(label);
+      await two.refuseOverwrite();
+      // Nor in a quote that was filled from the version before it.
+      await two.page.evaluate((profile) => restoreOpenedCompanyProfile({ id: profile, revision: state.openedCompanyProfile.revision - 1 }, false), id);
+      const ownInAnother = await two.ask(label);
+      await two.refuseOverwrite();
+      const after = await storedProfile(id);
+      check("profileByNameListStale", first === asksOnly(label) && refused.open && same(kept, newest) && second === `${asksOnly(label)} ${CHANGED}` && same(cancelled, newest)
+        && third === second && !saved.open && own === asksOnly(label) && ownInAnother === own && same(after.notes, ["Second notes"]), { first, refused, kept, second, cancelled, third, saved, own, ownInAnother, after });
+    });
+
+    await profileCase("profileByNameListRead", [one], async (id, label) => {
+      await theyChange(label, { paymentTerms: "First terms" });
+      await two.readList(`198.51.104.${cases}`);
+      const newest = await storedProfile(id);
+      await two.page.setViewportSize({ width: 390, height: 844 });
+      const asked = await two.ask(label);
+      // On a phone the whole question and both buttons are on the screen.
+      const fits = await two.page.evaluate(() => ["#profileOverwriteText", "#cancelProfileOverwriteButton", "#confirmProfileOverwriteButton"].every((selector) => {
+        const element = document.querySelector(selector), box = element.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight && element.scrollWidth <= element.clientWidth + 1;
+      }));
+      if (process.env.SQAG_QUESTION_PICTURE) await two.page.screenshot({ path: process.env.SQAG_QUESTION_PICTURE });
+      await two.refuseOverwrite();
+      await two.page.setViewportSize({ width: 1280, height: 900 });
+      const kept = await storedProfile(id);
+      check("profileByNameListRead", asked === `${asksOnly(label)} ${CHANGED}` && fits && same(kept, newest), { asked, fits, kept });
+    });
+
+    // The list is read again while the question is open: Overwrite never replaces more than the question was about.
+    await profileCase("profileChangedWhileAsked", [one], async (id, label) => {
+      await two.type({ standardNotes: "Second notes" });
+      const first = await two.ask(label);
+      await theyChange(label, { paymentTerms: "First terms" });
+      const newest = await storedProfile(id);
+      await two.readList(`198.51.104.${cases}`);
+      const refused = await two.overwrite();
+      const kept = await storedProfile(id);
+      const second = await two.question();
+      await two.refuseOverwrite();
+      check("profileChangedWhileAsked", first === asksOnly(label) && refused.open && same(kept, newest) && second === `${asksOnly(label)} ${CHANGED}`, { first, refused, kept, second });
+    });
+
+    // An import says it too, and its own save is then held like any other: a later save merges.
+    await profileCase("profileAfterAnImport", [one], async (id, label) => {
+      const imported = { company: { name: "Imported company", header_details: "Imported header" }, quote_text: { payment_terms: ["Imported terms"], standard_notes: ["Imported notes"], acceptance_text: "Imported acceptance" } };
+      await theyChange(label, { paymentTerms: "First terms" });
+      await two.readList(`198.51.104.${cases}`);
+      await two.importFile(label, imported);
+      const asked = await two.question();
+      const saved = await two.overwrite();
+      await one.load(id, `198.51.105.${cases}`);
+      await theyChange(label, { paymentTerms: "First terms again" });
+      await two.type({ standardNotes: "Second notes" });
+      const own = await two.ask(label);
+      const refused = await two.overwrite();
+      const again = await two.save(label);
+      const after = await storedProfile(id);
+      check("profileAfterAnImport", asked.startsWith(`A profile named "${label}" already exists. Overwrite it with the imported quote company defaults?`) && asked.endsWith(` will be replaced after saving. ${CHANGED}`)
+        && !saved.open && own === asksOnly(label) && refused.error === `${REFUSED_PROFILE} ${CHECK_PROFILE}` && !again.open
+        && same({ ...after, logo: "" }, { header: "Imported header", terms: ["First terms again"], notes: ["Second notes"], acceptance: "Imported acceptance", logo: "" }), { asked, saved, own, refused, again, after });
+    });
+
+    // Loaded, then the tab is refreshed: the save merges as it does without the refresh, the logo too.
+    await profileCase("profileAfterARefresh", [one], async (id, label) => {
+      await one.page.locator("#headerLogoInput").setInputFiles(LOGO);
+      await one.page.waitForFunction(() => state.headerLogo?.data_url, null, { timeout: 30000 });
+      await one.save(label);
+      await two.load(id, `198.51.104.${cases}`);
+      await two.type({ standardNotes: "Second notes" });
+      await two.refresh();
+      const copy = await two.page.evaluate(() => ({ held: Boolean(state.openedCompanyProfile?.fields), picture: JSON.stringify(state.openedCompanyProfile || {}).includes("data:image"),
+        inTheQuote: Object.keys(currentQuoteSessionDraftState().openedCompanyProfile || {}) }));
+      await theyChange(label, { paymentTerms: "First terms" });
+      await two.readList(`198.51.105.${cases}`);
+      const own = await two.ask(label);
+      const refused = await two.overwrite();
+      const again = await two.save(label);
+      const after = await storedProfile(id);
+      check("profileAfterARefresh", copy.held && !copy.picture && same(copy.inTheQuote, ["id", "revision"]) && own === asksOnly(label) && refused.error === `${REFUSED_PROFILE} ${CHECK_PROFILE}` && !again.open
+        && same(after, { ...BEFORE, terms: ["First terms"], notes: ["Second notes"], logo: LOGO.name }), { copy, own, refused, again, after });
+    });
+
+    // One's own save without an answer, then an edit: the question blames nobody, and the save is not refused.
+    await profileCase("profileOwnSaveUnheard", [two], async (id, label) => {
+      await two.type({ paymentTerms: "Second terms" });
+      const lost = await saveUnheard(two, label);
+      const between = await storedProfile(id);
+      await two.type({ standardNotes: "Second notes" });
+      const asked = await two.question();
+      const saved = await two.overwrite();
+      const after = await storedProfile(id);
+      check("profileOwnSaveUnheard", lost.open && same(between.terms, ["Second terms"]) && asked === asksOnly(label) && !saved.open && saved.status === `Saved "${label}".`
+        && same(after, { ...BEFORE, terms: ["Second terms"], notes: ["Second notes"] }), { lost, between, asked, saved, after });
+    });
+
+    await profileCase("profileOwnSaveByNameUnheard", [], async (id, label) => {
+      await two.type({ paymentTerms: "Second terms by name" });
+      const lost = await saveUnheard(two, label);
+      await two.type({ standardNotes: "Second notes by name" });
+      const asked = await two.question();
+      await two.refuseOverwrite();
+      const after = await storedProfile(id);
+      check("profileOwnSaveByNameUnheard", lost.open && asked === asksOnly(label) && same(after.terms, ["Second terms by name"]), { lost, asked, after });
+    });
+
+    // A quote opened again from the Dashboard, in a page that lists the profiles only after the change.
+    await profileCase("profileInAQuoteOpenedAgain", [two], async (id, label) => {
+      // First without another admin: their own save without an answer is not blamed on anybody.
+      const held = await two.reopen(`198.51.104.${cases}`);
+      await two.type({ paymentTerms: "Second terms" });
+      const lost = await saveUnheard(two, label);
+      await two.type({ standardNotes: "Second notes" });
+      const own = await two.question();
+      const saved = await two.overwrite();
+      const ownStored = await storedProfile(id);
+      check("profileOwnSaveUnheardInAQuoteOpenedAgain", held.version === 1 && !held.fields && !held.unsaved && lost.open && own === asksOnly(label) && !saved.open
+        && same(ownStored, { ...BEFORE, terms: ["Second terms"], notes: ["Second notes"] }), { held, lost, own, saved, ownStored });
+      await one.load(id, `198.51.105.${cases}`);
+      await theyChange(label, { headerDetails: "First header" });
+      const newest = await storedProfile(id);
+      const again = await two.reopen(`198.51.106.${cases}`);
+      const asked = await two.ask(label);
+      await two.refuseOverwrite();
+      const kept = await storedProfile(id);
+      check("profileInAQuoteOpenedAgain", !again.fields && !again.unsaved && asked === `${asksOnly(label)} ${CHANGED}` && same(kept, newest), { again, asked, kept });
     });
   }
 

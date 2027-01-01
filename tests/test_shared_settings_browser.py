@@ -26,6 +26,19 @@ CHECKS = (
     'profileNewestNotRead',
     'profileSavedTwiceByOneAdmin',
     'profileOverwrittenByName',
+    'namedRowsFollowTheOpenTable',
+    'namedRowsFollowAfterARefusedDelete',
+    'secondRefusalKeepsTheCosts',
+    'savedWithTheListUnread',
+    'profileByNameListStale',
+    'profileByNameListRead',
+    'profileChangedWhileAsked',
+    'profileAfterAnImport',
+    'profileAfterARefresh',
+    'profileOwnSaveUnheard',
+    'profileOwnSaveByNameUnheard',
+    'profileOwnSaveUnheardInAQuoteOpenedAgain',
+    'profileInAQuoteOpenedAgain',
 )
 
 
