@@ -16619,8 +16619,9 @@ function basisPricingRow(line, section) {
   delete row.deferred_pricing;
   const own = row.list_price_chosen ? ListPriceChoices.atListPrice(row) : row;
   if (!changed) return own;
+  // By its item's name, also where Re gave the line its own words: the analysis' price is for that name (#430).
   return normalizeLineItem({ ...(otherItem ? copiedQuotePricingRow(own) : own), quantity: line.quantity, unit: line.unit,
-    ...(reworded ? { description: outputCatalogDescription(line) } : {}) });
+    ...(reworded ? { description: outputCatalogDescription({ ...line, own_words: false }) } : {}) });
 }
 
 // Whether basisPricingRow gives the analysis' row: the line has none of its own, in Output or beside Quote Basis.
