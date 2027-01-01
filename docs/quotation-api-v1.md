@@ -598,7 +598,7 @@ one the analysis excludes and gives no size. Before this, that quote was made wi
 nothing said so. A unit written only in a line's words is the line's unit, on every tag and whatever pricing
 keyword its row has, where it stands beside the line's own quantity at the start of the words or right after a
 name in brackets: "28 nos lit arch", "[ Lit arch ] - 28 nos" and "[ Lit arch ] - 28 nos two sided", each 28, are
-28 nos. The units read there are sqm, m2 and sq m (sqm); nos, no, pc, pcs, piece, pieces, unit and units (nos);
+28 nos. The units read there are sqm, m2, sq m and square metres written out (sqm); nos, no, pc, pcs, piece, pieces, unit and units (nos);
 set and sets (sets); lot and lots (lot); each and ea (each); m length and m run (m length). There is a space
 between the count and the unit. A line that starts with sqm, sq m, m2, nos, no, lot, set, sets, m, m length or
 m run and no count, such as "Set of chairs", 28, is counted in it: 28 sets. After a count, plain metres are not

@@ -31543,9 +31543,10 @@ def staff_booth_rescale_note(rescale: Any, staff_kept: int = 0) -> str:
     )
 
 
-# An area unit the customer text cleaner does not read: right after its number ("72m2", "72sq m"), or "m\u00b2" anywhere.
+# An area whose unit the customer text cleaner does not read: right after its number ("72m2", "72sq m"), "m\u00b2" anywhere, or
+# written out ("72 square metres"). Every form of `BOOTH_AREA_UNIT` but a "2" that stands apart ("height 4m 2").
 UNREAD_AREA_UNIT_RE = re.compile(
-    rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?P<space>\s*)(?P<unit>m(?:2|\s*\^2|\s*\u00b2)|sq\.?\s*m)(?!\w)", re.IGNORECASE)
+    rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?P<space>\s*)(?P<unit>(?!m\s+2){BOOTH_AREA_UNIT})(?!\w)", re.IGNORECASE)
 
 
 def is_square_metres(unit: Any) -> bool:

@@ -323,6 +323,24 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual(self.excel(drafted), [("Two seater sofa", "3 nos", "240.0"), ("Two seater sofa", "2 nos", "160.0"),
                                                ("Woven floor mat", "20 sqm", "240.0"), ("Woven floor mat", "5 sqm", "60.0")])
 
+    # Row 84: an area written out
+
+    def test_an_area_written_out_reads_sqm_on_the_page_and_in_the_excel(self):
+        self.list_items(listed("turf", "Turf mat 6 square metres", "nos", 40), listed("rug", "Rug sold by the square metre", "sqm", 30))
+        lines = {"metres": ("Mesh ceiling, 24 square metres, white", "", 24, "sqm"), "meters": ("Net ceiling, 25 Square Meters", "", 25, "sqm"), "short": ("Silk ceiling (26 sq metres)", "", 26, "sqm"),
+                 "stays": ("Power cable, 4 sq mm", "", 3, "nos"), "size": ("[ Turf mat 6 square metres ] - 6 square metres each", "turf", 2, "nos"),
+                 "name": ("Rug sold by the square metre, 27 square metres", "rug", 27, "sqm")}
+        words = {"metres": "Mesh ceiling, 24 sqm, white", "meters": "Net ceiling, 25 sqm", "short": "Silk ceiling (26 sqm)", "stays": "Power cable, 4 sq mm",
+                 "size": "[ Turf mat 6 square metres ] - 6 square metres each", "name": "[ Rug sold by the square metre ] - 27 sqm"}
+        drafted = self.staff_draft(lines)
+        for path, draft in (("staff", drafted), ("api", self.api_draft(lines))):
+            with self.subTest(path):
+                self.assertEqual({line_id: said[:2] for line_id, said in self.as_drafted(draft).items()}, {line_id: (lines[line_id][1], text) for line_id, text in words.items()})
+        output = {row["source_basis_line_id"]: row["description"] for row in self.page(drafted)[0]["raw"]["line_items"]}
+        self.assertEqual([output[line_id] for line_id in ("metres", "meters", "short", "stays")], [words[line_id] for line_id in ("metres", "meters", "short", "stays")])
+        self.assertEqual({name for name, _size, _amount in self.excel(drafted)},
+                         {*(words[line_id] for line_id in ("metres", "meters", "short", "stays")), "Turf mat 6 square metres", "Rug sold by the square metre"})
+
     # Row 60: words of place
 
     def test_a_word_of_place_does_not_cost_a_line_its_item(self):

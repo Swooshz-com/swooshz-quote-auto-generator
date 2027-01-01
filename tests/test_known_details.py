@@ -2689,6 +2689,13 @@ class KnownDetailsDraftTest(unittest.TestCase):
         self.assertEqual(written["line_items"][0]["description"], "Stage kit 12m2 with 72sqm carpet")
         self.assertEqual(written["quote_basis_sections"][0]["lines"][1]["text"], "72m2 assumed")  # No quote shows a note.
 
+    def test_every_way_the_unit_box_reads_square_metres_reads_sqm_in_the_words_too(self):
+        for unit in ("m2", "m\u00b2", "m^2", "sq m", "sq.m", "square metre", "square meter", "square metres", "square meters", "SQM"):
+            with self.subTest(unit):
+                self.assertEqual(webapp.normalize_pricing_unit(unit).lower(), "sqm")
+                written = webapp.with_areas_in_sqm({"line_items": [{"description": f"Carpet, 72 {unit}, 4 square metal frames and 8m x 9{unit}"}]}, {}, 72)
+                self.assertEqual(written["line_items"][0]["description"], f"Carpet, 72 sqm, 4 square metal frames and 8m x 9{unit}")  # The second states two sides.
+
     def test_floor_line_text_after_apply_never_blocks_the_draft(self):
         # PR 622 G2 M1, L1, L2 on the real draft path: the reviewer's shapes draft, offer Apply and draft again after it,
         # with the line and row at 96 sqm and the plain line's match and price; the offered line text reads cleanly.
