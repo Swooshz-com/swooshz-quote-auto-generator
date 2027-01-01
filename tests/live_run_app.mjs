@@ -11,7 +11,7 @@ import { SyntheticQuoteRun } from "../scripts/lib/synthetic-quote-run.mjs";
 export const ADMIN = { email: "alpha-admin@example.test", password: "synthetic-browser-admin-password" };
 const STAFF = { email: "alpha-operator@example.test", password: "synthetic-browser-operator-password" };
 export const ADMIN_ENV = { SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL: ADMIN.email, SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD: ADMIN.password };
-const STAFF_ENV = { SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL: STAFF.email, SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD: STAFF.password };
+export const STAFF_ENV = { SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL: STAFF.email, SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD: STAFF.password };
 // Planted in what staff had before, to look for in everything a run writes.
 export const CUSTOMER = "Planted Customer Pte Ltd";
 const PLANTED = [ADMIN.email, ADMIN.password, STAFF.email, STAFF.password, CUSTOMER, "planted.person@example.com", "Planted price list", "Planted template", "Planted company"];

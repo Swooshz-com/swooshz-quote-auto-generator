@@ -2,14 +2,15 @@
 // Seconds are each part's slowest over the ten newest green CI runs of these two legs, 51759228347 to 51812929118 (25 Dec 2026):
 // docs/testing-plan.md, CI layout and time budgets. Those of the whole feature run and of the feature run's small tests are
 // each the slower of two, from run 53045155806 (1 Jan 2027); those of the file walk and of the stopped runs, which do more
-// since, are from run 52671243784 (30 Dec 2026).
+// since, are from run 52671243784 (30 Dec 2026). That of the 3D cases is their 136 in run 53092660775 (1 Jan 2027) and nine
+// more, a guess until CI has run it, for the second Enter and the slow helper they also try since.
 
 // Each walk has its own server, folders and browser, and only the database one uses PostgreSQL.
 export const WALKS_AT_ONCE = 2;
 export const WALK_FILE = "tests/test_rehearsal_check.mjs";
 export const walks = { file: 269, database: 369, "view-only": 328 };
 export const files = { "tests/test_live_e2e.mjs": 2, "tests/test_live_feature_run.mjs": 134, "tests/test_live_feature_run_app.mjs": 339,
-  "tests/test_live_feature_run_stops.mjs": 172 };
+  "tests/test_live_feature_run_stops.mjs": 172, "tests/test_rehearsal_design_file.mjs": 145 };
 
 const everything = { walks: Object.keys(walks), files: Object.keys(files) };
 // The two longest parts, the database walk and the whole feature run, share a leg, so that nothing else slows them down.
