@@ -1,20 +1,20 @@
 // What staff ask in Re is what Output, the Excel and the PDF print, at the price of the listed item its words name (#430
 // rows 6 and 7), and words typed into a row of Output that are another listed item ask before the row becomes it
 // (INT-SQAG-202612310004). Synthetic data, mocked AI reply, no paid AI.
-// Run one part: node scripts/playwright-re-prints.mjs printed|asked|currency.
+// Run one part: node scripts/playwright-re-prints.mjs printed|asked|currency|promised.
 import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 
-const part = ["printed", "asked", "currency"].find((name) => name === process.argv[2]);
-assert(part, "say which part to run: printed, asked or currency");
+const part = ["printed", "asked", "currency", "promised"].find((name) => name === process.argv[2]);
+assert(part, "say which part to run: printed, asked, currency or promised");
 const run = new SyntheticQuoteRun("re-prints-" + part);
 const staff = new OutputStaff(run);
-const item = (id, description, price) => ({ section: "Synthetic Platforms", id, description, unit_hint: "sqm", sale_unit_price: price,
+const item = (id, description, price, unit = "sqm") => ({ section: "Synthetic Platforms", id, description, unit_hint: unit, sale_unit_price: price,
   internal_cost: price / 1.2, default_quantity: 1, default_quote_amount: price, gst_multiplier: 1, markup_multiplier: 1.2,
   remarks: [], extra_values: [], aliases: [], match_terms: [], object_families: [], visual_references: [] });
 const ALU = "100mm raised platform with aluminum edging", WOOD = "100mm raised platform with wooden edging", HIGH = "200mm raised platform with aluminum edging";
-const catalogueItems = [item("plat-alu", "sqm " + ALU, 40), item("plat-wood", "sqm " + WOOD, 45), item("plat-alu-200", "sqm " + HIGH, 55)];
+const catalogueItems = [item("plat-alu", "sqm " + ALU, 40), item("plat-wood", "sqm " + WOOD, 45), item("plat-alu-200", "sqm " + HIGH, 55), item("lift", "Forklift", 80, "hour")];
 const line = (id, section, text, quantity, unit, keyword) => ({ id, section, text, quantity, unit, keyword });
 const LINES = {
   detail: line("detail", "Synthetic Platforms", "sqm " + ALU, 36, "sqm", "plat-alu"),
@@ -66,18 +66,18 @@ const included = async (page, id) => {
   await staff.idle(page);
 };
 // Re on a line, up to Apply: the preview shows the line asked for. Returns what it says of the price.
-const said = async (flow, id, message, text) => {
-  await flow.askAbout(id, message, { tag: null, quantity: null, unit: null, text });
+const said = async (flow, id, message, text, size = {}) => {
+  await flow.askAbout(id, message, { tag: null, quantity: null, unit: null, text, ...size });
   const proposed = (await flow.page.locator("#basisChatProposal").innerText()).replace(/\s+/g, " ").split("PROPOSED ").at(-1);
   assert(proposed.includes(text), "the preview does not show the line staff asked for: " + id, proposed);
   await flow.page.locator("#basisChatApplyButton").click();
   await flow.page.locator("#basisChatOverlay").waitFor({ state: "hidden", timeout: 15000 });
-  return (proposed.match(/(Price: |It keeps |It stays |This is no longer ).*?(?= AFFECTED)/) || [""])[0];
+  return (proposed.match(/(Price: |It keeps |It stays |The row keeps |This is no longer ).*?(?= AFFECTED)/) || [""])[0];
 };
-const start = async (ids, atUpload = async () => {}) => {
+const start = async (ids, atUpload = async () => {}, loadCompany = true) => {
   await run.start(cannedDraft(ids.map((id) => LINES[id])), { catalogueItems });
   const page = await run.signedInPage(), flow = new QuoteFlow(run, page);
-  await run.buildToBasis(page, { atUpload: () => atUpload(page) });
+  await run.buildToBasis(page, { atUpload: () => atUpload(page), loadCompany });
   await staff.decideAll(page);
   return { page, flow };
 };
@@ -245,12 +245,13 @@ const parts = {
     same(await shown(flow.page), expected, "Output in another browser");
   },
 
-  // A quote in another currency than its price list: a typed price is said in the currency it was typed in.
+  // A quote in another currency than its price list: a typed price is said in the currency it was typed in. Its company is
+  // picked and typed, not loaded: the server writes the rows of such a quote's Excel anew.
   async currency() {
     const { page, flow } = await start(["detail", "typed"], async (upload) => {
       await upload.locator("#quoteCurrency").selectOption("USD");
       await upload.locator("#quoteExchangeRate").fill("0.5");
-    });
+    }, false);
     await flow.confirmPricing();
     await staff.typeInOutput(page, "typed", "unit_price_override", "12.5");
     await run.openPanel(page, "basis");
@@ -258,6 +259,54 @@ const parts = {
     same(await said(flow, "detail", ...ASKED.detail), ASKED.detail[2], "the preview of a price of the list");
     await flow.confirmPricing();
     same(await shown(page), { detail: [ASKED.detail[1], "20.00", "720.00"], typed: [ASKED.typed[1], "12.50", "450.00"] }, "Output after Re");
+    await flow.checkExcelIsOutput(await flow.excel());
+  },
+
+  // Every road to a price: what the preview says of it is what the next Confirm gives.
+  async promised() {
+    const ids = ["detail", "words-typed", "own", "ticked-back", "other-item", "typed", "included", "typed-own"];
+    const { page, flow } = await start(ids);
+    await flow.confirmPricing();
+    await staff.typeInOutput(page, "words-typed", "description", "Platform as agreed", { saved: false });
+    await staff.typeInOutput(page, "typed", "unit_price_override", "12.5", { saved: false });
+
+    // An item counted in another unit: after a yes the row, and its line, have its unit too.
+    await staff.typeInOutput(page, "detail", "description", "Forklift, with driver", { saved: false });
+    const question = page.locator("#resetDraftConfirmModal");
+    await question.waitFor({ state: "visible", timeout: 15000 });
+    same((await question.innerText()).replace(/\s+/g, " ").trim(), 'OUTPUT Change this row to the listed item? The new words match "Forklift", 80.00 SGD per hour. Yes gives the row that price '
+      + "and the unit hour. No keeps the new words, and you type the price. No, keep it Yes, change it", "the question about an item in another unit");
+    await page.locator("#confirmResetDraftButton").click();
+    await question.waitFor({ state: "hidden", timeout: 5000 });
+    await flow.idle();
+
+    await run.openPanel(page, "basis");
+    const LIFT = 'Price: 80.00 SGD per hour, from "Forklift".', CHAIR = 'Price: 6.00 SGD per nos, from "nos. synthetic cafe chair".';
+    const WHITE = "synthetic cafe chair, \u767d\u8272"; // "white" in Chinese
+    for (const [id, message, text, size, price] of [
+      ["own", "a cafe chair in white", "synthetic cafe chair, white", {}, CHAIR], // it had no item, and was ticked
+      ["words-typed", "make it 9 sqm", ALU, { quantity: 9 }, "The row keeps the words typed in Output: type its price there."],
+      ["ticked-back", "a forklift with driver for 2 hours", "Forklift, with driver", { unit: "hour", quantity: 2 }, LIFT],
+      ["other-item", "a forklift for 3 hours", "Forklift", { unit: "hour", quantity: 3 }, LIFT],
+      ["typed", ...ASKED.typed.slice(0, 2), {}, ASKED.typed[2]],
+      ["included", "in white, in Chinese, and 6 of them", WHITE, { quantity: 6 }, CHAIR],
+    ]) same(await said(flow, id, message, text, size), price, "what the preview says of the price of " + id);
+    await flow.confirmPricing();
+    const expected = { detail: ["Forklift, with driver", "80.00", "2,880.00"], "words-typed": ["Platform as agreed", "???", "???"], own: ["synthetic cafe chair, white", "6.00", "12.00"],
+      "ticked-back": ["Forklift, with driver", "80.00", "160.00"], "other-item": ["Forklift", "80.00", "240.00"], typed: [ASKED.typed[1], "12.50", "450.00"], included: [WHITE, "6.00", "36.00"],
+      "typed-own": ["Storage room door with lock", "-", "Price to be discussed"] };
+    same(await shown(page), expected, "Output after Re");
+    await staff.typeInOutput(page, "words-typed", "unit_price_override", "44");
+    expected["words-typed"] = ["Platform as agreed", "44.00", "396.00"];
+    await flow.checkExcelIsOutput(await flow.excel());
+
+    // Another analysis: the price staff typed on a line to which Re only added words stays, and the findings name it.
+    await flow.analyseAgain(cannedDraft(ids.map((id) => LINES[id])));
+    const finding = await page.evaluate(() => state.analysisFindings.filter((entry) => entry.id === "typed-prices").map((entry) => entry.text).join(" "));
+    assert(finding.includes("Re-Analyse put its own words or section back and kept the") && finding.includes(`12.50, given for ${ASKED.typed[1]}`), "the findings do not name the kept price", finding);
+    await staff.decideAll(page);
+    await flow.confirmPricing();
+    same((await shown(page)).typed, ["sqm synthetic carpet tile", "12.50", "450.00"], "the typed price after another analysis");
   },
 };
 

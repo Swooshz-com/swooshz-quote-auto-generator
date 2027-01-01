@@ -11113,6 +11113,7 @@ function normalizeBasisLines(line = "") {
       if (typeof line.booth_profile === "boolean") next.booth_profile = line.booth_profile;
       if (line.note === true) next.note = true;
       if (line.own_words === true) next.own_words = true;
+      if (typeof line.own_unit === "string" && normalizeUnit(line.own_unit)) next.own_unit = normalizeUnit(line.own_unit);
       if (confidence !== null) next.confidence = confidence;
       if (hasCustomPricing || normalizeBasisTag(parsed.tag) === "Custom") next.custom_pricing = true;
       if (line.custom_confirmed) next.custom_confirmed = true;
@@ -15930,11 +15931,12 @@ class OutputItemQuestion {
       return;
     }
     const price = listPriceText(this.item.sale_unit_price, found.unit);
+    const given = canonicalPricingAuthorityUnit(found.unit) === canonicalPricingAuthorityUnit(row.unit || "") ? "that price" : `that price and the unit ${found.unit}`;
     const typed = ["manual", "included"].includes(heldPriceAuthority(row)?.variant) ? typedPriceText({ pricing_authority: heldPriceAuthority(row) }) : "";
     resetDraftConfirm.open({
       eyebrow: "Output", title: "Change this row to the listed item?",
       loss: `The new words match "${found.catalog_description}", ${price}.`,
-      detail: typed ? `Yes gives the row that price in place of ${typed}. No keeps ${typed} with the new words.` : "Yes gives the row that price. No keeps the new words, and you type the price.",
+      detail: typed ? `Yes gives the row ${given} in place of ${typed}. No keeps ${typed} with the new words.` : `Yes gives the row ${given}. No keeps the new words, and you type the price.`,
       confirm: "Yes, change it", cancel: "No, keep it",
     }, null, { confirm: () => this.become(found) });
   }
@@ -19603,14 +19605,16 @@ function applyRevisedRow(admitted) {
   const ids = new Set([before.id, before.source_line_item_id].filter(Boolean));
   const linked = (Array.isArray(state.lineItems) ? state.lineItems : []).filter((row) => ids.has(row?.source_basis_line_id));
   if (linked.length > 1) return null;
-  const currentTag = normalizeBasisTag(before.tag);
+  // A line without an item that is one now is open again like any other with an item, and then ticked as staff had it.
+  const itemFound = isCustomPricingBasisLine(before) && Boolean(proposed.pricing_keyword) && !isCustomPricingBasisLine(proposed);
+  const currentTag = itemFound ? "Confirm" : normalizeBasisTag(before.tag);
   const proposedTag = normalizeBasisTag(proposed.tag);
   const tickTag = proposedTag !== currentTag && ["Include", "Custom", "Exclude"].includes(proposedTag) ? proposedTag : null;
   // A changed size is the operator's own, so it is no longer an estimate.
   const resized = basisQuantityText(proposed.quantity) !== basisQuantityText(before.quantity)
     || normalizeUnit(proposed.unit || "") !== normalizeUnit(before.unit || "");
   const { quantity_estimate, ...measured } = proposed;
-  const line = { ...(resized ? measured : proposed), ...(tickTag ? { tag: before.tag } : {}) };
+  const line = { ...(resized ? measured : proposed), ...(tickTag ? { tag: itemFound ? currentTag : before.tag } : {}) };
   // A row that keeps the price staff gave it has no item to pick for it.
   if (linked.length && ["manual", "included"].includes(heldPriceAuthority(linked[0])?.variant)) delete line.possible_pricing_matches;
   sections.find((section) => section.id === sectionId).lines[lineIndex] = line;
@@ -19703,7 +19707,12 @@ function revisedLinePriceText(before, after, row = null) {
       ? " Apply it, then pick a possible match on the line or type its price in Output." : ""}`;
   }
   const { price, unit: listed } = possibleMatchPrice(after);
-  if (unitChanged || price === null) return "";
+  if (canonicalPricingAuthorityUnit(unit) !== canonicalPricingAuthorityUnit(listed) || price === null) return "";
+  // Words typed in Output stay on the row where Re leaves the line's as they are, and the item's price is not for those.
+  const words = row?.pricing_authority?.variant === "historical" ? revisedQuoteRowForApply(row, before, after).description : null;
+  if (words !== null && pricingAuthorityWords(bracketedCatalogReferenceParts(words)?.reference || words) !== pricingAuthorityWords(basisLineRowText(after))) {
+    return "The row keeps the words typed in Output: type its price there.";
+  }
   return `Price: ${listPriceText(price, listed)}, from "${pricingAuthorityCatalogDescription(pricingReferenceCatalogItem(currentPricingReference(), after.pricing_keyword))}".`;
 }
 
@@ -19865,9 +19874,13 @@ function applyAnalysedDraft(data = {}) {
   const analysed = state.originalAnalysisSnapshot;
   // Until staff confirm, or price a row again, the prices that the last analysis' notes name are still to be answered for.
   const named = state.originalOutputRows.length || state.heldOutput ? [] : typedPriceFindings(analysed?.analysis_findings).flatMap((finding) => finding.rows || []);
-  // A line staff gave other words in Quote Basis is another line: its price is not for the one the analysis writes.
+  // A line staff gave other words in Quote Basis is another line: its price is not for the one the analysis writes. More words
+  // for the same item, as Re adds them, leave it that item at its price.
   const [lineNow, lineThen] = [HeldOutput.lines(), HeldOutput.lines(analysed?.quote_basis_sections)].map(HeldOutput.byId);
-  const reworded = (id) => lineNow.get(id)?.text !== lineThen.get(id)?.text;
+  const reworded = (id) => {
+    const [now, then] = [lineNow.get(id), lineThen.get(id)];
+    return now?.text !== then?.text && !(now?.own_words === true && now.pricing_keyword && now.pricing_keyword === then?.pricing_keyword);
+  };
   // A refused currency's message names lines and prices this analysis may write anew, and an Output it closes.
   renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
   applyDraftBasis(data);

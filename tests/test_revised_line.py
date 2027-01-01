@@ -1,6 +1,7 @@
-"""Which listed item a line is once staff have changed its words (#430 row 6), against made-up price lists of eight kinds.
+"""Which listed item a line is once staff have changed its words (#430 row 6), against made-up price lists of ten kinds.
 
-`tests/fixtures/revised-lines.json` was written before the rule was tried on it. Each list has its items as [id, name, unit, short
+`tests/fixtures/revised-lines.json`: the first eight lists were written before the rule was tried on them, the last two hold the
+wordings a review found wrong, and more like them. Each list has its items as [id, name, unit, short
 labels] and its lines as [the item before, the new words, what is right]: an item's id, "ask" where the words leave it open, or "" where
 nothing listed is right and the old item must go. A wrong item costs money, and being asked costs a click: the counts below may
 only move towards fewer wrong items, or fewer questions with no more wrong items."""
@@ -9,8 +10,9 @@ import json
 from pathlib import Path
 import unittest
 
-from webapp.quote_engine import CatalogEvidence, infer_unit_prefix
+from webapp.quote_engine import CatalogEvidence, catalog_reference_values, infer_unit_prefix
 from webapp.revised_line import ALIKE, MOST_OFFERS, NONE, SAME, TAKEN, RevisedLine
+from webapp.server import without_its_unit
 
 LISTS = json.loads((Path(__file__).parent / "fixtures" / "revised-lines.json").read_text(encoding="utf-8"))
 # Known and accepted: staff read the preview, which names the item and its price, before they apply.
@@ -39,7 +41,8 @@ class PriceList:
 
     def after(self, own, words, before=None):
         item = self.rows.get(own)
-        return RevisedLine(before or printed(item), words, self.evidence, lambda other: not item or other["unit_hint"] == item["unit_hint"]).item_after(item)
+        return RevisedLine(before or printed(item), words, self.evidence, lambda other: not item or other["unit_hint"] == item["unit_hint"],
+                           lambda other: [without_its_unit(name, other["unit_hint"]) for name in catalog_reference_values(other)]).item_after(item)
 
 
 class RevisedLineTests(unittest.TestCase):
@@ -61,7 +64,7 @@ class RevisedLineTests(unittest.TestCase):
                 else:
                     wrong.add((own, words))
         self.assertEqual(wrong, KNOWN_WRONG)
-        self.assertEqual(dict(counts), {"right": 288, "asked": 58})
+        self.assertEqual(dict(counts), {"right": 427, "asked": 55})
 
     def test_an_item_named_in_full_is_taken_from_every_other_item_of_its_unit(self):
         counts = Counter()
@@ -74,7 +77,7 @@ class RevisedLineTests(unittest.TestCase):
                     if found.outcome in (SAME, TAKEN):
                         self.assertEqual(found.item_ids, [other], (own, found))
                     counts[found.outcome in (SAME, TAKEN)] += 1
-        self.assertEqual(dict(counts), {True: 1333, False: 45})
+        self.assertEqual(dict(counts), {True: 1961, False: 31})
 
     def test_the_owners_own_case(self):
         found = self.alike.after("p100a", "100mm raised platform with wooden edging, full floor coverage beneath carpet and turf finishes")
@@ -83,6 +86,9 @@ class RevisedLineTests(unittest.TestCase):
     def test_the_new_word_beside_the_old_is_asked_never_priced_as_the_old_item(self):
         found = self.alike.after("p100a", "100mm raised platform with aluminum edging, wooden edging")
         self.assertNotIn(found.outcome, (SAME, TAKEN))
+        # Each said in full: an analysis would take the first.
+        for own, words in (("tv55", "43 inch LED TV, 55 inch LED TV"), ("tv43", "43 inch LED TV, 55 inch LED TV")):
+            self.assertEqual(self.alike.after(own, words).outcome, ALIKE, own)
 
     def test_a_line_that_says_another_item_but_is_about_something_else_does_not_become_it(self):
         found = self.alike.after("st", "Cushion for bar stool, black")
@@ -98,6 +104,14 @@ class RevisedLineTests(unittest.TestCase):
         self.assertEqual(found.outcome, ALIKE)
         front_desk = self.lists["joinery and structures"].after("rec", "Reception counter in laminate, Front desk with counter top")
         self.assertEqual(front_desk.outcome, ALIKE)
+
+    def test_what_is_offered_is_the_same_thing_at_least_half_said_and_the_old_item_only_where_nothing_took_its_place(self):
+        prices = self.lists["sizes, codes, order and denials"]
+        for own, words, offered in (("tw", "Bistro", ["tw"]), ("tw", "Bistro light", ["panel"]), ("cs", "Cushion for counter with storage", []),
+                                    ("g33", "Gazebo 6m x 6m", ["g33"]), ("white", "Stanchion, black", []), ("wg", "Wooden shelf for wooden counter with glass top", [])):
+            with self.subTest(words):
+                found = prices.after(own, words)
+                self.assertEqual((found.outcome in (SAME, TAKEN), found.item_ids), (False, offered))
 
     def test_nothing_listed_or_no_list_gives_no_item(self):
         self.assertEqual(self.alike.after("gl", "Potted plant").outcome, NONE)
