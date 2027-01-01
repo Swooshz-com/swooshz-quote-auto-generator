@@ -211,6 +211,7 @@ function otherBoxIsOpen() {return false;}
 function sayOpenPriceBox() {}
 function queueActionButtonFocus(button) {button?.focus?.();}
 const quoteSavePace = new (eval("(" + source.match(/^class QuoteSavePace \{[^]*?^\}/m)[0] + ")"))();
+const DesignMeasurements = eval("(" + source.match(/^class DesignMeasurements \{[^]*?^\}/m)[0] + ")");
 function quoteBasisIsTooLong() {return false;}
 const draftFileContents = {noteServerFiles() {}, noteUnsavedCopy() {}, holdsBackList() {return false;}, listIsOwed() {return false;}, listIsConfirmed() {return true;}, listToSend(files) {return files;}, copySourceFor() {return "";}};
 const functions = ["uploadHasWorkToClear", "canonicalPricingAuthorityText", "withQuoteStepLoading", "stepNotSaved", "showQuoteNotSavedModal", "staffAreTyping",

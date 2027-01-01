@@ -720,8 +720,7 @@ def _fits(box, axis, booth):
     width, depth, _ = _dimensions(box, axis)
     if width is None or depth is None:
         return False
-    return ((_close(width, booth.width) and _close(depth, booth.depth))
-            or (_close(width, booth.depth) and _close(depth, booth.width)))
+    return _same_footprint(width, depth, booth)
 
 
 def _package_model(raw, sha256, up, booth, parts, notes):
@@ -886,6 +885,12 @@ def _parts_from_record(components, notes):
 
 def _close(left, right):
     return abs(left - right) <= max(0.05, 0.05 * max(abs(left), abs(right)))
+
+
+def _same_footprint(width, depth, booth):
+    """Whether these sides are the booth's, whichever of them faces the front."""
+    return ((_close(width, booth.width) and _close(depth, booth.depth))
+            or (_close(width, booth.depth) and _close(depth, booth.width)))
 
 
 def _compare_part(part, model):
@@ -1223,17 +1228,33 @@ def _measured(parts, family):
     return totals
 
 
+def _measured_booth(evidence):
+    """The booth with the width and depth the design model measures; None when it gives none that count."""
+    booth = evidence.booth if evidence is not None and evidence.sizes_trusted else None
+    return booth if booth is not None and None not in (booth.width, booth.depth) else None
+
+
+def booth_is_measured(payload) -> bool:
+    """Whether the design model measures the booth, so that its size is never said to be missing."""
+    return _measured_booth(evidence_of(payload)) is not None
+
+
+def measures_booth_as(payload, width, depth) -> bool:
+    """Whether the design model measures the booth as this wide and deep."""
+    booth = _measured_booth(evidence_of(payload))
+    return booth is not None and None not in (width, depth) and _same_footprint(width, depth, booth)
+
+
 def check_basis(ai_basis, evidence: DesignEvidence) -> list[str]:
     """Plain notes where the AI's Quote Basis disagrees with the design model's measured facts."""
     notes = []
     project = ai_basis.get("project") if isinstance(ai_basis, dict) and isinstance(ai_basis.get("project"), dict) else {}
-    booth = evidence.booth
-    if evidence.sizes_trusted and booth is not None and booth.width is not None and booth.depth is not None:
+    booth = _measured_booth(evidence)
+    if booth is not None:
         width, depth = _number(project.get("booth_width")), _number(project.get("booth_depth"))
         area = _number(project.get("booth_area_sqm"))
         if width is not None and depth is not None:
-            same = ((_close(width, booth.width) and _close(depth, booth.depth))
-                    or (_close(width, booth.depth) and _close(depth, booth.width)))
+            same = _same_footprint(width, depth, booth)
         else:
             same = area is not None and _close(area, booth.width * booth.depth)
         if not same:
@@ -1342,7 +1363,7 @@ def design_model(payload, parts_of_lines: dict, lines) -> dict | None:
     evidence = evidence_of(payload)
     if evidence is None:
         return None
-    booth, sizes_used = evidence.booth, evidence.sizes_trusted
+    booth, sizes_used = _measured_booth(evidence), evidence.sizes_trusted
     by_id = {part.id: part for part in evidence.parts}
     entries, with_line = [], set()
     for line_id, unit in lines:
@@ -1357,8 +1378,7 @@ def design_model(payload, parts_of_lines: dict, lines) -> dict | None:
     left = [part for part in evidence.parts if part.id not in with_line]
     return {
         "sizes_used": sizes_used,
-        "booth": {"width": booth.width, "depth": booth.depth}
-                 if sizes_used and booth is not None and None not in (booth.width, booth.depth) else None,
+        "booth": {"width": booth.width, "depth": booth.depth} if booth is not None else None,
         "notes": [{"code": note.code, "text": str(note)} for note in evidence.notes],
         "lines": entries,
         "parts_without_line": {"total": len(left), "parts": [

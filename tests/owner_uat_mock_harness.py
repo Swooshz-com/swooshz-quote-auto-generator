@@ -102,10 +102,28 @@ def serve(storage: str) -> int:
         if scenario.get('complete_quantities'): raw = webapp.complete_predicted_quantities(raw, payload, auth_session)
         mock_invocations += 1
         (Path(sys.argv[2]).parent/'mock-provider-count.json').write_text(json.dumps({'mock_invocations':mock_invocations,'ai':'switched off'})+'\n')
-        return webapp.normalize_ai_draft(raw,payload,require_confidence=True,auth_session=auth_session)
+        draft = webapp.normalize_ai_draft(raw,payload,require_confidence=True,auth_session=auth_session)
+        return webapp.model_intake.with_basis_checks(draft,raw,payload,line_id=webapp.basis_line_id_of)
     original_reader = webapp.read_dotenv_value
     webapp.read_dotenv_value = lambda name: 'ordinary-mock-only-no-network' if name == webapp.OPENROUTER_API_KEY_ENV_NAME else original_reader(name)
     webapp.request_openai_quote_basis = owner_mock_provider
+    # A scenario with a booth of its own ({parts, size, seconds}) has a 3D helper, which answers every 3D file with it. While these files
+    # are beside the scenario it keeps the file it has (and says so in it), or is not there.
+    hold_reading, helper_gone = scenario_path.parent / 'hold-3d-reading', scenario_path.parent / '3d-helper-gone'
+    if scenario_path.is_file() and json.loads(scenario_path.read_text(encoding='utf-8')).get('design'):
+        from tests import stand_in_design_helper
+        def owner_mock_helper(kind):
+            if helper_gone.exists(): raise ConnectionRefusedError('made up: the 3D helper is not there')
+            if hold_reading.exists():
+                with hold_reading.open('a', encoding='utf-8') as waiting: waiting.write('waiting\n')
+                limit = time.monotonic() + 120
+                while hold_reading.exists():
+                    if time.monotonic() > limit: raise RuntimeError('the held 3D reading was never let go')
+                    time.sleep(0.05)
+            design = json.loads(scenario_path.read_text(encoding='utf-8'))['design']
+            time.sleep(design.get('seconds', 0))
+            return stand_in_design_helper.converted(kind, stand_in_design_helper.booth(design['parts']), design['size'])
+        stand_in_design_helper.use(webapp, owner_mock_helper)
     # A scenario may also answer the pricing import; the reply still passes the import contract.
     pricing_import = json.loads(scenario_path.read_text(encoding='utf-8')).get('pricing_import') if scenario_path.is_file() else None
     if pricing_import is not None:

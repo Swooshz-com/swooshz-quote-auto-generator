@@ -329,10 +329,11 @@ function withDependencies(roots, defined) {
 }
 // The Known details Apply family and the section canonicalisers as they ship; page plumbing around them
 // (rows and their prices, standard service rows, booth size and the analysis snapshot) is plain data in, data out here.
+const DesignMeasurements = eval("(" + source.match(/^class DesignMeasurements \{[^]*?^\}/m)[0] + ")");
 const family = [...source.matchAll(/\nfunction (knownDetails\w+)\(/g)].map((match) => match[1]);
 const stubs = ["normalizeLineItem", "normalizeBoothDimensions", "withStandardServiceRows", "currentStandardServiceDecisions",
   "applyStandardServiceRows", "captureOriginalAnalysisSnapshot", "isPlainObject", "state",
-  "heldPriceAuthority", "typedPriceAuthority", "canonicalPricingAuthorityUnit", "revisedQuoteRowForApply"];
+  "heldPriceAuthority", "typedPriceAuthority", "canonicalPricingAuthorityUnit", "revisedQuoteRowForApply", "DesignMeasurements"];
 eval([...family, "normalizeKnownDetailsSizeProposal", "applyKnownDetailsSize"].map(extract).join("\n"));
 eval(withDependencies(["confirmOnlyQuoteBasisSections", "canonicalQuoteBasisSections", "quoteBasisFromSections", "savedAnalysisSections",
   "basisLineAllowsOutput", "basisChatAuthorityStrictEqual", "staffPriceFindings"],

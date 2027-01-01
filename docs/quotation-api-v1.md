@@ -164,7 +164,7 @@ event and private, no-store caching.
 Require booth renders as images or render-containing PDFs, not a text-only item list.
 When missing, return DESIGN_REQUIRED with this exact message:
 
-Please upload the booth render images first so I can analyze the design and prepare the quote.
+Please upload the booth render images or a 3D design first so I can analyze the design and prepare the quote.
 
 Create also takes one design package or 3D model as `design_model`, instead of or
 beside the renders. Its media types are the kinds the app's model intake reads; a kind

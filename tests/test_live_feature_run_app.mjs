@@ -8,14 +8,14 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { NOT_SWITCHED_ON } from "../scripts/lib/design-file.mjs";
+import { MADE_UP_BOOTH } from "../scripts/lib/design-file.mjs";
 import { RUN_FILES } from "../scripts/live-feature-run.mjs";
 import { ADMIN, assertNothingPrivate, CUSTOMER, outputOf, StaffsApp } from "./live_run_app.mjs";
 import { drive } from "./live_run_driver.mjs";
 
 // What a run where nothing goes wrong proves of the checklist, by role: whole lines, and lines of which the run says what is left.
-const BOTH = "SI-01 SI-02 SI-03 SI-07 CU-01 CU-07 QC-02 QB-06 QB-10 OUT-02 OUT-03 OUT-04 OUT-05 OUT-06 OUT-07 OUT-09 XP-01 XP-02 XP-08 RO-03 DB-02 RU-03 RU-05 RU-07 RU-08";
-const BOTH_IN_PART = "UP-02 QC-03 QB-09 OUT-01 XP-03 XP-06 RO-02 DB-09 DB-11 DB-12 DB-13 RU-02 RU-04";
+const BOTH = "SI-01 SI-02 SI-03 SI-07 UP-02 CU-01 CU-07 QC-02 QB-06 QB-10 OUT-02 OUT-03 OUT-04 OUT-05 OUT-06 OUT-07 OUT-09 XP-01 XP-02 XP-08 RO-03 DB-02 RU-03 RU-05 RU-07 RU-08";
+const BOTH_IN_PART = "QC-03 QB-09 OUT-01 XP-03 XP-06 RO-02 DB-09 DB-11 DB-12 DB-13 RU-02 RU-04";
 const PROVED = {
   A: { PASS: `${BOTH} QT-07 AN-02 QB-02 DB-15 PR-08 RE-03 RE-02 DB-01 DB-05 DB-06`, PART: `${BOTH_IN_PART} PR-03 PR-04 PR-09 PR-11 QT-02 QT-08 AN-03 AN-05 AN-06 XP-05` },
   S: { PASS: BOTH, PART: `${BOTH_IN_PART} PR-02 QC-04` },
@@ -128,9 +128,8 @@ test("a whole run: every core line passes, every line has a result, and staff's 
   assert.deepEqual([saw.lines, saw.undecided, rows, typed, later], [10, 9, 8, 1, 2]);
   assert.deepEqual([result.stopped, result.errors, result.refused, result.extra_steps.sha256.length], [null, [], [], 64]);
   assert.equal(result.ai.within_cap, true);
-  // The page of this version takes no 3D file: said for both sign-ins and at the end, never a silent pass (#447).
-  for (const role of ["A", "S"]) assert.match(row("UP-02", role).steps[0].not_covered, new RegExp(`^${NOT_SWITCHED_ON}`));
-  assert.deepEqual([result.not_tested.length, printed.includes(`${result.not_tested[0]}.`)], [1, true]);
+  // Both sign-ins' first quotes hold the .blend to the end, through a logo, saves and reopens; the admin's is analysed with it (#447).
+  assert.deepEqual([saw.said_reading, saw.booth, result.not_tested], [true, MADE_UP_BOOTH, []]);
   assert.deepEqual(fs.readdirSync(path.join(settings.work, "ledgers")), ["ok-12345.jsonl"], "the ledger is the OK's, not the run's");
   // What can change a result must be as it is in the release. The driver reads the page file in place of git.
   assert.deepEqual(used.filter((file) => !RUN_FILES.includes(file) && file !== "webapp/static/app.js"), []);

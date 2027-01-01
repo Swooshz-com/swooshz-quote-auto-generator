@@ -190,13 +190,13 @@ export class FinishedQuoteChecks {
     return JSON.parse(stdout);
   }
 
-  // Runs the part named on the command line.
-  async runPart(parts) {
+  // Runs the part named on the command line. draft: what the AI answers.
+  async runPart(parts, draft = DRAFT) {
     const { run } = this;
     try {
       const part = parts[process.argv[2]];
       assert(part, "no such part", process.argv[2]);
-      await run.start({ ...DRAFT, basis_chat_reply: true }, { storage: "sqlite" });
+      await run.start({ ...draft, basis_chat_reply: true }, { storage: "sqlite" });
       await run.seedDatabase();
       this.flow = new QuoteFlow(run, await run.signedInPage({ address: "203.0.113.70" }));
       const started = Date.now();
