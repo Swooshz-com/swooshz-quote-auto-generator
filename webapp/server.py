@@ -30174,10 +30174,11 @@ def revise_line_sections(
         revise_line_refused("text_too_long")
     replacement_line = {**replacement_line, "text": (text := basis_text_of_one_line(text))}
     # One coherent quantity and unit, from the field or a quantity written at the start of the text. On a note, and
-    # where the line's own words already start with that size, the text holds wording only.
+    # where the line's own words or its item's name already start with that size, the text holds wording only.
     note = current_line.get("note") is True
     leading = leading_quantity_prefix(text)
-    current_leading = leading_quantity_prefix(current_line.get("text"))
+    printed = printed_line_and_remark(current_line)[0]
+    current_leading = leading_quantity_prefix(current_line.get("text")) or leading_quantity_prefix(printed)
     wording = note or bool(
         leading and current_leading and pricing_ledger_quantity(current_line.get("quantity")) is not None
         and (leading["quantity"], leading["unit"]) == (current_leading["quantity"], current_leading["unit"]))
@@ -30197,7 +30198,6 @@ def revise_line_sections(
         replacement["quantity"] = format_quantity_number(float(quantity))
     if unit:
         replacement["unit"] = unit
-    printed = printed_line_and_remark(current_line)[0]
     if clean_text(candidate["text"]).lower() in {clean_text(printed).lower(), clean_text(current_line.get("text")).lower()}:
         replacement["text"] = current_line["text"]  # Only its size or its tag changed.
     elif not note or clean_text(current_line.get("pricing_keyword")):

@@ -83,6 +83,15 @@ class RevisedLineOnTheQuoteTest(unittest.TestCase):
         _sent, after = self.ask(line(), "[ sqm 100mm raised platform with aluminum edging ] - full floor coverage")
         self.assertEqual((after["text"], after["pricing_keyword"]), (MARKED, "alu"))
 
+    def test_a_count_that_opens_an_items_name_is_no_new_quantity(self):
+        pair = item("pair", "2 nos bar stool set", "nos", 45)
+        current = line("[ 2 nos bar stool set ]", pricing_keyword="pair", unit="nos", quantity=4, catalog_description=pair["description"])
+        for reply in ("2 nos bar stool set, for the pantry", "[ 2 nos bar stool set ] - for the pantry"):
+            _sent, after = self.ask(current, reply, "for the pantry", catalogue={"pair": pair})
+            self.assertEqual((after["text"], float(after["quantity"]), after.get("pricing_keyword")), ("2 nos bar stool set, for the pantry", 4, "pair"), reply)
+        _sent, after = self.ask(current, "3 nos bar stool set", "make it 3", catalogue={"pair": pair})
+        self.assertEqual(float(after["quantity"]), 3)
+
     def test_a_new_size_or_tag_alone_leaves_the_words_and_the_remark(self):
         _sent, after = self.ask(line(), "100mm raised platform with aluminum edging", "make it 40", quantity=40)
         self.assertEqual(after, {**line(), "quantity": 40})

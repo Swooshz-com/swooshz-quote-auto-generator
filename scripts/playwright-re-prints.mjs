@@ -115,6 +115,10 @@ const parts = {
     const words = (await flow.readFile("pdf", await flow.pdf())).rows.map((row) => [row.description].flat().join(" ").replace(/\s+/g, " "));
     for (const [text] of Object.values(PRINTED)) assert(words.includes(text), "the PDF does not print the line", { text, words });
 
+    // The Reference price column has the price of each row's item, and Use reference price gives it back on a changed line.
+    const reference = (ids) => page.evaluate((wanted) => wanted.map((id) => outputCatalogueBaseline(state.outputRows.find((row) => row.source_basis_line_id === id))), ids);
+    same(await reference(["detail", "other-item", "typed", "no-item", "own"]), [40, 45, 14.4, 45, null], "the reference prices of changed lines");
+
     // X and tick, then another Confirm: no old price is missed and nothing changes (row 7).
     await run.openPanel(page, "basis");
     await xAndTick(["detail", "other-item", "no-item", "words-typed"]);

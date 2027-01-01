@@ -14810,16 +14810,16 @@ function includedBasisOutputRows(existingRows = []) {
     .map(outputRowFromBasisEntry).filter(Boolean);
 }
 
-// Whether staff changed the words of this row's line in Re: the row then keeps the line's words, not its item's name.
-function rowLineHasOwnWords(row = {}) {
+// The row's line where staff changed its words in Re: the row then keeps the line's words, not its item's name.
+function rowLineWithOwnWords(row = {}) {
   const id = String(row.source_basis_line_id || "");
-  return Boolean(id) && (state.quoteBasisSections || []).some((section) => (section.lines || [])
-    .some((line) => line.own_words === true && (line.id === id || line.source_line_item_id === id)));
+  return (id && (state.quoteBasisSections || []).flatMap((section) => section.lines || [])
+    .find((line) => line.own_words === true && (line.id === id || line.source_line_item_id === id))) || null;
 }
 
 function outputRowFromLineItem(item = {}) {
   const normalized = normalizeLineItem(item);
-  const description = normalized.pricing_keyword && !rowLineHasOwnWords(normalized) ? outputCatalogDescription(normalized) : normalized.description;
+  const description = normalized.pricing_keyword && !rowLineWithOwnWords(normalized) ? outputCatalogDescription(normalized) : normalized.description;
   const lifecycle = String(state.quoteCommercialLifecycle || "");
   const snapshotLifecycle = String(state.quoteCommercialSnapshot?.lifecycle || "");
   const recoveredCommercial = ["EXISTING", "RECOVERED"].includes(lifecycle)
@@ -15260,10 +15260,12 @@ function outputCatalogueBaseline(row = {}) {
   const section = canonicalPricingAuthorityText(item.section || "");
   const unit = canonicalPricingAuthorityUnit(item.unit || item.unit_hint || "");
   const bracketed = bracketedCatalogReferenceParts(context.description);
+  const own = rowLineWithOwnWords(row);
+  const words = own?.pricing_keyword === row.pricing_keyword ? pricingAuthorityWords(outputCatalogDescription(own)) : description;
   if (!description || !section || !unit
     || context.section !== section
     || context.unit !== unit
-    || pricingAuthorityWords(bracketed?.reference || context.description) !== description) return null;
+    || ![description, words].includes(pricingAuthorityWords(bracketed?.reference || context.description))) return null;
   return pricingAuthorityNumber(item.sale_unit_price ?? item.catalog_unit_price ?? item.unit_price);
 }
 
