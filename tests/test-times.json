@@ -7,8 +7,7 @@
   "run 53128497962 at 9c72491",
   "run 53133534457 at c16f9f1",
   "run 53146198851 at 17363db",
-  "run 53148240880 at d50ec5d, PR 864",
-  "test_design_upload_browser and test_design_measurements: run 53154800888 at 8d2e74e, PR 861, whose legs with them passed"
+  "run 53148240880 at d50ec5d, PR 864"
  ],
  "leg_budget_seconds": 900,
  "file_budget_seconds": 300,
