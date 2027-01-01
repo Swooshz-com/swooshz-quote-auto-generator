@@ -21,7 +21,7 @@
 
 ## Quoting
 
-- Require booth/render images before preparing or generating a quote. If images are missing, ask exactly: `Please upload the booth render images first so I can analyze the design and prepare the quote.`
+- Require booth/render images, or a 3D design file the app has pictures of, before preparing or generating a quote. If images are missing, ask exactly: `Please upload the booth render images or a 3D design first so I can analyze the design and prepare the quote.`
 - Do not generate a quote from a text-only item list, and do not ask the user to create, edit, inspect, or approve an internal generator brief file.
 - Suggest a quote basis from images and user notes, then ask the user to confirm it before generating. Do not silently assume materials, finishes, dimensions, or inclusions.
 - Use the active selected pricing reference pack's `pricing-catalog.json` as the authoritative pricing reference.

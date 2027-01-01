@@ -980,7 +980,7 @@ class PdfReferenceLimitsTest(unittest.TestCase):
     def test_limit_messages_and_visible_copy(self):
         html = (ROOT / "webapp/static/index.html").read_text(encoding="utf-8")
         js = (ROOT / "webapp/static/app.js").read_text(encoding="utf-8")
-        self.assertIn("up to 48 MiB each and 128 MiB in total. PDFs up to 96 pages in total across PDFs", html)
+        self.assertIn("up to 48 MiB each, the 3D file up to 128 MiB, and 128 MiB in total. PDFs up to 96 pages in total across PDFs", html)
         self.assertIn("const MAX_REFERENCE_PDF_MIB = 48;", js)
         self.assertIn("96 pages in total across PDFs", js)
         self.assertIn(f"const MAX_REFERENCE_PDF_PAGES = {server.MAX_DRAFT_PDF_PAGES};", js)
