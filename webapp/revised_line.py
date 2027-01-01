@@ -41,8 +41,8 @@ ONE_FORM = (
     (re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s+(mm|cm|m)\b", re.IGNORECASE), r"\1\2"),
     (re.compile(r"(?<=\d)(mm|cm|m|in)?(?:\s*[x\u00d7*]\s*|\s+by\s+)(?=\d)", re.IGNORECASE), "\\1\u00d7"),
     (re.compile(r"\bw/o\b", re.IGNORECASE), "without"),
-    (re.compile(r"\b(?:c/w\b|w/)", re.IGNORECASE), "with "),
-    (re.compile(r"[&+]"), " and "),
+    (re.compile(r"\b(?:c/w\b|w/|incl(?:uding\b|\b\.?))", re.IGNORECASE), "with "),
+    (re.compile(r"[&+]|\bplus\b", re.IGNORECASE), " and "),
     (re.compile(r"\bn/a\b", re.IGNORECASE), "none"),
     (re.compile(NOT_SUPPLIED, re.IGNORECASE), "none"),
 )
@@ -57,7 +57,7 @@ LETTER_MARKS = "".join(chr(code) for code in range(0x300, 0x10000) if unicodedat
 # A code or a size with its decimals is one word: "P3.9", "1/2in", "3m\u00d76m".
 PIECE_RE = re.compile(rf"(?P<word>[a-z]+n['\u2019]t\b|(?:[^\W_]|(?<=\d)[./](?=\d)|(?<=\w)\u00d7(?=\d)|[{LETTER_MARKS}])+)|(?P<mark>{PHRASE_MARK})", re.IGNORECASE)
 ARTICLES = frozenset({"the", "an"})
-JOINING = frozenset({"and", "or", "to", "plus"})
+JOINING = frozenset({"and", "or", "to"})
 
 
 @dataclass(frozen=True)

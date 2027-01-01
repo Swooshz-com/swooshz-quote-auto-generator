@@ -62,7 +62,7 @@ class RevisedLineTests(unittest.TestCase):
                 else:
                     wrong.add((own, words))
         self.assertEqual(wrong, KNOWN_WRONG)
-        self.assertEqual(dict(counts), {"right": 511, "asked": 83})
+        self.assertEqual(dict(counts), {"right": 515, "asked": 83})
 
     def test_no_other_line_takes_an_item_whose_name_is_broken_carried_on_or_taken_away(self):
         entry = LISTS["names broken, carried on or taken away"]

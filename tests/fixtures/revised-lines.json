@@ -864,7 +864,11 @@
    ["r34", "Shelf, glass and steel, and hooks", "r34"],
    ["r30", "圆桌, 不锈钢", "r30"],
    ["r30", "圆桌, 白色", "r30"],
-   ["r24", "Podium type B, white", "r24"]
+   ["r24", "Podium type B, white", "r24"],
+   ["r19", "Truss 3m incl. base plate", "r19"],
+   ["r19", "Truss 3m including base plate", "r19"],
+   ["r19", "Truss 3m plus base plate", "r19"],
+   ["r19", "Truss 3m plus 6m", "ask"]
   ]
  }
 }
