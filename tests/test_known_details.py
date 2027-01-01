@@ -1171,6 +1171,18 @@ class KnownDetailsDraftTest(unittest.TestCase):
                                      (quantity, quantity, "matched"))
                     self.assertEqual(line["text"], f"[ sqm synthetic carpet tile ] - {detail}")
 
+    def test_a_bracket_of_a_chinese_keyboard_beside_a_catalogue_name_keeps_its_other_half(self):
+        # "Platform(ramp by others), grey" with full-width brackets showed as "[ Platform ] - Ramp by others), grey" (#446 row 89).
+        full_width = str.maketrans("()[]", "\uff08\uff09\u3010\u3011")
+        for text, words in (
+                ("synthetic carpet tile(ramp by others), grey", "(ramp by others), grey"), ("synthetic carpet tile [grey]", "[grey]"), ("Synthetic Carpet-Tile (grey)", "(grey)"),
+                ("(72 sqm) synthetic carpet tile, grey", "(72 sqm), grey"), ("Grey (72 sqm) synthetic carpet tile", "Grey (72 sqm)"),
+                ("72 sqm (synthetic carpet tile) grey", "72 sqm grey"), ("(72 sqm synthetic carpet tile) loop", "(72 sqm) loop")):
+            for written in (text, text.translate(full_width)):
+                with self.subTest(text=written):
+                    shown = webapp.catalog_usage_detail("sqm synthetic carpet tile", written, keeps_match=ANY_MATCH)
+                    self.assertEqual(shown, words if written == text else words.translate(full_width))
+
     def test_a_size_is_read_and_written_whole(self):
         # #385, the five floor-text rows: no number, unit or bracket is cut, and no joiner is left in front of the line.
         cases = {
