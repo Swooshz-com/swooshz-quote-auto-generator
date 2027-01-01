@@ -546,6 +546,19 @@ class ServicePriceGrantsTest(unittest.TestCase):
             with self.subTest(item=name):
                 self.assertEqual(self.exported(items, edited, line), outcome)
 
+    def test_a_section_whose_capitals_alone_change_leaves_a_line_to_price_later(self):
+        # #334 row 72: "GRAPHICS" was another section than the line's "Graphics", so the line got no price later and the quote stopped.
+        wall = item(45.0, id="wall-row", description="Painted timber wall")
+        unlisted, own = ("b2", "Hand painted mural", "", 12, "sqm"), ("b2", "Workspace printed graphics", "workspace-row", 12, "sqm")
+        later, stopped = ("completed", None, None, TO_BE_DISCUSSED), ("needs_input", None, None, None)
+        for name, line, items, section, outcome in (
+                ("no item lists the line", unlisted, (wall,), "GRAPHICS", later),
+                ("its own item is gone", own, (item(), wall), "GRAPHICS", later),
+                ("a mark more", unlisted, (wall,), "GRAPHICS.", stopped),
+                ("another name", unlisted, (wall,), "Signage", later)):  # No section of the list is the line's, which keeps its own.
+            with self.subTest(case=name):
+                self.assertEqual(self.exported(items, ({**wall, "section": section},), line), outcome)
+
     def test_an_edit_of_another_item_leaves_the_price_of_a_line_whose_name_is_held_twice(self):
         # #334 row 69: any edit of such a list left the line without a price, and the quote stopped.
         backlit, plain = item(remarks=["Backlit"]), item(23.0, id="workspace-row-2")
