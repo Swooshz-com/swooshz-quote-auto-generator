@@ -46,6 +46,7 @@ const syntheticPricingCatalog = {
     object_families: ["led_tv_monitor"],
   }],
 };
+const UNLISTED_ROWS = ["Painted booth structure and fascia from uploaded render images.", "150mm raised platform with needle punch carpet."];
 const syntheticPricingReferenceDigest = "sha256:d429a361782955f5146ac941ea4e51c212103917b9f35d8bdfb1437a4ad4c788";
 
 async function prepareSyntheticPricingReference() {
@@ -146,7 +147,7 @@ function quoteBasisSections(platformText = "100mm raised platform with needle pu
       id: "surfaces",
       title: "Surfaces",
       lines: [
-        { tag: "Include", text: "Painted booth structure and fascia from uploaded render images.", quantity: 1, unit: "lot", confidence_pct: 90 },
+        { tag: "Include", text: UNLISTED_ROWS[0], quantity: 1, unit: "lot", confidence_pct: 90 },
       ],
     },
     {
@@ -312,7 +313,7 @@ function basisChatResult(payload) {
       expectedField: "platform",
       message: "Change the selected platform line to 150mm?",
       mutateTarget: (line) => {
-        line.text = "150mm raised platform with needle punch carpet.";
+        line.text = UNLISTED_ROWS[1];
       },
     });
   }
@@ -749,7 +750,9 @@ async function main() {
     const quotedPriceSelector = '.output-unit-price-cell[data-output-edit-field="unit_price_override"][data-output-denomination="quote"]';
     const pendingUnitPriceCells = page.locator('#pricingMatchesBody ' + quotedPriceSelector, { hasText: "???" });
     await pendingUnitPriceCells.first().waitFor({ timeout: 15000 });
-    const outputIncludedRows = await pendingUnitPriceCells.evaluateAll((cells) => cells.slice(0, 2).map((cell) => cell.getAttribute("data-output-row")));
+    // Two rows that are no item of the pricing reference, by their words: where a row stands is the reference's order.
+    const outputIncludedRows = await pendingUnitPriceCells.evaluateAll((cells, words) => words.flatMap((text) => cells.map((cell) => cell.getAttribute("data-output-row"))
+      .filter((index) => state.outputRows[Number(index)].description === text)), UNLISTED_ROWS);
     if (outputIncludedRows.length !== 2 || new Set(outputIncludedRows).size !== 2) throw new Error("Expected two distinct pending quoted-price rows for sequential Included actions.");
     const beforeIncluded = await page.evaluate((indices) => {
       return indices.map((index) => {

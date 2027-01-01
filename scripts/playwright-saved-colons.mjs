@@ -1,5 +1,6 @@
 // A quote saved while a colon before a number became a space ("22 00", "1 50") opens, keeps its prices and its "Price to be
-// discussed", asks for nothing new at Confirm, and its Excel says what it said (#334 row 57). Every step in the real page.
+// discussed", asks for nothing new at Confirm, and its Excel says what it said (#334 row 57). A price typed on words with two
+// colons before a number stays, and so does one typed before those words (#334 row 84). Every step in the real page.
 // Synthetic data, mocked AI reply, loopback only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { spawnSync } from "node:child_process";
@@ -16,14 +17,36 @@ const lines = [
   { id: "later", text: "Bespoke access crew from 22:00", quantity: 3, unit: "nos", pricing_keyword: "" },
   { id: "typed", text: "Handmade display screen 16:9", quantity: 1, unit: "nos", pricing_keyword: "" },
 ];
-const scenario = { raw: { analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
+const drafted = (lines) => ({ raw: { analysis_findings: [], blocking_clarification_questions: [], project: { booth_width: 6, booth_depth: 6 },
   quote_basis_sections: [{ id: "s", title: section, lines: lines.map((line) => ({ tag: "Include", confidence_pct: 95, ...line })) }],
-  line_items: lines.map(({ id, text, ...line }) => ({ source_basis_line_id: id, section, description: text, ...line })) } };
+  line_items: lines.map(({ id, text, ...line }) => ({ source_basis_line_id: id, section, description: text, ...line })) } });
+// Lines of no pricing reference, each with its words in the end and the price staff type on it. The last gets its words after its price.
+const TWO_COLONS = { size: ["Size:: 3 m wall", "61"], open: ["Open:: 22:00", "72"], words: ["Gate:: 4 m wide", "83"] };
 
 const idle = (page) => page.waitForFunction(() => !appIsBusy() && !quoteSessionDraftSaveTimer && !quoteSessionDraftSavePromise, null, { timeout: 60000 });
 const toOutput = async (page) => {
   await run.confirm(page);
   await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+  await idle(page);
+};
+// A new quote of the AI's lines, every one of them ticked, in Output.
+const newQuote = async (page) => {
+  await run.buildToBasis(page);
+  await run.tickOpenLines(page);
+  // A line of the AI's own wording waits for its own tick.
+  for (const id of await page.evaluate(() => state.quoteBasisSections.flatMap((entry) => entry.lines || [])
+    .filter((line) => isPendingAiProposalLine(line)).map((line) => line.id))) await run.tag(page, id, "Custom");
+  await toOutput(page);
+  return page.evaluate(() => state.quoteSessionId);
+};
+// Staff type in a line's own cell in Output.
+const type = async (page, line, field, value) => {
+  const index = await page.evaluate((id) => state.outputRows.findIndex((row) => row.source_basis_line_id === id), line);
+  const denomination = field === "unit_price_override" ? '[data-output-denomination="quote"]' : "";
+  await page.locator(`tr[data-output-row="${index}"] [data-output-edit-field="${field}"]${denomination}`).first().click();
+  const editor = page.locator("[data-output-editor-field]").first();
+  await editor.fill(value);
+  await editor.press(field === "description" ? "Tab" : "Enter");
   await idle(page);
 };
 // What staff read of each line in Output, and what Confirm and the files still ask for.
@@ -45,22 +68,11 @@ const same = (found, wanted, message) => assert(JSON.stringify(found) === JSON.s
 const withoutColons = (value) => JSON.parse(JSON.stringify(value), (_key, text) => (typeof text === "string" ? text.replace(/:\s*(?=[0-9])/g, " ").replace(/ +/g, " ") : text));
 
 try {
-  await run.start(scenario, { catalogueItems });
+  await run.start(drafted(lines), { catalogueItems });
   let page = await run.signedInPage();
   await run.beforeKeptColons(true, page);
-  await run.buildToBasis(page);
-  const sessionId = await page.evaluate(() => state.quoteSessionId);
-  await run.tickOpenLines(page);
-  // A line of the AI's own wording waits for its own tick.
-  for (const id of await page.evaluate(() => state.quoteBasisSections.flatMap((entry) => entry.lines || [])
-    .filter((line) => isPendingAiProposalLine(line)).map((line) => line.id))) await run.tag(page, id, "Custom");
-  await toOutput(page);
-  const typed = await page.evaluate(() => state.outputRows.findIndex((row) => row.source_basis_line_id === "typed"));
-  await page.locator(`tr[data-output-row="${typed}"] [data-output-edit-field="unit_price_override"][data-output-denomination="quote"]`).click();
-  const editor = page.locator("[data-output-editor-field]").first();
-  await editor.fill("75");
-  await editor.press("Enter");
-  await idle(page);
+  const sessionId = await newQuote(page);
+  await type(page, "typed", "unit_price_override", "75");
   const saved = { ...await output(page), excel: await excel(page, "saved.xlsx") };
   const words = Object.values(saved.rows).join("\n");
   for (const text of ["1 50 synthetic", "zone 4 divider", "from 22 00", "screen 16 9"]) assert(words.includes(text), "the quote was not saved as before", saved.rows);
@@ -84,7 +96,33 @@ try {
   NAMES.forEach((name, index) => assert(again.rows["listed" + index].includes(name), "a listed item has not its own name", again.rows));
   same(withoutColons(again), withoutColons(savedOutput), "Confirm changed a price or asks for something new");
   same(withoutColons(await excel(page, "confirmed.xlsx")), withoutColons(savedExcel), "the Excel after Confirm says something else");
-  run.finish({ saved: saved.rows, again: again.rows });
+
+  await page.context().close();
+  await run.setScenario(drafted(Object.entries(TWO_COLONS).map(([id, [text]]) => (
+    { id, text: id === "words" ? "Folding gate" : text, quantity: 1, unit: "nos", pricing_keyword: "" }))));
+  page = await run.signedInPage();
+  const twoColons = await newQuote(page);
+  for (const [id, [, price]] of Object.entries(TWO_COLONS)) await type(page, id, "unit_price_override", price);
+  await type(page, "words", "description", TWO_COLONS.words[0]);
+  const priced = async (when) => {
+    const shown = await output(page);
+    for (const [id, [text, price]] of Object.entries(TWO_COLONS)) {
+      assert(shown.rows[id].includes(text) && shown.rows[id].includes(price + ".00"), "a typed price is gone " + when, shown.rows);
+    }
+    same(shown.errors, [], "a typed price is asked for again " + when);
+    const printed = await excel(page, "two-colons.xlsx");
+    for (const [text, price] of Object.values(TWO_COLONS)) {
+      assert(printed.some((cells) => cells.includes(text) && cells.some((cell) => Number(cell) === Number(price))), "the Excel lacks a typed price " + when, { text, printed });
+    }
+    return shown.rows;
+  };
+  await priced("at once");
+  await page.context().close();
+  page = await run.signedInPage();
+  await run.openDashboardQuote(page, twoColons);
+  await page.waitForFunction(() => Boolean(state.headerLogo?.data_url), null, { timeout: 20000 });
+  await run.openPanel(page, "output");
+  run.finish({ saved: saved.rows, again: again.rows, twoColons: await priced("in the opened quote") });
 } catch (error) {
   run.fail(error);
 } finally {

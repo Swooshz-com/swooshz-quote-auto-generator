@@ -27,6 +27,11 @@ function withCallees(names, stubs) {
   }
   return [...found];
 }
+const ORDER_RULES = ["numberOrNull", "orderNumber", "categoryOrderValue", "pricingReferenceOrder", "compareOrderValues", "basisDisplayTitle", "normalizeCategoryTitle",
+  "outputRowsGivenAnotherSection", "placeMovedOutputRow", "sortOutputRows"];
+const referenceMemory = () => vm.runInNewContext(`const canonicalPricingAuthorityText = (value) => String(value || "");
+  ${["safeId", "basisDisplayTitle", "normalizeCategoryTitle"].map((name) => functions.get(name)).join("\n")}
+  (${source.match(/^class PricingReferenceMemory [^]*?^}/m)[0]})`);
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const nothing = () => {};
 
@@ -126,8 +131,9 @@ const cases = {
 
   // Output stands in the order the files print: by section, then by the pricing reference, then as Quote Basis has them.
   order() {
-    const app = page(["numberOrNull", "orderNumber", "categoryOrderValue", "pricingReferenceOrder", "compareOrderValues", "sortOutputRows", "basisOrderValue"], {
-      state: { outputSortMode: "pricing_reference", outputRows: [] }, currentPricingReference: () => null,
+    const app = page([...ORDER_RULES, "basisOrderValue"], {
+      state: { outputSortMode: "pricing_reference", outputRows: [] }, currentPricingReference: () => ({ authority_items: ["S0", "S1"].map((section) => ({ section })) }),
+      PricingReferenceMemory: referenceMemory(),
       canonicalPricingAuthorityText: (value) => String(value || "") });
     const row = (name, section, line, item) => ({ description: name, section: "S" + section, basis_order: app.basisOrderValue(section, line),
       category_order: item ? section + 1 : "", item_order: item || "" });
@@ -137,6 +143,21 @@ const cases = {
     // Lines on no listed item follow the listed ones of their own section, in their own order, and never leave the section.
     assert.deepStrictEqual(shown([row("b own", 1, 0), row("a own 2", 0, 3), row("a own 1", 0, 0), row("a listed", 0, 2, 2), row("b listed", 1, 1, 1)]),
       ["a listed", "a own 1", "a own 2", "b listed", "b own"]);
+  },
+
+  // For test_quote_truth.py: the order Output shows the rows of each quote on stdin in, by their words. confirmed: the rows
+  // as the last Confirm gave them.
+  sections() {
+    const quotes = JSON.parse(fs.readFileSync(0, "utf8")), state = {};
+    let reference;
+    const app = page(ORDER_RULES, {
+      state, currentPricingReference: () => reference, PricingReferenceMemory: referenceMemory(), canonicalPricingAuthorityText: (value) => String(value || "") });
+    process.stdout.write(JSON.stringify(quotes.map((quote) => {
+      reference = quote.reference;
+      // An older Output, whose Quote Basis changed since, keeps the rows of its Confirm beside it.
+      Object.assign(state, { originalOutputRows: quote.older ? [] : quote.confirmed || [], heldOutput: quote.older ? { confirmedRows: quote.confirmed } : null });
+      return app.sortOutputRows(quote.rows).map((row) => row.description);
+    })));
   },
 
   // The panel of an Output a Quote Basis change emptied says why it is empty and what to press, as its buttons do.

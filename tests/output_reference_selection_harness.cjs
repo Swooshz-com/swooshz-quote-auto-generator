@@ -36,7 +36,7 @@ async function run(test = {}) {
   const state = {quoteSessionId:'quote-selection', browserRecoveryScope:'synthetic-scope', outputRevision:5, outputRows:[other,row], lineItems:[other,row], quoteBasisSections:clone(input.sections || [{lines:[{id:'selected-row',pricing_keyword:row.pricing_keyword,tag:'Include'},{id:'removed-row',tag:'Include'}]}]), quoteCommercialSnapshot:{pricing_basis:{id:'synthetic-reference'}}, originalOutputRows:[{source_basis_line_id:'removed-row'}], pricingLedgerRevisions:{'quote-selection':{'selected-row':2}}, outputReferenceSelection:null};
   const initial = JSON.stringify({rows:state.outputRows,reset:state.originalOutputRows});
   state.pricingDraftVersion = beforeVersion;
-  const calls = [], messages = [];
+  const calls = [], messages = [], chosen = [];
   const checkpoints = [];
   let currentReference = {id:'synthetic-reference',source:'local',digest:'synthetic-digest'};
   const editor = {isConnected:true};
@@ -62,6 +62,8 @@ async function run(test = {}) {
     outputRowsToLineItems:(rows=state.outputRows)=>clone(rows),
     outputRowsValid:()=>({valid:true,errors:[]}),
     markOutputRowsDirty:()=>{state.outputRevision++;},
+    // What the choice means for the last analysis is covered by tests/test_typed_prices_after_analysis.py.
+    ListPriceChoices:{note:value=>chosen.push(value.source_basis_line_id),endWhereStaffPriced:()=>{}},
     syncControlStates:()=>{},renderPricingMatches:()=>{},renderMatchSummary:()=>{},
     renderOutputValidationMessages:value=>{if(value.length) messages.push(value);},
     queueQuoteSessionDraftStateSave:()=>calls.push('save'),resumeBlockedOutputDraftSave:()=>{},
@@ -172,7 +174,7 @@ async function run(test = {}) {
     vm.runInContext(extract('jsonFromResponse')+'\n'+extract('postJson'),c);
   }
   vm.runInContext([
-    'normalizeBasisTag',
+    'normalizeBasisTag', 'isCustomPricingBasisLine', 'basisLineIsUnsizedNote', 'basisLineWaitsForItsTick',
     'currentReinclusionRows', 'withoutReincludedSelection', 'retainExcludedBasisPricingRows',
     'validQuoteDraftVersion', 'validPricingLedgerReceipt', 'unchangedDraftLedgerMatches', 'pricingSelectionRefusalReason',
     'selectedCatalogueAuthorityMatches', 'pricingSelectionAcknowledgement', 'rememberPricingSelectionAcknowledgement', 'rememberSavedDraftAsAcknowledged',
@@ -193,6 +195,7 @@ async function run(test = {}) {
   }
   const success=(shouldSelect||test.existingGrant)&&!test.changeAt&&!test.refused&&!test.httpFailure&&!test.lostAnswer&&!test.malformed&&!test.throwRequest;
   assert.equal(result,success?'committed':(refusal||test.detached||test.disabled||test.busy?'unchanged':'blocked'));
+  assert.deepEqual(chosen,success?[row.source_basis_line_id]:[],'Only a list price the server gave is noted as chosen');
   if(refusal) assert.equal(JSON.stringify(messages),JSON.stringify([[refusal]]),'A row Use reference price cannot price says why');
   if(test.detached||test.disabled||test.busy) assert.equal(messages.length,0,'A click with no live row, or on a disabled control, adds nothing');
   assert.equal(state.outputRows[0],other,'Other Output rows retain their identity and manual prices');

@@ -1193,6 +1193,7 @@ class PricingReferenceMemory {
   #keys = new Map();
   #titles = new Map();
   #sections = null;
+  #places = null;
   #itemsById = null;
   #itemsByWords = null;
 
@@ -1229,6 +1230,18 @@ class PricingReferenceMemory {
     return PricingReferenceMemory.#once(this.#titles, text, () => this.#findSectionTitle(text));
   }
 
+  // Which section of the list this title is, counted from 1 as the Excel does (server.py `pricing_reference_quote_order_maps`), or 0.
+  sectionPlace(title) {
+    this.#places ??= this.#readPlaces();
+    return this.#places.get(safeId(normalizeCategoryTitle(title), "")) || 0;
+  }
+
+  // The same for a row: its item's section, else the one its title names.
+  rowPlace(row) {
+    const [item] = this.itemsWithId(canonicalPricingAuthorityText(row.pricing_authority?.catalog_item_id || row.pricing_keyword));
+    return this.sectionPlace(item ? item.reference_section || item.section : row.section);
+  }
+
   itemsWithId(id) {
     this.#itemsById ??= PricingReferenceMemory.#grouped(this.#catalogue, (item) => [canonicalPricingAuthorityText(item.id || item.pricing_keyword || "")]);
     return this.#itemsById.get(id) || [];
@@ -1239,6 +1252,16 @@ class PricingReferenceMemory {
       [item.description, item.catalog_description, item.pricing_reference_description].filter(Boolean).map(comparableCatalogueReferenceKey)
     ));
     return this.#itemsByWords.get(key) || [];
+  }
+
+  #readPlaces() {
+    const titles = new Set(this.#catalogue.map((item) => normalizeCategoryTitle(item?.reference_section || item?.section).toLowerCase()));
+    const places = new Map();
+    [...titles].forEach((title, index) => {
+      const key = safeId(title, "");
+      if (key && !places.has(key)) places.set(key, index + 1);
+    });
+    return places;
   }
 
   #readSections() {
@@ -3677,10 +3700,12 @@ function canonicalPricingAuthorityText(value = "") {
     .replace(/^ +| +$/g, "");
 }
 
-// A row's words as its price is kept for them: a colon before a number counts as a space. Quotes saved before colons were
-// kept hold "22 00" where a name or a line says "22:00"; both are the same words (server.py `pricing_authority_words`).
+// A row's words as its price is kept for them: a colon before a number counts as a space, and so do two or more. Quotes saved
+// before colons were kept hold "22 00" where a name or a line says "22:00"; both are the same words (server.py
+// `pricing_authority_words`, which says why each run of colons is read once).
 function pricingAuthorityWords(value = "") {
-  return canonicalPricingAuthorityText(canonicalPricingAuthorityText(value).replace(/:\s*(?=[0-9])/g, " "));
+  const text = canonicalPricingAuthorityText(value);
+  return canonicalPricingAuthorityText(text.replace(/:[: ]*/g, (run, at) => (/[0-9]/.test(text.charAt(at + run.length)) ? " " : run)));
 }
 
 function canonicalPricingAuthorityUnit(value = "") {
@@ -4796,6 +4821,7 @@ function normalizeLineItem(item = {}) {
     status: item.status || "",
     ...(item.unmatched_pricing_offer ? { unmatched_pricing_offer: item.unmatched_pricing_offer } : {}),
     ...(item.deferred_pricing ? { deferred_pricing: item.deferred_pricing } : {}),
+    ...(item.list_price_chosen === true ? { list_price_chosen: true } : {}), // on an analysis' row only, see ListPriceChoices
     ...(Object.prototype.hasOwnProperty.call(item, "effective_unit_price") ? { effective_unit_price: item.effective_unit_price } : {}),
     ...(Object.prototype.hasOwnProperty.call(item, "pricing_basis_amount") ? { pricing_basis_amount: item.pricing_basis_amount } : {}),
     ...(Object.prototype.hasOwnProperty.call(item, "approved_quote_amount") ? { approved_quote_amount: item.approved_quote_amount } : {}),
@@ -11366,17 +11392,17 @@ function standardServiceCoreTerms(row) {
   return sectionTitleKey(row.title).split(" ").filter((term) => term && lineTerms.has(term));
 }
 
-// A suggested line is the standard service only when it says nothing the standard row does not: it has all the words
-// above, no word the row's title and line lack, and no larger quantity. Any other word (an item, other work, who does
-// it) keeps the line for staff to decide, as a line left out here is named nowhere (#446). The line's section title is
+// A suggested line is the standard service (one of standardRows) only when it says nothing the standard row does not: it
+// has all the words above, no word the row's title and line lack, and no larger quantity. Any other word (an item, other
+// work, who does it) keeps the line for staff to decide, as a line left out here is named nowhere (#446). The line's section title is
 // not used: every unrelated line under a title such as "Project Management" would match and lose its price.
-function standardServiceDuplicate(line = {}) {
+function standardServiceDuplicate(line, standardRows) {
   if (basisLineIsInformationalDimension(line)) return false;
   const text = String(line.text || "");
   // sectionTitleKey leaves these out: letters of another script, and "by", which says who does the work.
   if (/\p{L}/u.test(text.replace(/[a-z]/gi, "")) || /\bby\b/i.test(text)) return false;
   const terms = new Set(sectionTitleKey(text).split(" ").filter(Boolean));
-  return STANDARD_SERVICE_ROWS.some((row) => {
+  return standardRows.some((row) => {
     const core = standardServiceCoreTerms(row);
     const said = new Set(sectionTitleKey(`${row.title} ${row.text}`).split(" "));
     return core.length > 0 && core.every((term) => terms.has(term)) && [...terms].every((term) => said.has(term))
@@ -11430,16 +11456,18 @@ function withStandardServiceRows(sections = [], lineItems = [], decisions = null
   if (!decisions) return { sections, lineItems };
   const reservedIds = new Set(STANDARD_SERVICE_ROWS.map((row) => row.id));
   const removedIds = new Set(reservedIds);
+  const standardRows = STANDARD_SERVICE_ROWS.map((row) => standardServiceRowNow(row, before));
+  // A row that staff gave other words is no double of what the analysis suggests (#445).
+  const inStandardWords = STANDARD_SERVICE_ROWS.filter((row, index) => pricingAuthorityWords(standardRows[index].text) === pricingAuthorityWords(row.text));
   const keptSections = (Array.isArray(sections) ? sections : []).flatMap((section) => {
     if (reservedIds.has(section?.id)) return [];
     const lines = (section?.lines || []).filter((line) => {
-      if (!reservedIds.has(line?.id) && (onScreen.has(line?.id) || !standardServiceDuplicate(line))) return true;
+      if (!reservedIds.has(line?.id) && (onScreen.has(line?.id) || !standardServiceDuplicate(line, inStandardWords))) return true;
       [line?.id, line?.source_line_item_id].filter(Boolean).forEach((id) => removedIds.add(String(id)));
       return false;
     });
     return lines.length ? [{ ...section, lines }] : [];
   });
-  const standardRows = STANDARD_SERVICE_ROWS.map((row) => standardServiceRowNow(row, before));
   const titleOnScreen = (id) => onScreen.has(id) && sections.find((section) => section?.id === id)?.title;
   const standardSections = standardRows.map((row) => ({
     id: row.id,
@@ -13595,7 +13623,7 @@ function buildPayload(options = {}) {
     ...(includeDraftContext && outputRowsAreTheLines() ? { line_item_places: outputRowPlaces() } : {}),
     ...(isPlainObject(state.originalAnalysisSnapshot?.pricing_analysis_seal) ? { pricing_analysis_seal: state.originalAnalysisSnapshot.pricing_analysis_seal } : {}),
     // What staff priced is not for the AI.
-    analysis_findings: currentAnalysisFindings().filter((finding) => finding.id !== TYPED_PRICES_FINDING),
+    analysis_findings: currentAnalysisFindings().filter((finding) => !STAFF_PRICE_FINDINGS.has(finding.id)),
     blocking_clarification_questions: state.blockingClarificationQuestions,
     view_pdf: options.viewPdf === true,
     quote_text: {
@@ -14849,18 +14877,19 @@ function outputRowFromPricingMatch(row = {}) {
   });
 }
 
-function categoryOrderValue(row = {}) {
-  return orderNumber(row.category_order) || 999999;
+// A row's section in the price list: its item's own, else the one its title names, else after them all.
+function categoryOrderValue(row = {}, reference = null) {
+  return orderNumber(row.category_order) || (reference && PricingReferenceMemory.of(reference).sectionPlace(row.section)) || 999999;
 }
 
-function pricingReferenceOrder(row, fallbackIndex, appendedOrders) {
+function pricingReferenceOrder(row, fallbackIndex, appendedOrders, reference) {
   if (appendedOrders.size) {
     const itemId = canonicalPricingAuthorityText(row.pricing_authority?.catalog_item_id || row.pricing_keyword);
     const appended = appendedOrders.get(itemId);
     if (appended) return [...appended, fallbackIndex];
   }
   return [
-    categoryOrderValue(row),
+    categoryOrderValue(row, reference),
     0,
     orderNumber(row.item_order) || 999999,
     0,
@@ -14880,42 +14909,75 @@ function compareOrderValues(left = [], right = []) {
   return 0;
 }
 
-// The quote keeps its rows in pricing reference order; Sort by only changes the order they are shown in (outputRowsShown).
+// The rows of Output that staff gave another section than the last Confirm did. The server reads the same from the saved
+// quote (server.py `lines_given_another_section`), so the page and the Excel move the same rows.
+function outputRowsGivenAnotherSection(rows) {
+  const confirmed = state.originalOutputRows?.length ? state.originalOutputRows : state.heldOutput?.confirmedRows || [];
+  const sectionsOf = (list) => {
+    const sections = new Map();
+    list.forEach((row) => {
+      const id = String(row.source_basis_line_id || "");
+      if (id) sections.set(id, sections.has(id) ? null : normalizeCategoryTitle(row.section));
+    });
+    return sections;
+  };
+  const [before, now] = confirmed.length ? [confirmed, rows].map(sectionsOf) : [new Map(), new Map()];
+  return new Set(rows.filter((row) => {
+    const id = String(row.source_basis_line_id || "");
+    return before.get(id) && now.get(id) && before.get(id) !== now.get(id);
+  }));
+}
+
+// Puts a row staff gave another section with that section's rows, after its listed ones, so its heading prints once. With no
+// row of it in the quote it stands where the list has the section, or after all rows for one the list does not have (server.py
+// `rows_with_moved_row`). Of each entry: its row, its order (pricingReferenceOrder) and its section's place in the list.
+function placeMovedOutputRow(entries, entry) {
+  const NO_ITEM = 999999; // Moved rows come one by one in their own order, so one put in before never stands after this one.
+  const titles = entries.map(({ row }) => normalizeCategoryTitle(row.section)), title = normalizeCategoryTitle(entry.row.section);
+  let at = titles.indexOf(title);
+  if (at >= 0) {
+    while (titles[at] === title && (entries[at].order[2] < NO_ITEM || compareOrderValues(entries[at].order.slice(5), entry.order.slice(5)) < 0)) at += 1;
+  } else {
+    at = entry.place ? 1 + entries.findLastIndex(({ place }) => place && place <= entry.place) : entries.length;
+    while (at > 0 && at < entries.length && titles[at - 1] === titles[at]) at += 1;
+  }
+  entries.splice(at, 0, entry);
+}
+
+// The quote keeps its rows in pricing reference order, as the Excel prints them (server.py `line_item_pricing_reference_order`),
+// and a row staff gave another section stands with that section. Sort by only changes the order they are shown in (outputRowsShown).
 function sortOutputRows(rows = state.outputRows, mode = "pricing_reference") {
   const copy = rows.map((row, index) => ({ row, index }));
   const appendedOrders = new Map();
-  if (mode === "pricing_reference") {
-    for (const item of currentPricingReference()?.authority_items || []) {
+  const reference = mode === "pricing_reference" ? currentPricingReference() : null;
+  if (reference) {
+    for (const item of reference.authority_items || []) {
       if (Array.isArray(item.sort_order) && item.sort_order.length === 5
         && item.sort_order.every((value) => typeof value === "string" && /^[0-9]+$/.test(value))) {
         appendedOrders.set(canonicalPricingAuthorityText(item.id), item.sort_order.map(BigInt));
       }
     }
   }
+  if (mode === "pricing_reference") {
+    // Rows the list puts nowhere particular stand as Quote Basis has them.
+    const order = ({ row, index }) => [...pricingReferenceOrder(row, orderNumber(row.basis_order) ?? Number.MAX_SAFE_INTEGER, appendedOrders, reference), index];
+    const moved = outputRowsGivenAnotherSection(rows);
+    const placed = copy.filter(({ row }) => !moved.has(row)).sort((a, b) => compareOrderValues(order(a), order(b)));
+    if (moved.size) {
+      const list = reference && PricingReferenceMemory.of(reference);
+      copy.forEach((entry) => {
+        entry.order = order(entry);
+        entry.place = !list ? 0 : moved.has(entry.row) ? list.sectionPlace(entry.row.section) : list.rowPlace(entry.row);
+      });
+      copy.filter(({ row }) => moved.has(row)).sort((a, b) => compareOrderValues(a.order.slice(5), b.order.slice(5)))
+        .forEach((entry) => placeMovedOutputRow(placed, entry));
+    }
+    return placed.map((entry) => entry.row);
+  }
   const compareText = (value) => String(value || "").toLowerCase();
   copy.sort((a, b) => {
     const sectionCompare = compareText(a.row.section).localeCompare(compareText(b.row.section));
     const descriptionCompare = compareText(a.row.description).localeCompare(compareText(b.row.description));
-    if (mode === "pricing_reference") {
-      const aBasisOrder = orderNumber(a.row.basis_order);
-      const bBasisOrder = orderNumber(b.row.basis_order);
-      if (aBasisOrder !== null || bBasisOrder !== null) {
-        // Within a section by the pricing reference, as the files are (server.py `line_item_pricing_reference_order`), so a line
-        // whose item was picked on Quote Basis stands where the quote prints it; then as Quote Basis has them.
-        const basisOrder = (order, row, index) => [
-          order === null ? 999999 : Math.floor(order / 100000), // the section, see basisOrderValue
-          ...pricingReferenceOrder(row, order ?? 999999, appendedOrders), index,
-        ];
-        return compareOrderValues(basisOrder(aBasisOrder, a.row, a.index), basisOrder(bBasisOrder, b.row, b.index))
-          || sectionCompare
-          || descriptionCompare
-          || a.index - b.index;
-      }
-      return compareOrderValues(pricingReferenceOrder(a.row, a.index, appendedOrders), pricingReferenceOrder(b.row, b.index, appendedOrders))
-        || sectionCompare
-        || descriptionCompare
-        || a.index - b.index;
-    }
     if (mode === "name") {
       return descriptionCompare || a.index - b.index;
     }
@@ -15247,6 +15309,7 @@ function changeOutputRow(index, changed = null) {
   const [before] = state.outputRows.splice(index, 1, ...(row ? [row] : []));
   if (!row) HeldOutput.deleted(before, older);
   state.lineItems = older ? HeldOutput.lineItemsPricedBy(row) : retainExcludedBasisPricingRows(outputRowsToLineItems());
+  ListPriceChoices.endWhereStaffPriced();
 }
 
 function outputRowsToLineItems(rows = state.outputRows) {
@@ -15750,11 +15813,14 @@ function commitOutputEditor(editor, { commit = true } = {}) {
   delete nextRow.deferred_pricing;
   // A row left to price later stays so at another size (#209); other words ask for a price.
   if (["quantity", "unit"].includes(field) && outputPricingIsDeferred(currentRow)) nextRow = rowPricedLater(nextRow, currentRow.deferred_pricing);
+  // Another section moves the row: staff who have not gone elsewhere stay on it.
+  const follow = field === "section" && document.activeElement === editor;
   revokeOutputEditor();
   changeOutputRow(index, preserveOutputRowIdentity(currentRow, recalculateOutputRow(nextRow)));
   markOutputRowsDirty();
   renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   renderPricingMatches(state.outputRows);
+  if (follow) focusOutputCell(outputRowIdentity(currentRow), field);
   renderMatchSummary({ pricing_matches: state.outputRows });
   syncControlStates();
   queueQuoteSessionDraftStateSave({ quoteGenerated: true });
@@ -15797,6 +15863,13 @@ function refuseOutputReferencePricing(index, reason, code = "NEEDS_INPUT") {
   return "unchanged";
 }
 
+// The server gives a list price only to a ticked line with an item. A tick is no help on a line of staff's own, a note
+// without a size or a line taken out.
+function basisLineWaitsForItsTick(id) {
+  const line = state.quoteBasisSections.flatMap((section) => section.lines || []).find((entry) => [entry.id, entry.source_line_item_id].includes(id));
+  return Boolean(line) && normalizeBasisTag(line.tag) === "Confirm" && !isCustomPricingBasisLine(line) && !basisLineIsUnsizedNote(line);
+}
+
 async function applyOutputReferencePricing(button) {
   // A click while another step runs, or on a control already redrawn, has no row left to answer for; a
   // disabled control already says why on its own ("Catalogue price unavailable").
@@ -15819,6 +15892,7 @@ async function applyOutputReferencePricing(button) {
   if (!rowId || state.outputRows.filter((entry) => entry.source_basis_line_id === rowId).length !== 1 || (older && !line)) {
     return refuseOutputReferencePricing(index, "This row is not linked to exactly one Quote Basis line, so its reference price cannot be confirmed. Enter its price instead.");
   }
+  if (basisLineWaitsForItsTick(rowId)) return refuseOutputReferencePricing(index, "Tick this line on Quote Basis first, then choose Use reference price.");
   const next = { ...(line ? outputRowFromLineItem(line) : row), pricing_keyword: item.id, price_mode: "Priced" };
   delete next.deferred_pricing;
   delete next.display_price;
@@ -15929,6 +16003,7 @@ async function applyOutputReferencePricing(button) {
       && JSON.stringify(outputPriceAuthority(row)) === JSON.stringify(selected.pricing_authority)) return "unchanged";
     changeOutputRow(index, preserveOutputRowIdentity(row, older ? copiedOutputRow(row, selected) : selected));
     if (older) state.lineItems = state.lineItems.map((entry) => entry === line ? outputRowsToLineItems([selected])[0] : entry);
+    ListPriceChoices.note(selected);
     markOutputRowsDirty();
     renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
     queueQuoteSessionDraftStateSave({ quoteGenerated: true });
@@ -15980,6 +16055,11 @@ function openOutputCellEditor(cell, options = {}) {
   activeOutputEditor = { editor, row, revision: state.outputRevision, denomination, staged };
   editor.focus();
   editor.select?.();
+}
+
+function focusOutputCell(identity, field) {
+  const index = state.outputRows.findIndex((row) => outputRowIdentity(row) === identity);
+  elements.pricingMatchesBody.querySelector(`tr[data-output-row="${index}"] [data-output-edit-field="${field}"]`)?.focus();
 }
 
 function handleOutputCellClick(event) {
@@ -16035,6 +16115,8 @@ function handleOutputCellKeydown(event) {
       if (commitOutputEditor(editor) === "blocked") sayOpenPriceBox();
       refusedQuoteSave.say();
     }
+    // Tab goes on from the row's new place, not from the one it left.
+    if (event.key === "Tab" && editor.dataset.outputEditorField === "section") commitOutputEditor(editor);
     return;
   }
   // Nested controls retain their native keyboard activation.
@@ -16374,8 +16456,9 @@ function basisPricingRow(line, section) {
       && pricingAuthorityWords(row.description) !== pricingAuthorityWords(outputCatalogDescription(original)))) return null;
   // The original analysis can recover a classification and offer, never a deferral decision.
   delete row.deferred_pricing;
-  if (!changed) return row;
-  return normalizeLineItem({ ...(otherItem ? copiedQuotePricingRow(row) : row), quantity: line.quantity, unit: line.unit,
+  const own = row.list_price_chosen ? ListPriceChoices.atListPrice(row) : row;
+  if (!changed) return own;
+  return normalizeLineItem({ ...(otherItem ? copiedQuotePricingRow(own) : own), quantity: line.quantity, unit: line.unit,
     ...(reworded ? { description: outputCatalogDescription(line) } : {}) });
 }
 
@@ -17391,9 +17474,14 @@ function knownDetailsMergedRow(row, before, after, lineIsOpen) {
     if (row.deferred_pricing) merged.deferred_pricing = after.unmatched_pricing_offer;
   }
   if (lineIsOpen) delete merged.deferred_pricing;
-  const typed = typedPriceAuthority(heldPriceAuthority(row), merged, {
-    unitChanged: canonicalPricingAuthorityUnit(merged.unit || "") !== canonicalPricingAuthorityUnit(row.unit || "") });
-  return normalizeLineItem(typed ? { ...merged, pricing_authority: typed } : merged);
+  return normalizeLineItem(knownDetailsStaffPriced(merged, row));
+}
+
+// The applied row with the price staff gave the row it stands for (from), which counts for the same unit.
+function knownDetailsStaffPriced(row, from) {
+  const typed = typedPriceAuthority(heldPriceAuthority(from), row, {
+    unitChanged: canonicalPricingAuthorityUnit(row.unit || "") !== canonicalPricingAuthorityUnit(from.unit || "") });
+  return typed ? { ...row, pricing_authority: typed, ...(from.list_price_chosen ? { list_price_chosen: true } : {}) } : row;
 }
 
 // Each row follows its line in linesBefore and linesAfter, { line id: the line }: where the line keeps the quantity staff
@@ -17487,10 +17575,11 @@ function applyKnownDetailsSize(proposal) {
   state.boothDimensions = normalizeBoothDimensions(applied.project);
   // A size changes no price staff gave, so what the analysis said about those stays.
   state.analysisFindings = [...knownDetailsPassedItemFindings(applied.analysis_findings || [], linesBefore, sections, proposal.passed_items),
-    ...typedPriceFindings(state.analysisFindings)];
+    ...staffPriceFindings(state.analysisFindings)];
+  const analysed = knownDetailsEntriesByKey(baseRows, knownDetailsRowKey);
   captureOriginalAnalysisSnapshot({
     ...applied, source: snapshot?.source, analysis_mode: snapshot?.analysis_mode, warnings: snapshot?.warnings,
-  }, appliedRows);
+  }, appliedRows.map((row) => { const from = analysed.get(knownDetailsRowKey(row)); return from ? knownDetailsStaffPriced(row, from) : row; }));
   // In a copy: which pricing reference and which lines' catalogue prices the applied draft goes by (copiedAnalysis).
   if (applied.copied_matches) {
     Object.assign(state.originalAnalysisSnapshot, { pricing_reference: snapshot?.pricing_reference || applied.pricing_reference, copied_matches: applied.copied_matches });
@@ -19588,9 +19677,15 @@ function applyAnalysedDraft(data = {}) {
 }
 
 const TYPED_PRICES_FINDING = "typed-prices";
+const RESET_PRICES_FINDING = "reset-prices";
+const STAFF_PRICE_FINDINGS = new Set([TYPED_PRICES_FINDING, RESET_PRICES_FINDING]);
+
+function staffPriceFindings(findings) {
+  return (Array.isArray(findings) ? findings : []).filter((finding) => STAFF_PRICE_FINDINGS.has(finding?.id));
+}
 
 function typedPriceFindings(findings) {
-  return (Array.isArray(findings) ? findings : []).filter((finding) => finding?.id === TYPED_PRICES_FINDING);
+  return staffPriceFindings(findings).filter((finding) => finding.id === TYPED_PRICES_FINDING);
 }
 
 // The price staff gave each line and the words they gave it for: for one that a note of the last analysis names, those noted there.
@@ -19606,14 +19701,19 @@ function pricesStaffGave(rows, named) {
   return givenOf;
 }
 
+function one(rows, single, several) {
+  return rows.length === 1 ? single : several;
+}
+
 // What Analysis Findings say of the prices staff gave (givenOf: by line), now that the analysis has written every line: which
 // one is on a row that reads differently from the one it was given for, which one was not kept, and which line is gone.
 // Each note holds the prices it names (rows), so the next analysis writes it anew: a note is true for the quote as it stands.
-function typedPricesAfterAnalysisFindings(givenOf) {
-  const nowOf = firstRowOfEachLine(state.lineItems);
+// analysed: the rows as the analysis left them.
+function typedPricesAfterAnalysisFindings(givenOf, analysed = state.lineItems) {
+  const nowOf = firstRowOfEachLine(analysed);
   const reads = (row) => JSON.stringify([row.section, row.description].map((words) => pricingAuthorityWords(words || "")));
   const inBasis = HeldOutput.byId(HeldOutput.lines());
-  const readsNow = new Set(state.lineItems.map(reads));
+  const readsNow = new Set(analysed.map(reads));
   const [reworded, notKept, gone] = [[], [], []];
   givenOf.forEach((given, id) => {
     const now = nowOf.get(id);
@@ -19621,7 +19721,6 @@ function typedPricesAfterAnalysisFindings(givenOf) {
       if (reads(now) !== reads(given)) reworded.push({ given, now });
     } else (now || inBasis.has(id) || readsNow.has(reads(given)) ? notKept : gone).push(given);
   });
-  const one = (rows, single, several) => (rows.length === 1 ? single : several);
   // More room than the message box has, within what a saved quote keeps of one text (SAVED_DRAFT_TEXT_MAX_CHARS on the server).
   const words = (text) => shortRowWords({ description: text }, 60);
   const givenFor = ({ given, now }) => (now.description === given.description ? "it" : words(given.description))
@@ -19635,23 +19734,84 @@ function typedPricesAfterAnalysisFindings(givenOf) {
   ].filter(([rows]) => rows.length).map(([rows, text]) => ({ id: TYPED_PRICES_FINDING, text: text(), rows }));
 }
 
-// The rows of the last analysis with a price staff gave, where staff have chosen the line's list price since (rowsNow: the
-// quote's rows): by line, with that list price. The later choice holds, also when Reset Draft goes back to the analysis
-// (#445). A price from the reference as it was before a change does not count on the row: the next Confirm asks for today's.
-// So it does in a copy, whose rows hold no list price: its notes say which line held one (copiedCatalogueMatches).
-function listPricesChosenSince(rows, rowsNow, copiedMatches = []) {
-  const nowOf = firstRowOfEachLine(rowsNow);
-  const heldInSource = new Set(copiedMatches.filter((note) => note.match).map((note) => note.source_basis_line_id));
-  return new Map(rows.flatMap((row) => {
-    const [id, chosen] = [HeldOutput.idOf(row), staffPriceOf(row) && nowOf.get(HeldOutput.idOf(row))];
-    if (!chosen) return [];
-    const [now, own] = [chosen, row].map(pricingAuthorityContext);
-    const atListPrice = (authority) => ({ ...row, price_mode: "Priced", display_price: "", unit_price_override: "", status: "", pricing_authority: authority });
-    if (now.unit !== own.unit) return [];
-    if (heldInSource.has(id) && !now.pricing_keyword && !staffPriceOf(chosen)) return [[id, copiedQuotePricingRow(atListPrice({ variant: "catalog" }))]];
-    return chosen.pricing_authority?.variant === "catalog" && now.pricing_keyword === own.pricing_keyword
-      ? [[id, normalizeLineItem(atListPrice({ ...chosen.pricing_authority, context: own }))]] : [];
-  }));
+// A line whose typed price an analysis kept, and staff's choice of its list price since: the later choice holds, also when
+// Reset Draft goes back to that analysis, a booth size is applied or the line comes back without its row (#445). The choice
+// is a yes on the analysis' row, never a price, so a copy holds none of its source's.
+class ListPriceChoices {
+  static #mark(isChosen) {
+    const snapshot = state.originalAnalysisSnapshot;
+    if (!Array.isArray(snapshot?.line_items)) return;
+    const rows = snapshot.line_items.map((row) => {
+      const { list_price_chosen, ...own } = row;
+      const chosen = isChosen(row);
+      return chosen === Boolean(list_price_chosen) ? row : { ...own, ...(chosen ? { list_price_chosen: true } : {}) };
+    });
+    if (rows.some((row, index) => row !== snapshot.line_items[index])) state.originalAnalysisSnapshot = { ...snapshot, line_items: rows };
+  }
+
+  // Staff chose this row's list price. An analysis' row for another item or unit keeps its typed price: it was not chosen for that.
+  static note(row) {
+    const [id, now] = [HeldOutput.idOf(row), pricingAuthorityContext(row)];
+    const isThis = (analysed) => {
+      const own = HeldOutput.idOf(analysed) === id && staffPriceOf(analysed) && pricingAuthorityContext(analysed);
+      return Boolean(own) && own.pricing_keyword === now.pricing_keyword && own.unit === now.unit;
+    };
+    ListPriceChoices.#mark((analysed) => Boolean(analysed.list_price_chosen) || isThis(analysed));
+    const putBack = state.analysisFindings.filter((finding) => finding?.id === RESET_PRICES_FINDING).flatMap((finding) => finding.rows);
+    state.analysisFindings = [...findingsWithoutPricesOf(state.analysisFindings, new Set([id])).filter((finding) => finding?.id !== RESET_PRICES_FINDING),
+      ...pricesPutBackFindings(putBack.filter((given) => HeldOutput.idOf(given) !== id))];
+  }
+
+  // Output's Reset Draft put the last Confirm's rows back: a typed price that a list price chosen since had ended counts
+  // again, and so does what the analysis said of it.
+  static undone() {
+    ListPriceChoices.endWhereStaffPriced();
+    const { analysis_findings: analysed, line_items: rows } = state.originalAnalysisSnapshot || {};
+    if (!Array.isArray(analysed) || !Array.isArray(rows)) return;
+    const atList = new Set([...ListPriceChoices.linesAt(state.lineItems), ...rows.filter((row) => row.list_price_chosen).map(HeldOutput.idOf)]);
+    state.analysisFindings = [...state.analysisFindings.filter((finding) => finding?.id !== TYPED_PRICES_FINDING),
+      ...typedPriceFindings(findingsWithoutPricesOf(analysed, atList))];
+  }
+
+  // The lines whose row holds the list's price, or held it in the quote this one was copied from.
+  static linesAt(rows, copiedMatches = []) {
+    const noted = new Set(copiedMatches.filter((note) => note.match).map((note) => note.source_basis_line_id));
+    return new Set(rows.filter((row) => !staffPriceOf(row) && (row.pricing_authority?.variant === "catalog" || noted.has(HeldOutput.idOf(row)))).map(HeldOutput.idOf));
+  }
+
+  // Once the quote's row has a price of staff's own again, that one is the later choice.
+  static endWhereStaffPriced() {
+    const nowOf = firstRowOfEachLine(state.lineItems);
+    ListPriceChoices.#mark((row) => Boolean(row.list_price_chosen) && !staffPriceOf(nowOf.get(HeldOutput.idOf(row))));
+  }
+
+  // The analysis' row at its item's price in the reference as it is now, which the server has yet to give the line.
+  static atListPrice(row, own = null) {
+    const reference = currentPricingReference();
+    const catalogItem = pricingReferenceCatalogItem(reference, row.pricing_keyword);
+    const { list_price_chosen, ...rest } = row;
+    const next = { ...rest, price_mode: "Priced", display_price: "", unit_price_override: "", status: "" };
+    return normalizeLineItem({ ...next, pricing_authority: own ? { ...own, context: pricingAuthorityContext(row) }
+      : buildPricingAuthority("catalog", next, { reference, catalogItem, price: catalogItem?.sale_unit_price }) });
+  }
+
+  // Of the last analysis' rows, those that go back at the list price staff chose since: by line, the row, and whether the
+  // next Confirm has to ask for its price (rowsNow: the quote's rows). A price from the reference as it was before a change
+  // does not count on the row, so the next Confirm asks for today's. So it does in a copy, whose rows hold no list price: its
+  // notes say which line held one (copiedCatalogueMatches).
+  static since(rows, rowsNow, copiedMatches = []) {
+    const nowOf = firstRowOfEachLine(rowsNow);
+    const atList = ListPriceChoices.linesAt(rowsNow, copiedMatches);
+    return new Map(rows.filter(staffPriceOf).flatMap((row) => {
+      const id = HeldOutput.idOf(row);
+      const chosen = nowOf.get(id);
+      const [now, own] = [chosen || {}, row].map(pricingAuthorityContext);
+      const sameItem = now.pricing_keyword === own.pricing_keyword && now.unit === own.unit;
+      if (sameItem && chosen?.pricing_authority?.variant === "catalog") return [[id, { row: ListPriceChoices.atListPrice(row, chosen.pricing_authority), asks: false }]];
+      const inSource = atList.has(id) && now.unit === own.unit && !now.pricing_keyword;
+      return row.list_price_chosen || inSource ? [[id, { row: ListPriceChoices.atListPrice(row), asks: true }]] : [];
+    }));
+  }
 }
 
 // The notes of the last analysis without the prices of these lines, written anew for the quote's rows as they are now.
@@ -19659,7 +19819,14 @@ function findingsWithoutPricesOf(findings, lines) {
   if (!lines.size) return findings;
   const named = typedPriceFindings(findings).flatMap((finding) => finding.rows || []).filter((given) => !lines.has(HeldOutput.idOf(given)));
   return [...findings.filter((finding) => finding?.id !== TYPED_PRICES_FINDING),
-    ...typedPricesAfterAnalysisFindings(new Map(named.map((given) => [HeldOutput.idOf(given), given])))];
+    ...typedPricesAfterAnalysisFindings(new Map(named.map((given) => [HeldOutput.idOf(given), given])), state.originalAnalysisSnapshot?.line_items)];
+}
+
+// What Reset Draft says of the lines that have the price staff typed earlier again (rows, each with that price), while as it
+// was pressed the quote had none of staff's for them: the list's took its place, or its row, unit or item had gone since.
+function pricesPutBackFindings(rows) {
+  return rows.length ? [{ id: RESET_PRICES_FINDING, text: `Reset Draft put back the ${one(rows, "price", "prices")} typed earlier for ${
+    typedPriceNames(rows, 60)}. Check ${one(rows, "its price", "their prices")} in Output after Confirm.`, rows: [...pricesStaffGave(rows, []).values()] }] : [];
 }
 
 function validQuoteDraftVersion(version) {
@@ -19995,7 +20162,7 @@ function captureOriginalAnalysisSnapshot(data = {}, lineItems = state.lineItems)
     quote_basis: { ...state.quoteBasis, ...quoteBasisFromSections(sections) },
     line_items: lineItems.map(normalizeLineItem),
     boothDimensions: { ...state.boothDimensions },
-    analysis_findings: state.analysisFindings,
+    analysis_findings: state.analysisFindings.filter((finding) => finding?.id !== RESET_PRICES_FINDING), // only that Reset Draft's own
     source: data.source || state.draftSource || "",
     analysis_mode: normalizeAnalysisMode(data.analysis_mode || state.lastAnalysisMode),
     reference_file_signature: referenceFilesDependencySignature(),
@@ -20300,14 +20467,18 @@ function resetQuoteBasisToOriginal() {
     ...state.quoteBasisSections.flatMap((section) => (section.lines || []).filter(lostPrice)
       .flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean)))]);
   const analysed = Array.isArray(snapshot.line_items) ? snapshot.line_items.map(normalizeLineItem) : [];
-  const listPriceChosen = listPricesChosenSince(analysed, state.lineItems, snapshot.copied_matches);
-  state.lineItems = withoutEndedPrices(analysed.map((row) => listPriceChosen.get(HeldOutput.idOf(row)) || row), state.quoteBasisSections, ended);
+  const typedBefore = new Set(state.lineItems.filter(staffPriceOf).map(HeldOutput.idOf));
+  const listPriceChosen = ListPriceChoices.since(analysed, state.lineItems, snapshot.copied_matches);
+  listPriceChosen.forEach(({ asks }, id) => { if (asks) ended.add(id); });
+  state.lineItems = withoutEndedPrices(analysed.map((row) => listPriceChosen.get(HeldOutput.idOf(row))?.row || row), state.quoteBasisSections, ended);
+  const putBack = state.lineItems.filter((row) => staffPriceOf(row) && !typedBefore.has(HeldOutput.idOf(row)));
   // Reset returns the standard rows to Confirm like every other line (owner, INT-SQAG-202611200003).
   applyStandardServiceRows(undecidedStandardServiceRows());
   state.boothDimensions = normalizeBoothDimensions(snapshot.boothDimensions || state.boothDimensions);
   state.lastAnalysisMode = normalizeAnalysisMode(snapshot.analysis_mode || state.lastAnalysisMode);
   state.outputErrors = [];
-  state.analysisFindings = findingsWithoutPricesOf(Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [], listPriceChosen);
+  state.analysisFindings = [...findingsWithoutPricesOf(Array.isArray(snapshot.analysis_findings) ? snapshot.analysis_findings : [], listPriceChosen),
+    ...pricesPutBackFindings(putBack)];
   state.blockingClarificationQuestions = [];
   state.clarificationFileSignature = "";
   state.basisConfirmed = false;
@@ -20324,6 +20495,7 @@ async function resetOutputDraft() {
   const before = state.outputRows;
   state.outputRows = snapshotOutputRows(state.originalOutputRows);
   state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
+  ListPriceChoices.undone();
   state.outputErrors = [];
   markOutputRowsDirty();
   renderPricingMatches(state.outputRows);
@@ -25989,8 +26161,8 @@ async function confirmBasis(options = {}) {
     state.basisConfirmed = true;
     refreshOutputRowsFromLineItems();
     const kept = typed.keptIn(state.outputRows);
-    state.outputRows = sortOutputRows(kept.rows);
     state.originalOutputRows = snapshotOutputRows(kept.confirmedRows);
+    state.outputRows = sortOutputRows(kept.rows);
     state.heldOutput = typed.stillOut();
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
     forgetConfirmedCopiedMatches();

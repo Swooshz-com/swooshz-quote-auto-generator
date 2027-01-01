@@ -335,7 +335,7 @@ const stubs = ["normalizeLineItem", "normalizeBoothDimensions", "withStandardSer
   "heldPriceAuthority", "typedPriceAuthority", "canonicalPricingAuthorityUnit", "revisedQuoteRowForApply"];
 eval([...family, "normalizeKnownDetailsSizeProposal", "applyKnownDetailsSize"].map(extract).join("\n"));
 eval(withDependencies(["confirmOnlyQuoteBasisSections", "canonicalQuoteBasisSections", "quoteBasisFromSections", "savedAnalysisSections",
-  "basisLineAllowsOutput", "basisChatAuthorityStrictEqual", "typedPriceFindings"],
+  "basisLineAllowsOutput", "basisChatAuthorityStrictEqual", "staffPriceFindings"],
   [...family, ...stubs]));
 function isPlainObject(value) { return Boolean(value) && typeof value === "object" && !Array.isArray(value); }
 const same = (value) => value;
