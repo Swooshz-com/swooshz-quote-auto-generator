@@ -3,8 +3,10 @@
 // Excel. A finished quote still opens, moves between steps, duplicates and generates as before. An older one whose saved
 // lines look undecided does too, and it and its copy open at Quote Basis, where those lines are (#334). The server refuses such a Confirm too (#334), so a page opened before an update,
 // which lacks the page's own check, cannot drop a line. Synthetic data, loopback only, no paid AI.
+// A line whose words hold a tag twice is read once: the card, its count, Output and the Excel agree on it (#334).
 // Run one part: node scripts/playwright-confirm-undecided-lines.mjs reanalysed|older|unfinished.
 import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
+import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -333,6 +335,50 @@ async function unfinished() {
   await run.openPanel(page, "basis");
   await run.tag(page, "carpet", "Include");
   await saysWhyOnEveryPress(page, await page.evaluate(() => state.quoteSessionId), "asking for prices", PRICES);
+  await page.context().close();
+  await tagged();
+}
+
+// Saved lines whose words hold a tag twice: the first tag is the decision, the rest are the line's words. The two ticked
+// ones get their rows in Output and in the Excel, the one left out gets none.
+async function tagged() {
+  let page = await run.signedInPage();
+  await run.buildToBasis(page);
+  await decideEveryLine(page);
+  await toDashboard(page);
+  const quoteId = await page.evaluate(() => state.quoteSessionId);
+  await page.context().close();
+  const record = await run.record(quoteId);
+  const words = { carpet: "Include: Note: sqm synthetic carpet tile", door: "Include: Extra: " + DOOR, spotlight: "Exclude: Include: nos. synthetic spotlight 6 inch" };
+  for (const line of record.draft_state.quoteBasisSections.flatMap((section) => section.lines)) {
+    if (words[line.id]) Object.assign(line, { tag: "Include", text: words[line.id], custom_pricing: false, custom_confirmed: false });
+  }
+  record.draft_state.quoteBasis = {};
+  await fs.writeFile(run.recordPath(quoteId), JSON.stringify(record, null, 2));
+  await run.restartServer();
+  page = await run.signedInPage();
+  await run.openDashboardQuote(page, quoteId);
+  await run.openPanel(page, "basis");
+  const card = await page.evaluate(() => ({
+    counts: [...document.querySelectorAll("#basisReviewSurface .pricing-reference-line-count")].map((count) => count.innerText.replace(/\s+/g, " ").trim()),
+    lines: Object.fromEntries(basisSections().flatMap((section) => section.lines).map((line) => [line.id, [line.tag, line.text]])),
+  }));
+  result.tagged = { card };
+  same([card.lines.door, card.lines.spotlight], [["Include", "Extra: " + DOOR], ["Exclude", "Include: nos. synthetic spotlight 6 inch"]], "the lines are not read by their first tag");
+  same(card.counts, ["5 review lines", "4 output lines"], "the card does not count the lines it shows");
+  await confirmToOutput(page);
+  const rowIds = await page.evaluate(() => state.outputRows.map((row) => row.source_basis_line_id));
+  result.tagged.rows = await output(page);
+  same(rowIds.filter((id) => words[id]), ["carpet", "door"], "Output does not hold a row for the ticked lines alone");
+  assert(rowIds.length === 4 && result.tagged.rows.some((row) => row.includes(DOOR)), "Output does not show the rows the card counted", result.tagged.rows);
+  const flow = new QuoteFlow(run, page);
+  await page.locator(`tr[data-output-row="${rowIds.indexOf("door")}"] [data-output-edit-field="unit_price_override"][data-output-denomination="quote"]`).click();
+  const editor = page.locator("[data-output-editor-field]").first();
+  await editor.fill("380.50");
+  await editor.press("Enter");
+  await idle(page);
+  await flow.checkExcelIsOutput(await flow.excel());
+  await page.context().close();
 }
 
 try {

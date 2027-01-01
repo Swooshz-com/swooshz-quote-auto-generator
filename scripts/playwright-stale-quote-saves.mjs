@@ -3,6 +3,7 @@
 // other browser saved) the second browser shows "Quote not saved" at once, keeps its work on the page and offers "Save as
 // a new quote" and "Reopen". Saving as a new quote keeps the work under a new quote and shows its reference; the first
 // quote stays exactly as the other browser saved it. The same dialog tells a tab whose Excel a newer one stopped (#209).
+// A page with nothing unsaved never shows it: with a row in Output that has no price yet, a refresh opens the newest quote (#334).
 // Synthetic data and the mock AI only, no paid AI.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
@@ -473,6 +474,57 @@ try {
   await tab.locator("#backToDashboardButton").click();
   for (const id of [sharedId, stoppedCopy.session]) await tab.locator(`#dashboardSessionsList [data-quote-session-id="${id}"]`).waitFor({ state: "visible", timeout: 30000 });
   result.stoppedExcel = { quote: sharedId, copy: stoppedCopy.session, panel: stoppedCopy.panel };
+
+  // 7. A quote with a row in Output that has no price yet, everything saved: a refresh says nothing and shows the newest
+  // quote, right after Confirm, after this page's own change and after another browser's or another tab's.
+  const door = { id: "door", section: "Synthetic Structures", text: "Storage room door with lock", quantity: 1, unit: "nos" };
+  await run.setScenario({ raw: { ...scenario.raw,
+    quote_basis_sections: [...scenario.raw.quote_basis_sections, { id: slug(door.section), title: door.section,
+      lines: [{ id: door.id, tag: "Include", text: door.text, quantity: door.quantity, unit: door.unit, confidence_pct: 95, pricing_keyword: "" }] }],
+    line_items: [...scenario.raw.line_items, { source_basis_line_id: door.id, section: door.section, description: door.text, quantity: door.quantity, unit: door.unit, pricing_keyword: "" }] } });
+  const page = await run.signedInPage({ address: "198.51.100.7" });
+  const elsewhere = await run.signedInPage({ address: "198.51.100.8" });
+  await run.buildToBasis(page);
+  await (await run.basisControl(page, door.id, '.basis-line-tag-button:is([data-basis-tag="Include"], [data-basis-tag="Custom"])')).click();
+  await idle(page);
+  await run.tickOpenLines(page);
+  await run.confirm(page);
+  await page.locator("#outputSidePanel.is-active").waitFor({ state: "visible", timeout: 60000 });
+  await idle(page);
+  const unpricedId = await page.evaluate(() => state.quoteSessionId);
+  const refreshes = [];
+  const refreshShows = async (where, carpetPrice) => {
+    const opened = await refresh(page);
+    await page.waitForFunction((value) => quoteSaveConflict.held()
+      || effectiveOutputUnitPrice(state.outputRows.find((row) => row.source_basis_line_id === "carpet")) === value, carpetPrice, { timeout: 15000 }).catch(() => {});
+    const seen = { ...opened, held: await page.evaluate(() => quoteSaveConflict.held()), dialog: await dialog(page), carpet: await price(page, "carpet"), door: await price(page, door.id) };
+    assert(seen.view === "quote" && seen.session === unpricedId && !seen.held && !seen.dialog && seen.carpet === carpetPrice && seen.door === null,
+      `${where}: a refresh with nothing unsaved does not quietly show the newest quote`, seen);
+    refreshes.push(where);
+  };
+  const priceElsewhere = async (other, value) => {
+    await openOnOtherBrowser(other, unpricedId);
+    await run.openPanel(other, "output");
+    await editPrice(other, "carpet", value);
+    await idle(other);
+    assert(await savedPrice(unpricedId, "carpet") === value, "the other page's price was not saved");
+  };
+  await refreshShows("right after Confirm", await price(page, "carpet"));
+  await run.openPanel(page, "basis");
+  await run.confirm(page);
+  await idle(page);
+  await priceElsewhere(elsewhere, 31);
+  await refreshShows("another browser saved after Confirm", 31);
+  await editPrice(page, "carpet", 32);
+  await idle(page);
+  await refreshShows("after its own change", 32);
+  const secondTab = await page.context().newPage();
+  secondTab.on("pageerror", (error) => run.pageErrors.push(error.message));
+  await secondTab.goto(run.server.baseUrl);
+  await secondTab.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 30000 });
+  await priceElsewhere(secondTab, 33);
+  await refreshShows("another tab saved", 33);
+  result.unpricedRow = { quote: unpricedId, refreshes };
   run.finish(result);
 } catch (error) {
   run.fail(error);
