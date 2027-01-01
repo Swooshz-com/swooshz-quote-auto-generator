@@ -415,6 +415,7 @@ that it is the template it was before the run.
 | RO-06 | On the copy only: Modify a quote of your own saved on live, then Next in Customer. | Quote Company and Output are locked ("Click Next in Customer to save this step before continuing.") until Next in Customer; then every step opens. Quote Basis is not locked. Only this copy lock is expected (runbook step 8.2). | A | D | | `#sideNextButton` |
 | RO-07 | Open a quote saved by the release now on live, made before the standard rows existed. | It opens at its first unfinished step, the one its Dashboard card names: a finished one at Output, whatever step it was left on; no standard rows are added; its totals are unchanged. | A | D | | |
 | RO-08 | Go to a later step through the rail while a step is locked. | The rail button is off and its hover text says what to do first (for example "Confirm Quotation Basis before opening Customer."). | B | DM | | `#customerDetailsButton`, `#quoteCompanyButton`, `#quoteBasisButton`, `#outputButton` |
+| RO-09 | Open a run quote in one window and the Dashboard in a second window of the same browser. Take the first window offline (browser tools), change a field in it and wait 3 seconds. In the second window press Modify quote on that quote. Then put the first window online again and wait for its save. | The quote opens as it was last saved and says "This is the last saved version. Another tab holds changes to this quote that are not saved. Finish or save them there first." The change is still in the first window. | B | D | | |
 
 ### 14. Feedback
 

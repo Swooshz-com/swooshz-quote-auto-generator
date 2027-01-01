@@ -34,12 +34,28 @@ class OpenTabLock {
     if (tabId === this.tabId) return;
     this.letGo();
     this.tabId = tabId;
+    this.isMine = false;
     const stop = new AbortController();
     const untilLetGo = new Promise((resolve) => { stop.signal.addEventListener("abort", resolve); });
     this.letGo = () => stop.abort();
     try {
-      this.window.navigator.locks.request(OpenTabLock.nameOf(tabId), { signal: stop.signal }, () => untilLetGo).catch(() => {});
+      this.window.navigator.locks.request(OpenTabLock.nameOf(tabId), { signal: stop.signal }, () => {
+        if (this.tabId === tabId) this.isMine = true;
+        return untilLetGo;
+      }).catch(() => {});
     } catch { /* A browser without locks: isHeld then says that it cannot tell. */ }
+  }
+
+  // Whether this page is a copy of that tab, made by the browser's Duplicate: another page holds the lock that this one still
+  // waits for. The page that holds it is no copy, also while its copy waits.
+  async isElsewhere(tabId) {
+    try {
+      const { held, pending } = await this.window.navigator.locks.query();
+      const isOfTab = ({ name }) => name === OpenTabLock.nameOf(tabId);
+      return tabId === this.tabId && !this.isMine && held.some(isOfTab) && pending.some(isOfTab);
+    } catch {
+      return false;
+    }
   }
 
   // Whether a page holds that tab's lock or waits for it; null when this browser cannot tell.
