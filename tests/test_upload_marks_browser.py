@@ -1,0 +1,19 @@
+"""The file cards on Upload say whether each file is saved with the quote or missing (#429), in a real browser.
+
+Made-up files, no paid AI. For one part alone run `node scripts/playwright-upload-marks.mjs <part>`.
+"""
+import unittest
+
+from tests.browser_parts_support import BrowserParts, part
+
+
+class UploadMarksBrowserTest(BrowserParts, unittest.TestCase):
+    script = "playwright-upload-marks.mjs"
+
+    test_a_saved_file_has_a_large_tick_for_two_seconds_and_then_a_small_one = part("saved")
+    test_the_files_of_a_refused_save_have_a_cross_until_they_are_saved = part("refused")
+    test_the_keyboard_stays_on_a_files_remove_button_when_the_pictures_arrive = part("focus")
+
+
+if __name__ == "__main__":
+    unittest.main()

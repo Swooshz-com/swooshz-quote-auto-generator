@@ -84,6 +84,10 @@
   --red: #c4372f;
   --red-soft: #fff1ef;
   --red-border: #efaca5;
+  --red-ink: #8f1f1a;
+  --file-saved: #15803d;
+  --file-saved-tint: rgba(22, 163, 74, 0.26);
+  --file-missing-tint: rgba(196, 55, 47, 0.26);
   --accent: #f5c84c;
   --coral: #e15f4f;
 
@@ -4456,6 +4460,66 @@ h3 {
   letter-spacing: 0;
 }
 
+/* The mark on a file's picture: a tint and a large tick or cross, or a small tick in the corner. */
+.file-picture {
+  display: grid;
+  position: relative;
+}
+
+.file-mark {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
+.file-mark[data-standing="saved"] {
+  background: var(--file-saved-tint);
+}
+
+.file-mark[data-standing="missing"] {
+  background: var(--file-missing-tint);
+}
+
+.file-mark.is-small {
+  place-items: end start;
+  padding: 6px;
+  background: none;
+}
+
+.file-mark-disc {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--file-saved);
+}
+
+.is-small .file-mark-disc {
+  width: 22px;
+  height: 22px;
+}
+
+.is-missing .file-mark-disc {
+  background: var(--red);
+}
+
+.file-mark-disc svg {
+  width: 62%;
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.file-item.is-missing {
+  border-color: var(--red-border);
+}
+
 .side-workspace .file-list {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
@@ -4537,6 +4601,10 @@ h3 {
   margin-top: 4px;
   color: var(--muted);
   font-size: 12px;
+}
+
+.file-item.is-missing strong + span {
+  color: var(--red-ink);
 }
 
 /* ============================================================

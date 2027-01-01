@@ -2986,6 +2986,7 @@ async function addReferenceFiles(files, leftOut) {
     return;
   }
   state.images = nextImages;
+  uploadCards.noteChosen(added);
   renderFiles();
   if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
   const generator = currentGenerator();
@@ -4830,13 +4831,8 @@ function applyDefaultQuoteDate() {
 }
 
 function renderFiles() {
+  const focused = uploadCards.focusedFile();
   elements.imageIntake.classList.toggle("has-images", Boolean(state.images.length));
-  updateGeneratorCopy();
-  if (elements.imageInput) elements.imageInput.disabled = state.images.length >= MAX_REFERENCE_IMAGES;
-  if (!state.images.length) {
-    elements.fileList.innerHTML = "";
-    return;
-  }
   elements.fileList.innerHTML = state.images
     .map((image, index) => {
       const thumb = isPdfReference(image) || isDesignReference(image)
@@ -4844,20 +4840,92 @@ function renderFiles() {
         : referenceFileHasPayload(image)
           ? `<img class="file-thumb" src="${escapeHtml(image.data_url)}" alt="">`
           : `<span class="file-thumb file-thumb-file" aria-hidden="true">IMG</span>`;
-      const payloadNotice = referenceFileIsHere(image) || draftFileContents.picturesAreComing() ? "" : " - file unavailable";
       return `
         <div class="file-item">
-          ${thumb}
+          <div class="file-picture">${thumb}<div class="file-mark" aria-hidden="true"></div></div>
           <div>
             <strong>${escapeHtml(image.name)}</strong>
-            <span>${escapeHtml(referenceFileTypeLabel(image))} - ${formatBytes(image.size)}${payloadNotice}</span>
+            <span></span>
+            <div class="sr-only"></div>
           </div>
           <button class="file-remove" type="button" data-remove-image="${index}" aria-label="Remove ${escapeHtml(image.name)}">x</button>
         </div>
       `;
     })
     .join("");
+  uploadCards.drew(state.images, focused);
 }
+
+// The mark on each file card of Upload (#429): saved with the quote, missing, or none. It is set on the cards that are there,
+// so a save or an answer of the server never draws the pictures again.
+class UploadCards {
+  static JUST_SAVED_MS = 2000;
+  static ICONS = { saved: "M5 12.5l4.5 4.5L19 7.5", missing: "M7 7l10 10M17 7L7 17" };
+  // The file of each card, in their order.
+  drawn = [];
+  // Files staff chose on this page that they have not seen saved yet, and those whose large tick is showing.
+  chosen = new WeakSet();
+  justSaved = new WeakSet();
+
+  noteChosen(files) {
+    files.forEach((file) => this.chosen.add(file));
+  }
+
+  // The file whose Remove button has the keyboard. By the file, not its place: others may be gone when the list is drawn again.
+  focusedFile() {
+    return this.drawn[this.removeButtons().indexOf(document.activeElement)];
+  }
+
+  removeButtons() {
+    return [...elements.fileList.querySelectorAll(".file-remove")];
+  }
+
+  drew(files, focused) {
+    this.drawn = [...files];
+    this.mark();
+    this.removeButtons()[this.drawn.indexOf(focused)]?.focus({ preventScroll: true });
+  }
+
+  // The large ticks show once, for files chosen here, from when staff see them saved. A quote that opens again has small ones.
+  showLargeTicks(standings) {
+    if (state.activeAppView !== "quote" || state.activeSidePanel !== "images") return;
+    const files = this.drawn.filter((file, index) => standings[index] === "saved" && this.chosen.has(file));
+    if (!files.length) return;
+    files.forEach((file) => {
+      this.chosen.delete(file);
+      this.justSaved.add(file);
+    });
+    window.setTimeout(() => {
+      files.forEach((file) => this.justSaved.delete(file));
+      this.mark();
+    }, UploadCards.JUST_SAVED_MS);
+  }
+
+  mark() {
+    updateGeneratorCopy();
+    if (elements.imageInput) elements.imageInput.disabled = state.images.length >= MAX_REFERENCE_IMAGES;
+    const standings = this.drawn.map((file) => draftFileContents.standingOf(file));
+    this.showLargeTicks(standings);
+    [...elements.fileList.children].forEach((card, index) => {
+      const file = this.drawn[index];
+      const standing = standings[index];
+      const mark = card.querySelector(".file-mark");
+      if (mark.dataset.standing !== standing) {
+        mark.dataset.standing = standing;
+        mark.innerHTML = standing ? `<div class="file-mark-disc"><svg viewBox="0 0 24 24"><path d="${UploadCards.ICONS[standing]}"/></svg></div>` : "";
+        card.querySelector(".sr-only").textContent = standing === "saved" ? "Saved with the quote." : "";
+      }
+      mark.classList.toggle("is-small", standing === "saved" && !this.justSaved.has(file));
+      card.classList.toggle("is-missing", standing === "missing");
+      const unread = referenceFileIsHere(file) || draftFileContents.picturesAreComing() ? "" : " - file unavailable";
+      const words = standing === "missing" ? "Not uploaded. Add it again." : `${referenceFileTypeLabel(file)} - ${formatBytes(file.size)}${unread}`;
+      const line = card.querySelector("strong + span");
+      if (line.textContent !== words) line.textContent = words;
+    });
+  }
+}
+
+const uploadCards = new UploadCards();
 
 function normalizeLineItem(item = {}) {
   item = typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item;
@@ -6613,13 +6681,15 @@ class DraftFileContents {
   // The next quote starts at the first limit again.
   // A read of pictures that follow their quote is asked once more after askAgainMs when the connection or the server failed.
   // onLateAnswer: the server's files came after the save that asked for them had gone on without its list.
-  constructor({ saveWaitMs = 8000, readLimitMs = 60000, askAgainMs = 2000, onLateAnswer = () => {}, onNoAnswer = () => {} } = {}) {
+  // onStanding: what the server holds, or is known to hold, changed, so a file may stand otherwise than before (standingOf).
+  constructor({ saveWaitMs = 8000, readLimitMs = 60000, askAgainMs = 2000, onLateAnswer = () => {}, onNoAnswer = () => {}, onStanding = () => {} } = {}) {
     this.saveWaitMs = saveWaitMs;
     this.readLimitMs = readLimitMs;
     this.askAgainMs = askAgainMs;
     this.slowReads = { sessionId: "", count: 0 };
     this.onLateAnswer = onLateAnswer;
     this.onNoAnswer = onNoAnswer;
+    this.onStanding = onStanding;
     // The file list the server holds for a quote: the one record of what is saved. Whether a change is still owed is
     // always the page's files compared with it, whatever answered first. files: without their content, or null when this
     // tab cannot tell. said: the server itself said so; otherwise it is the list this tab's copy names, which the server
@@ -6634,6 +6704,8 @@ class DraftFileContents {
     this.readFailure = null;
     // The copy not saved yet, the quote it was made from, and the 3D file the server said that quote holds.
     this.copy = { sessionId: "", sourceSessionId: "", designs: [] };
+    // The files a save was refused with for a limit, or for one that cannot be read, which the server does not hold.
+    this.refused = { sessionId: "", keys: new Set() };
   }
 
   // This quote is a copy of another and not saved yet: its first save names the source, so the server knows its files
@@ -6643,8 +6715,13 @@ class DraftFileContents {
   }
 
   // A save was refused: the source may have lost its 3D file since, so a page with the contents sends those next.
-  noteRefusedSave() {
+  // files: the list it sent, when it was refused for its files. None of it went up then, the good ones neither.
+  noteRefusedSave(files = null) {
     this.copy = { ...this.copy, designs: [] };
+    if (!files) return;
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    this.refused = { sessionId, keys: new Set(files.filter((file) => !this.heldRecord(file)).map(this.keyOf)) };
+    this.onStanding();
   }
 
   copySourceFor(sessionId) {
@@ -6654,6 +6731,7 @@ class DraftFileContents {
   // This tab's copy came back with a change the server lacks, which may be a file: which list the server holds is not known.
   noteUnsavedCopy() {
     this.server = { ...this.server, files: null, said: false };
+    this.onStanding();
   }
 
   named() {
@@ -6674,13 +6752,16 @@ class DraftFileContents {
   }
 
   // files: all the server holds for the saved quote (it was opened, read or saved with them), or null when it did not say.
-  noteServerFiles(sessionId, files) {
+  // saved: a save with this list was accepted, so none of an earlier, refused one is left out any more.
+  noteServerFiles(sessionId, files, { saved = false } = {}) {
+    if (saved) this.refused = { sessionId: "", keys: new Set() };
     const said = Array.isArray(files);
     const { headerLogo } = state;
     const logoIsLost = said && headerLogo && !referenceFileHasPayload(headerLogo) && !files.some((file) => this.keyOf(file) === this.keyOf(headerLogo));
     this.server = { sessionId: safeQuoteSessionId(sessionId || ""), said,
       files: (said ? files : this.namedRecords()).map((file) => ({ ...file, data_url: "" })),
       logo: logoIsLost ? files.find((file) => file?.file_role === "quote_company_logo" && referenceFileHasPayload(file)) || null : null };
+    this.onStanding();
   }
 
   // Every file the draft names: as a save sends it when its content is loaded, else as the draft names it.
@@ -6746,10 +6827,33 @@ class DraftFileContents {
     return state.pricingDraftVersion !== "create" && this.unloaded().some((file) => !this.serverLacks(file));
   }
 
+  // The server itself said which files it holds for the open quote.
+  serverSaid() {
+    return this.server.said && this.server.sessionId === safeQuoteSessionId(state.quoteSessionId || "");
+  }
+
+  // This file as the server said it holds it for the open quote.
+  heldRecord(file) {
+    return this.serverSaid() ? this.server.files.find((held) => this.keyOf(held) === this.keyOf(file)) : undefined;
+  }
+
   // The server said which files it holds for the open quote, and this is not one of them.
   serverLacks(file) {
-    const { sessionId, files, said } = this.server;
-    return said && sessionId === safeQuoteSessionId(state.quoteSessionId || "") && !files.some((held) => this.keyOf(held) === this.keyOf(file));
+    return this.serverSaid() && !this.heldRecord(file);
+  }
+
+  // How a file of the quote stands, for its card on Upload: "saved" when the server said it holds it and nothing of it is
+  // missing here; "missing" when neither has it, or the last save was refused with it; "" while that is not known, as for
+  // one still on its way, and for a saved one this page could not read.
+  standingOf(file) {
+    const record = quoteSaveConflict.held() ? undefined : this.heldRecord(file);
+    if (record) return referenceFileIsHere(file) || record.held === true ? "saved" : "";
+    const known = this.serverSaid() || ["create", ""].includes(state.pricingDraftVersion);
+    if (!known || state.quoteViewOnly) return "";
+    if (referenceFileIsHere(file) || this.picturesAreComing()) {
+      return this.refused.sessionId === safeQuoteSessionId(state.quoteSessionId || "") && this.refused.keys.has(this.keyOf(file)) ? "missing" : "";
+    }
+    return this.heldRecord(file) ? "" : "missing";
   }
 
   // True while the page has a file change the server has not confirmed: a file or logo added, replaced or removed. A file
@@ -6977,7 +7081,7 @@ const draftFileContents = new DraftFileContents({ onLateAnswer: function send() 
   if (state.activeAppView !== "quote" || state.pricingDraftVersion === false || !draftFileContents.listIsOwed()) return;
   if (appIsBusy()) window.setTimeout(send, 1000);
   else queueQuoteSessionDraftStateSave();
-}, onNoAnswer: () => refusedQuoteSave.noteFiles() });
+}, onNoAnswer: () => refusedQuoteSave.noteFiles(), onStanding: () => uploadCards.mark() });
 
 // The reference files this page last wrote to the browser file store, for one recovery scope and
 // epoch. A save with unchanged files skips their put, which would structured-clone every data URL on
@@ -20247,6 +20351,7 @@ function requireQuoteDraftReopen(unanswered = "") {
     else forgetRecoveryAcknowledgedDraft();
   }
   state.pricingDraftVersion = false;
+  draftFileContents.onStanding();
   saveSessionState();
 }
 
@@ -22117,7 +22222,8 @@ async function saveCurrentQuoteSession(options = {}) {
       && validQuoteDraftVersion(session.draft_version) && validPricingLedgerReceipt(session.pricing_ledger)
       && unchangedDraftLedgerMatches(session, expectedVersion));
     if (!validAcknowledgement) {
-      draftFileContents.noteRefusedSave();
+      const { limit_message: limit, quote_too_long: tooLong } = quoteSessionSaveFailureFrom(result);
+      draftFileContents.noteRefusedSave(limit && !tooLong ? payload.draft_files : null);
       return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
     }
     state.quoteSessionLoadError = "";
@@ -22135,7 +22241,7 @@ async function saveCurrentQuoteSession(options = {}) {
     state.pricingDraftVersion = session.draft_version;
     if (payloadDraftKey) rememberConfirmedQuoteSessionDraft(savedSessionId, payloadDraftKey);
     // Only a list this save sent is confirmed by its answer: one held back, or changed since, is still owed.
-    if (Array.isArray(payload.draft_files)) draftFileContents.noteServerFiles(savedSessionId, payload.draft_files);
+    if (Array.isArray(payload.draft_files)) draftFileContents.noteServerFiles(savedSessionId, payload.draft_files, { saved: true });
     refusedQuoteSave.noteFiles();
     // A save without the draft leaves the server's draft as it was, so an acknowledged draft stays acknowledged.
     if (payloadDraftKey) rememberSavedDraftAsAcknowledged(savedSessionId, session.draft_version, payloadDraftKey, payloadFingerprint);
@@ -27735,6 +27841,7 @@ function setSidePanel(panelName, options = {}) {
     renderMatchSummary({ pricing_matches: [] });
   }
   elements.sideWorkspace.setAttribute("aria-hidden", "false");
+  if (nextPanel === "images") uploadCards.mark();
   updateSidePanelNav();
   saveSessionState();
   if (nextPanel !== previousPanel) resetQuoteFlowScroll();
