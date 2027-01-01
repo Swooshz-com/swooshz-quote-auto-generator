@@ -857,6 +857,22 @@ class StaffDesignReadingTest(QuoteWithDesign):
         self.assertEqual((job["status"], len(ai.bodies), len(self.helper.calls)), ("completed", 1, 1))
         self.assertEqual(design["_design_contents"].take(), b"", "the analysis that follows does not hold them")
 
+    def test_the_contents_sent_with_the_request_are_let_go_before_the_ai_however_the_file_was_read(self):
+        """Before: with a kept reading nobody took them, so up to 128 MiB waited for the AI's answer."""
+        self.save_files([picture(), model("blend"), logo()])
+        real, held = s.draft_quote_basis, []
+        for how in ("converted", "kept", "refused"):
+            with self.subTest(how):
+                if how == "refused":  # before its contents are read: no place is free
+                    self.set_up_helper(Helper(), places=0)
+                self.assertEqual(self.start("draft", [picture(), model("blend")])[0], 202)
+                contents = s.design_entries(self.handed[0][2])[0]["_design_contents"]
+                self.assertEqual(len(contents._content), len(FILES["blend"][0]))
+                held.clear()
+                with mock.patch.object(s, "draft_quote_basis", side_effect=lambda payload, **given: held.append(len(contents._content)) or real(payload, **given)):
+                    self.work()
+                self.assertEqual((self.read_log()["how"], held, len(contents._content)), (how, [] if how == "refused" else [0], 0))
+
     def test_no_contents_of_a_named_file_wait_with_the_job(self):
         _status, _answer, payload = self.start("draft", [picture(), named("blend")])
         (design,) = s.design_entries(payload)

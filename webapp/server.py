@@ -22169,14 +22169,18 @@ def checked_inline_file(record: dict[str, Any]) -> dict[str, Any]:
 
 class SentDesign:
     """The bytes of a 3D file a page sent with its analysis, for the one reading that takes them: an analysis runs for minutes
-    after that and must not hold them."""
+    after that and must not hold them, also when nobody needed them."""
 
     def __init__(self, content: bytes) -> None:
         self._content = content
 
     def take(self) -> bytes:
-        content, self._content = self._content, b""
+        content = self._content
+        self.let_go()
         return content
+
+    def let_go(self) -> None:
+        self._content = b""
 
 
 class HeldDesignFiles:
@@ -38467,6 +38471,9 @@ def payload_with_design_read(
         error_reference = new_error_reference()
         log("refused", code=refused.code, cause=refused.cause or "", error_reference=error_reference)
         return payload, failed_result_payload(error_reference, exception=refused)
+    finally:
+        if isinstance(sent, SentDesign):
+            sent.let_go()
     log(reading.how)
     room = MAX_DRAFT_SOURCE_BYTES - sum(data_url_byte_count(image["data_url"]) for image in payload["images"] if has_contents(image))
     return model_intake.apply_design_evidence(payload, reading.evidence, max_images=MAX_REFERENCE_IMAGES, max_bytes=max(room, 0)), None
