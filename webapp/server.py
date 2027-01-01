@@ -6495,7 +6495,9 @@ BASIS_DECISION_TAG = r"(Include|Confirm|Custom|Manual|Extra|Needs Pricing|Exclud
 def basis_text_of_one_line(text: str) -> str:
     """The text with no tag word that starts a line of its own (`split_basis_decision_text`): "White door; note: 2 spare
     keys" reads "White door, note: 2 spare keys"."""
-    return re.sub(rf"\s*[;\n]\s*(?={BASIS_DECISION_TAG})", ", ", text, flags=re.IGNORECASE)
+    # A match starts only where a run of blank space does, so hundreds of blank lines are read once.
+    return re.sub(rf"(?<!\s)\s*(?:;\s*)?(?={BASIS_DECISION_TAG})",
+                  lambda gap: ", " if ";" in gap[0] or "\n" in gap[0] else gap[0], text, flags=re.IGNORECASE)
 
 
 def split_basis_decision_text(text: Any, default_tag: Any = "Confirm") -> list[dict[str, str]]:
@@ -24899,10 +24901,22 @@ REVISE_LINE_MESSAGE_EMPTY = "Please type a message about the selected line."
 REVISE_LINE_NO_LINE_MESSAGE = "Select a quote basis line and use Re to change it."
 REVISE_LINE_STALE_MESSAGE = "This line has changed since it was selected. Close Re, open it again on the line and resend."
 BASIS_CHAT_REPLY_UNUSABLE_CODE = "basis_chat_reply_unusable"
-BASIS_CHAT_REPLY_UNUSABLE_MESSAGE = (
-    "The AI reply could not be used, so the line was not changed. Please say the change another way. "
-    "To change the quantity, you can also click it on the line and type it."
-)
+# What Re says in the chat when it refuses an answer, by the rule that refused it (owner, INT-SQAG-202612310015 and
+# -0016). The next message is read as the reply.
+REVISE_WORDS_NOT_UNDERSTOOD = (
+    "Sorry, I did not understand that. Could you please explain what you meant by {words}? "
+    'If you want a new quantity, just tell me like this: "make it 12".')
+REVISE_REFUSALS = {
+    "note_size_unconfirmed": (
+        "Sorry, I am not sure what the quantity should be. Could you please say that another way? "
+        'For a new quantity, just tell me like this: "make it 12", or type it on the line yourself.'),
+    "number_unstated": (
+        "Sorry, I am not sure about a number there. Could you please tell me the change again, with the number in figures?"),
+    "unchanged": "Sorry, that would leave the line just as it is. Could you please tell me what should be different?",
+    "text_empty": "Sorry, I was left with no words for the line. Could you please tell me how it should read?",
+    "text_too_long": "Sorry, my new wording was too long for one line. Could you please ask for something shorter?",
+}
+REVISE_REFUSED_OTHERWISE = "Sorry, something went wrong on my side. Could you please send that again?"
 
 
 def revise_line_admission_error(payload: dict[str, Any]) -> tuple[str, str] | None:
@@ -24985,37 +24999,56 @@ def revise_continuation_admission(
         row = revise_row_fingerprint(payload)
     except OpenAIAnalysisError:
         return None, "continuation_row_changed"
-    if row != record.get("row"):
-        return None, "continuation_row_changed"
-    if revise_continuation_clock() >= float(record.get("expires_at") or 0):
-        return None, "continuation_expired"
+    expires_at = float(record.get("expires_at") or 0)
+    ended = "continuation_row_changed" if row != record.get("row") else (
+        "continuation_expired" if revise_continuation_clock() >= expires_at else "")
+    if ended:
+        # Staff owe a refusal no reply: what they type after it is then a new message.
+        return None, "" if record.get("refused") else ended
     replies_used = int(record.get("replies_used") or 0)
     if replies_used >= REVISE_CONTINUATION_MAX_REPLIES:
         return None, "continuation_limit"
-    return {"turns": record.get("turns") or [], "replies_used": replies_used + 1}, ""
+    turns = record.get("turns") or []
+    return {"turns": turns, "replies_used": replies_used + bool(revise_counted_turns(turns)), "expires_at": expires_at}, ""
 
 
-def revise_continuation_record(payload: dict[str, Any], question: str) -> dict[str, Any]:
-    """The private record a clarification leaves on its job: the turns so far, the row and the limits."""
+def revise_counted_turns(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The turns without a message Re refused. The AI reads that one too, but no server check ever counts it."""
+    return [turn for turn in turns if not turn.get("refused")]
+
+
+def revise_continuation_record(payload: dict[str, Any], question: str, *, refused: bool = False) -> dict[str, Any]:
+    """The private record a question leaves on its job: the turns so far, the row and the limits. A refusal uses none of
+    the replies and gives an open question no more time."""
     conversation = payload.get(REVISE_CONVERSATION_KEY) if isinstance(payload.get(REVISE_CONVERSATION_KEY), dict) else {}
     basis_chat = payload.get("basis_chat") if isinstance(payload.get("basis_chat"), dict) else {}
     turns = revise_conversation_turns(payload)
-    turns.append({"operator": clean_multiline(basis_chat.get("question")), "assistant": clean_multiline(question)})
-    return {
+    turn = {"operator": clean_multiline(basis_chat.get("question")), "assistant": clean_multiline(question)}
+    record = {
         "row": revise_row_fingerprint(payload),
         "expires_at": revise_continuation_clock() + REVISE_CONTINUATION_TTL_SECONDS,
         "replies_used": int(conversation.get("replies_used") or 0),
-        "turns": turns,
+        "turns": [*turns, turn],
     }
+    if refused:
+        counted = revise_counted_turns(turns)
+        record |= {"refused": True, "turns": [*counted, {**turn, "refused": True}]}
+        if counted:
+            record |= {"expires_at": conversation["expires_at"], "replies_used": record["replies_used"] - 1}
+    return record
 
 
 def sweep_expired_revise_records() -> None:
-    """Drop expired clarification records, so their turn text leaves memory."""
+    """Take the turn text of expired records out of memory. The record of a refusal stays: a late reply is a new message."""
     now = revise_continuation_clock()
     with JOBS_LOCK:
         for job in JOBS.values():
             record = job.get("_revise")
-            if isinstance(record, dict) and now >= float(record.get("expires_at") or 0):
+            if not isinstance(record, dict) or now < float(record.get("expires_at") or 0):
+                continue
+            if record.get("refused"):
+                record["turns"] = []
+            else:
                 job.pop("_revise", None)
 
 
@@ -25131,10 +25164,10 @@ def revise_line_quantity_number(value: Any) -> Decimal | None:
 
 
 def revise_operator_messages(payload: dict[str, Any]) -> list[str]:
-    """What staff typed for this line in Re: the message and their earlier ones."""
+    """What staff typed for this line in Re: the message and their earlier ones, without those Re refused."""
     basis_chat = payload.get("basis_chat") if isinstance(payload.get("basis_chat"), dict) else {}
     return [clean_multiline(basis_chat.get("question")),
-            *(clean_multiline(turn.get("operator")) for turn in revise_conversation_turns(payload))]
+            *(clean_multiline(turn.get("operator")) for turn in revise_counted_turns(revise_conversation_turns(payload)))]
 
 
 REVISE_METRE_RE = re.compile(r"\bmet(?:re|er)s?\b", re.IGNORECASE)
@@ -25144,8 +25177,9 @@ REVISE_NUMBER_WORDS = {word: value for value, word in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
     "eighteen nineteen".split())} | {word: 10 * value for value, word in enumerate(
         "twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2)} | {"hundred": 100, "thousand": 1000}
+# A number ends with its line: "hall two", then "ten racks" on the next, are 2 and 10.
 REVISE_WORDED_NUMBER_RE = re.compile(
-    r"\b(?:{0})(?:(?:\s+and\s+|[\s-]+)(?:{0}))*\b".format("|".join(REVISE_NUMBER_WORDS)), re.IGNORECASE)
+    r"\b(?:{0})(?:(?:[^\S\n]+and[^\S\n]+|(?:[^\S\n]|-)+)(?:{0}))*\b".format("|".join(REVISE_NUMBER_WORDS)), re.IGNORECASE)
 
 
 def revise_unit_at(words: str) -> tuple[str, int]:
@@ -25215,7 +25249,8 @@ REVISE_LITTLE_WORDS = frozenset(
 # What staff write in front of a size they ask for, in the singular ("hall 2 needs 10").
 REVISE_ASKING_WORDS = frozenset(
     "need want require make change set order quote bill add put take give get keep supply provide increase reduce".split())
-REVISE_CLAUSE_END_RE = re.compile(r"[;!?\n()\[\]]|[.,:](?!\d)|\b(?:and|or|but|then|also|plus)\b", re.IGNORECASE)
+REVISE_CLAUSE_MARK = r"[;!?\n()\[\]]|[.,:](?!\d)"
+REVISE_CLAUSE_END_RE = re.compile(rf"{REVISE_CLAUSE_MARK}|\b(?:and|or|but|then|also|plus)\b", re.IGNORECASE)
 REVISE_WORD_RE = re.compile(r"[^\W\d_]+")
 # Beside a number typed without "am" or a colon: it may be an hour ("from 9", "9 to 5", "10\u70b9").
 REVISE_HOUR_BEFORE_RE = re.compile(r"(?:\b(?:from|at|after|before|between|till|until)|[\d;]\s*(?:-|\u2013|to|and|till|until))\s*$")
@@ -25555,11 +25590,59 @@ def revise_note_size(
             return keep_size()
     elif not in_new_words and (named or "" in typed):
         own_size = leading_quantity_prefix(old_text)
-        missing = asked - {current_quantity, wanted, *revise_line_numbers(new_words), *revise_worded_numbers(new_words)}
+        missing = asked - {current_quantity, wanted, *revise_line_numbers(new_words)}
         if (sized or new_text in {old_text, own_size["text"] if own_size else old_text}) and not revise_size_is_a_place(
                 messages, wanted, missing, old_text):
             return wanted, unit
     revise_line_refused("note_size_unconfirmed")
+
+
+# Where the words quoted back to staff stop: at a mark, in Chinese too, and not at an "and".
+REVISE_QUOTE_END_RE = re.compile(rf"{REVISE_CLAUSE_MARK}|[\u3002\uff0c\u3001\uff1b\uff01\uff1f]|\Z")
+REVISE_QUOTE_MAX_CHARS = 40
+
+
+def revise_words_not_understood(payload: dict[str, Any]) -> list[str]:
+    """Each number of the message with the word on either side of it, as staff typed them, to ask what they meant: "do 12
+    by 5 Jan". Every number, as a refusal does not say which one is wrong. None where the message is no riddle ("make it
+    12"), an earlier one gave a number too, or the words are too many, not found or cannot stand between quotes."""
+    message, *earlier = revise_operator_messages(payload)
+    if any(revise_line_numbers(text) or revise_worded_numbers(text) for text in earlier):
+        return []
+    numbers = sorted([*(match.span() for match in REVISE_LINE_NUMBER_RE.finditer(message)),
+                      *((start, end) for _number, start, end in revise_worded_number_spans(message))])
+    if len(numbers) < 2:
+        # "4000K" may mean anything; "12pcs" is a size.
+        if not any(message[end:end + 1].isalpha() and not revise_unit_at(message[end:])[0] for _start, end in numbers):
+            return []
+    elif any(revise_word_key(number.label) in REVISE_ASKING_WORDS for number in ReviseNumber.all_in(message)):
+        return []
+    pieces: list[tuple[int, int]] = []
+    opens = 0
+    for mark in REVISE_QUOTE_END_RE.finditer(message):
+        words = [word.span() for word in re.compile(r"\S+").finditer(message, opens, mark.start())]
+        for start, end in (span for span in numbers if opens <= span[0] < mark.start()):
+            held = [at for at, word in enumerate(words) if word[0] < end and word[1] > start]
+            if max((words[at][1] for at in held), default=0) < end:
+                return []  # The number does not end in this clause, so there are no words to point at.
+            first, last = held[0], held[-1]
+            beside = not message[end:end + 1].isalpha()
+            piece = (words[max(first - beside, 0)][0], words[min(last + beside, len(words) - 1)][1])
+            if pieces and piece[0] - pieces[-1][1] <= 1 and "\n" not in message[pieces[-1][1]:piece[0]]:
+                piece = (pieces.pop()[0], piece[1])
+            pieces.append(piece)
+            if len(pieces) > 2 or piece[1] - piece[0] > REVISE_QUOTE_MAX_CHARS:
+                return []
+        opens = mark.end()
+    quoted = [message[start:end].rstrip(" .,:;&/-\u2013\u2014") for start, end in pieces]
+    return [] if any(re.search(r'["\\*`]', piece) for piece in quoted) else quoted
+
+
+def revise_refusal_sentence(reason: str, payload: dict[str, Any]) -> str:
+    """What Re says of an answer this rule refused, in the owner's words, with the staff's own where they were the riddle."""
+    if reason == "note_size_unconfirmed" and (words := revise_words_not_understood(payload)):
+        return REVISE_WORDS_NOT_UNDERSTOOD.format(words=" and ".join(f'"{piece}"' for piece in words))
+    return REVISE_REFUSALS.get(reason, REVISE_REFUSED_OTHERWISE)
 
 
 def revise_line_stated_texts(payload: dict[str, Any], current_line: dict[str, Any]) -> list[str]:
@@ -38378,35 +38461,32 @@ def finish_generate_pdf_job(job_id: str, payload: dict[str, Any], auth_session: 
         set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=error_reference)
 
 
-def basis_chat_failed_result(error_reference: str, exc: BaseException) -> dict[str, Any]:
-    """A reply the app could not use says so in plain words; other failures stay generic."""
-    if not isinstance(exc, AIModelOutputError):
-        return failed_result_payload(error_reference)
-    return {
-        "status": "failed",
-        "errors": [f"{BASIS_CHAT_REPLY_UNUSABLE_MESSAGE} Reference: {clean_text(error_reference)}."],
-        "error_reference": clean_text(error_reference),
-        "failure_code": BASIS_CHAT_REPLY_UNUSABLE_CODE,
-    }
-
-
 def finish_basis_chat_job(
     job_id: str,
     payload: dict[str, Any],
     auth_session: dict[str, Any] | None = None,
 ) -> None:
     try:
-        # One failure gets one reference, logged once below with its own kind and rule (ERR-0B5639DC).
-        result = request_configured_basis_chat(payload, auth_session=auth_session)
-        # A question back keeps a private record for the operator's reply (#430 R3); it never reaches `result`.
-        record = (
-            {"_revise": revise_continuation_record(payload, result.get("question"))}
-            if result.get("type") == "clarification" else {}
-        )
+        # One failure gets one reference, logged once with its own kind and rule (ERR-0B5639DC).
+        record = {}
+        try:
+            result = request_configured_basis_chat(payload, auth_session=auth_session)
+            # A question back keeps a private record for the operator's reply (#430 R3); it never reaches `result`.
+            if result.get("type") == "clarification":
+                record = {"_revise": revise_continuation_record(payload, result.get("question"))}
+        except AIModelOutputError as exc:
+            # The AI answered and the app cannot use it: Re says what is wrong in the chat, and the next message replies.
+            error_reference = new_error_reference()
+            write_local_log("basis_chat_failed", ai_error_log_details(error_reference, exc, job_id=job_id))
+            sentence = revise_refusal_sentence(clean_text(exc.diagnostics.get("response_contract_reason")), payload)
+            result = {"status": "answered", "type": "clarification", "source": "openrouter", "ai_used": True,
+                      "question": f"{sentence} Reference: {error_reference}.", "error_reference": error_reference,
+                      "failure_code": BASIS_CHAT_REPLY_UNUSABLE_CODE}
+            record = {"_revise": revise_continuation_record(payload, sentence, refused=True)}
         set_job_state(job_id, status="completed", result=result, errors=result.get("warnings") or [], **record)
     except OpenAIAnalysisError as exc:
         error_reference = new_error_reference()
-        result = basis_chat_failed_result(error_reference, exc)
+        result = failed_result_payload(error_reference)
         write_local_log("basis_chat_failed", ai_error_log_details(error_reference, exc, job_id=job_id))
         set_job_state(job_id, status="failed", result=result, errors=result["errors"], error_reference=error_reference)
     except SqagStorageAccessError as exc:
