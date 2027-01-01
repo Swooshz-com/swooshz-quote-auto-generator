@@ -42,8 +42,9 @@ const DASHBOARD_OPERATION_MAX_AGE_MS = 15 * 60 * 1000;
 // server acknowledgement is retried only briefly, while 10-15 minute draft analysis gets
 // a wider running window. Export and basis operations should finish much sooner.
 const ACTIVE_JOB_STARTING_MAX_AGE_MS = 5 * 60 * 1000;
-// An analysis whose 3D file waits behind others is read for up to about 40 minutes before the AI starts (#447).
-const ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS = 65 * 60 * 1000;
+const ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS = 30 * 60 * 1000;
+// With a 3D file, which may wait behind others and be read for up to about 40 minutes before the AI starts (#447).
+const ACTIVE_JOB_RUNNING_DESIGN_DRAFT_MAX_AGE_MS = 65 * 60 * 1000;
 const ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS = 10 * 60 * 1000;
 const ACTIVE_JOB_RUNNING_CONFIRM_BASIS_MAX_AGE_MS = 5 * 60 * 1000;
 const ACTIVE_JOB_RUNNING_GENERATION_MAX_AGE_MS = 15 * 60 * 1000;
@@ -1009,9 +1010,9 @@ function normalizeRestorableOverlay(value = "") {
   return RESTORABLE_OVERLAYS.has(overlay) ? overlay : "";
 }
 
-function activeJobMaxAgeMs(type = "", phase = "starting") {
+function activeJobMaxAgeMs(type = "", phase = "starting", readsDesign = false) {
   if (phase === "starting") return ACTIVE_JOB_STARTING_MAX_AGE_MS;
-  if (type === "draft") return ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS;
+  if (type === "draft") return readsDesign ? ACTIVE_JOB_RUNNING_DESIGN_DRAFT_MAX_AGE_MS : ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS;
   if (type === "basis_chat") return ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS;
   if (type === "confirm_basis") return ACTIVE_JOB_RUNNING_CONFIRM_BASIS_MAX_AGE_MS;
   if (type === "generate" || type === "generate_pdf") return ACTIVE_JOB_RUNNING_GENERATION_MAX_AGE_MS;
@@ -1070,7 +1071,7 @@ function normalizeActiveJob(job = {}, options = {}) {
   if (options.restoring === true) {
     const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
     const ageMs = nowMs - startedMs;
-    const maxAgeMs = activeJobMaxAgeMs(type, phase);
+    const maxAgeMs = activeJobMaxAgeMs(type, phase, job.readsDesign === true);
     if (ageMs < -ACTIVE_JOB_CLOCK_SKEW_MS || !maxAgeMs || ageMs > maxAgeMs) return null;
   }
   const normalized = {
@@ -25746,6 +25747,7 @@ async function handleDraftBasis(options = {}) {
     includeDraftContext: hasFeedback,
     finalAfterClarifications: options.finalAfterClarifications === true,
     inputSignature: analysisInputSignature(analysisMode),
+    ...(state.images.some(isDesignReference) ? { readsDesign: true } : {}),
   });
   const typedTaxToCheck = takePricingReferenceTaxToGoOn();
   state.activeJob = operation;
