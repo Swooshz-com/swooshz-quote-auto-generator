@@ -11,6 +11,7 @@
 //        sign-in, and the admin's is analysed with it, when the page takes 3D files and the release's settings name the
 //        helper. Else the result says "3D upload not switched on: not tested", and that line is no pass.
 //        --db-guard is needed on the copy of live, as for scripts/rehearsal-check.mjs.
+//        Ctrl+C stops it after the step in hand, and it then takes its items away as at its end.
 // clean  takes away what an earlier run left, from its list file. It needs no OK and can be run again.
 //
 // All runs and clean-ups of one OK share one AI ledger, in _logs/live-run/ai-ledgers/ of this computer's main checkout.
@@ -23,6 +24,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { signIn } from "./internal-password-browser-test.mjs";
+import { onCtrlC } from "./lib/ctrl-c.mjs";
 import { DESIGN_LINE, DesignFile, RunDesign } from "./lib/design-file.mjs";
 import { RunAi } from "./lib/live-run-ai.mjs";
 import { LiveRunBrowser } from "./lib/live-run-browser.mjs";
@@ -48,7 +50,7 @@ const STAFF_REHEARSAL = { email: "SQAG_REHEARSAL_STAFF_LOGIN_EMAIL", password: "
 // Read from git before a run: none of these may differ from the release, or from what was merged since.
 // This is every script the run loads or starts, the checklist that says which lines there are, and the drawing it uploads.
 export const RUN_FILES = ["docs/internal-uat.md", "scripts/lib/live-run-booth.svg", "scripts/read_quote_files.py", "webapp/design_converter.py", "scripts/live-feature-run.mjs", "scripts/internal-password-browser-test.mjs", "scripts/rehearsal-check.mjs", "scripts/synthetic-browser-boundary.mjs",
-  ...["ai-budget", "artifact-checks", "basis-click-probe", "design-file", "drawn-booth", "live-cases", "operator-step", "quote-flow-steps", "synthetic-quote-run"].map((name) => `scripts/lib/${name}.mjs`),
+  ...["ai-budget", "artifact-checks", "basis-click-probe", "ctrl-c", "design-file", "drawn-booth", "live-cases", "operator-step", "quote-flow-steps", "synthetic-quote-run"].map((name) => `scripts/lib/${name}.mjs`),
   ...["ai", "answer", "browser", "checklist", "clean-up", "guard", "items", "ledger", "ok", "page", "steps", "view"].map((name) => `scripts/lib/live-run-${name}.mjs`)];
 // Every sign-in a script of this repository takes. Windows does not tell capitals from small letters in these names.
 const SIGN_IN_NAME = /^(SWOOSHZ_SQAG|SQAG_REHEARSAL)_.*LOGIN_(EMAIL|PASSWORD)$/i;
@@ -301,8 +303,10 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   if (staffMissing) print(`Staff lines will be NOT RUN: ${staffMissing}.`);
 
   const live = await start({ guard, chromium, items, ai, out, logins, staffMissing, wait, print });
-  const interrupt = () => guard.stop("stopped by hand");
-  process.once("SIGINT", interrupt);
+  const stopListening = onCtrlC(() => {
+    print("Stopped by hand. The step in hand ends first, then the run takes its items away. Ctrl+C again ends it at once, and then only the clean command takes them away.");
+    guard.stop("stopped by hand");
+  });
   try {
     const kit = new StepKit({ name: items.name, tag, sent: (route) => guard.sent[route] ?? 0, signIn: (seat) => live.signIn(seat), design });
     const steps = new StepRunner({ live, kit, checklist });
@@ -336,7 +340,7 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
     // Nothing was made before the list of earlier items was saved, so there is nothing to take away then.
     if (items.before && !result.clean_up) result.clean_up = await live.takeAway().catch((cause) => ({ ok: false, not_done: live.say(cause) }));
   } finally {
-    process.off("SIGINT", interrupt);
+    stopListening();
     await live.browser.close();
     items.close();
   }

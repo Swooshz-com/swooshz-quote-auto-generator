@@ -16,6 +16,7 @@ import { signIn } from "../scripts/internal-password-browser-test.mjs";
 import { CORE_STEPS, PRICES, step } from "../scripts/lib/live-run-steps.mjs";
 import { OperatorSteps } from "../scripts/lib/operator-step.mjs";
 import { chromium } from "playwright";
+import { startForCtrlC } from "./ctrl_c.mjs";
 import { ADMIN, ADMIN_ENV, outputOf, STAFF_ENV } from "./live_run_app.mjs";
 import { drive } from "./live_run_driver.mjs";
 import { analysisLimitMs, parseArgs, UsageError, waitForJob } from "../scripts/rehearsal-check.mjs";
@@ -144,11 +145,17 @@ class App {
   }
 
   // onAsk: what the operator does when the check asks, by the name of the file that stands for Enter.
-  async check(name, { flags = [], onAsk = {} } = {}) {
+  // onCall: what the operator does once the helper has a file.
+  async check(name, { flags = [], onAsk = {}, onCall = null } = {}) {
     const file = path.join(this.dirs.results, `${name}.json`);
-    const child = spawn(process.execPath, [path.join(root, "scripts", "rehearsal-check.mjs"), "--profile", "design-file", "--design-file", path.join(this.dirs.results, "booth.blend"),
-      "--base-url", this.origin, "--allow-loopback-http", "--result", file, "--ai-ok", "--ai-ledger", path.join(this.dirs.results, `${name}-ledger.json`), ...flags], { cwd: root, env, windowsHide: true });
+    const { child, ctrlC } = startForCtrlC([path.join(root, "scripts", "rehearsal-check.mjs"), "--profile", "design-file", "--design-file", path.join(this.dirs.results, "booth.blend"),
+      "--base-url", this.origin, "--allow-loopback-http", "--result", file, "--ai-ok", "--ai-ledger", path.join(this.dirs.results, `${name}-ledger.json`), ...flags], { cwd: root, env });
     let [stdout, stderr] = ["", ""];
+    const called = onCall && setInterval(async () => {
+      if (!await exists(path.join(this.dirs.control, "calls.txt"))) return;
+      clearInterval(called);
+      onCall({ ctrlC });
+    }, 100);
     const asked = new Set();
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => {
@@ -156,10 +163,11 @@ class App {
       for (const [step, act] of Object.entries(onAsk)) {
         if (asked.has(step) || !stderr.includes(`make the file ${file}.${step}`)) continue;
         asked.add(step);
-        void act({ enter: () => child.stdin.write("\n"), makeFile: () => fs.writeFile(`${file}.${step}`, "") });
+        void act({ enter: () => child.stdin.write("\n"), makeFile: () => fs.writeFile(`${file}.${step}`, ""), ctrlC });
       }
     });
     const [code] = await once(child, "close");
+    clearInterval(called);
     const result = await exists(file) ? JSON.parse(await fs.readFile(file, "utf8")) : null;
     const step = (wanted) => result.steps.find((entry) => entry.name === wanted);
     return { code, stderr, result, step, last: stdout.trim() ? JSON.parse(stdout.trim().split("\n").at(-1)) : null, asked: [...asked],
@@ -247,6 +255,29 @@ describe("the check on the app", { concurrency: true }, () => {
       ["AI image analysis", 0.06], ["AI analysis of a 3D file", 0.06]]);
     assert.deepEqual([run.last.helper_left_off, run.last.not_tested], [undefined, undefined]);
     assert.deepEqual(await app.calls(), ["ai", "helper", "ai"], "the refused analysis reached the AI, or the last one never reached the helper");
+  }));
+
+  test("the 3D case of every release asks the operator nothing, and one that Ctrl+C stops says what is left", { timeout: 300000 }, () => onApp(async (app) => {
+    const nobody = { "helper-stopped": () => {}, "helper-started": () => {} };
+    const plain = await app.check("plain", { onAsk: nobody });
+    assert.equal(plain.code, 0, plain.failed);
+    assert.deepEqual([plain.result.result, plain.asked, await app.calls()], ["pass", [], ["helper", "ai"]]);
+    assert.deepEqual(plain.step("AI analysis of a 3D file").detail.booth, { width: 6, depth: 3 });
+
+    // While it waits for the operator, who may have stopped the helper by then.
+    const waiting = await app.check("waiting", { flags: ["--helper-off"], onAsk: { "helper-stopped": ({ ctrlC }) => ctrlC() } });
+    assert.deepEqual([waiting.code, waiting.result?.result, waiting.last?.helper_left_off], [1, "fail", true], waiting.failed);
+    assert.equal(waiting.step("operator stops the 3D helper").error, "stopped by hand");
+    assert.match(waiting.stderr, /may still be stopped/);
+    assert.deepEqual([waiting.result.ai_budget.within_cap, await app.calls()], [true, []], "it went on after Ctrl+C");
+
+    // While the app reads the file: the analysis goes on there and its cost is not known here, so no more may be paid.
+    await app.set("helper-busy", true);
+    const reading = await app.check("reading", { onCall: ({ ctrlC }) => ctrlC() });
+    await app.set("helper-busy", false);
+    assert.deepEqual([reading.code, reading.step("AI analysis of a 3D file").error, reading.last.helper_left_off], [1, "stopped by hand", undefined], reading.failed);
+    const ledger = JSON.parse(await fs.readFile(path.join(app.dirs.results, "reading-ledger.json"), "utf8"));
+    assert.deepEqual([reading.result.ai_budget.within_cap, ledger.entries.map((entry) => entry.usd)], [false, [null]]);
   }));
 
   test("a helper that was not stopped fails the check, which names it as still to be started", { timeout: 300000 }, () => onApp(async (app) => {

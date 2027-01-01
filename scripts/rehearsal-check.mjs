@@ -38,6 +38,7 @@
 // analysed (a second paid analysis). Stopping and starting the helper stays the operator's: the script says when, and goes on
 // at Enter or at the file it names. A run that ends before its last analysis passed says helper_left_off. Live has no such
 // case: like every writing profile, this one refuses a live host.
+// Ctrl+C fails the step in hand and the check still writes its result and says what is left; a second one ends it at once.
 // live-readonly with --manifest is the live-data walk (Pass A on the copy of
 // live, Pass B on live): it reopens the manifest quotes and the newest quotes
 // the login owns, checks their files, blocks, booth box and quantity boxes,
@@ -95,6 +96,7 @@ import { pdfFontNames, unexpectedPdfFonts, validatePdf, validateXlsx } from "./l
 import { AI_CAP_MAX_USD, AI_PRICING_ENRICHMENT_USD, AiCapError, loadBudget, reportedUsd, saveBudget } from "./lib/ai-budget.mjs";
 import { copyTargets, derivedReasons, listedOnCopy, ManifestError, MAX_CANDIDATES, targetsDocument, validateManifest, walkTargets } from "./lib/live-cases.mjs";
 import { DesignFile, DesignFileError, HELPER_DOWN, measuredBooth, NOT_SWITCHED_ON, pageTakesDesigns, READING_STAGE } from "./lib/design-file.mjs";
+import { onCtrlC } from "./lib/ctrl-c.mjs";
 import { showDrawnBooth } from "./lib/drawn-booth.mjs";
 import { saysGone } from "./lib/live-run-answer.mjs";
 import { OperatorError, OperatorSteps } from "./lib/operator-step.mjs";
@@ -465,6 +467,9 @@ class Run {
     this.result.dashboard_all_sessions = 0;
     // Paid AI goes through the run's capped ledger; a check without one refuses any paid call.
     this.budget = options.budget ?? NO_PAID_AI;
+    // Ctrl+C: the step in hand fails at once, whatever it waits for, and no other one starts.
+    this.stopped = new Promise((_, fail) => options.stop?.addEventListener("abort", () => fail(options.stop.reason), { once: true }));
+    this.stopped.catch(() => {});
     this.readOnly = null;
     if (options.profile === "live-readonly") {
       // Attached before the first step so a failed run still shows what was tried.
@@ -485,11 +490,14 @@ class Run {
     const entry = { name, status: "running" };
     this.result.steps.push(entry);
     try {
-      const detail = await action();
+      this.options.stop?.throwIfAborted();
+      const detail = await Promise.race([action(), this.stopped]);
       entry.status = "pass";
       if (detail !== undefined) entry.detail = detail;
       return detail;
-    } catch (error) {
+    } catch (cause) {
+      // On Windows Ctrl+C also ends the browser, and the step can notice that first.
+      const error = this.options.stop?.aborted ? this.options.stop.reason : cause;
       entry.status = "fail";
       entry.error = scrub(error);
       // A step that fails with facts (the click probe) keeps them: the message is cut, they are not.
@@ -1613,7 +1621,7 @@ export async function runChecks(options, playwright) {
         await api.dispose();
       }
     });
-    browser = await run.playwright.chromium.launch({ headless: true });
+    browser = await run.playwright.chromium.launch({ headless: true, handleSIGINT: !options.stop });
     run.browser = browser;
     run.context = await newContext(run, { acceptDownloads: true });
     if (options.profile === "live-readonly") {
@@ -1663,6 +1671,7 @@ export async function runChecks(options, playwright) {
     if (run.api) await run.api.dispose().catch(() => {});
     if (browser) await browser.close().catch(() => {});
     await fs.rm(run.workDir, { recursive: true, force: true }).catch(() => {});
+    if (options.stop?.aborted) options.budget?.end();
     if (options.budget) run.result.ai_budget = options.budget.summary();
     run.result.quote_saves = run.trace.saveTimes.length;
     run.result.finished_at = new Date().toISOString();
@@ -1749,7 +1758,12 @@ async function main(argv) {
     throw error;
   }
   const playwright = await import("playwright");
-  const result = await runChecks(options, playwright);
+  const stop = new AbortController();
+  onCtrlC(() => {
+    console.error("rehearsal-check: stopped by hand. It writes its result and ends; press Ctrl+C again to end at once.");
+    stop.abort(new Error("stopped by hand"));
+  });
+  const result = await runChecks({ ...options, stop: stop.signal }, playwright);
   const compared = options.expectedFiles ? comparedFiles(options.manifestIds.ids, result) : {};
   Object.assign(result, compared);
   const savedThere = result.saved_on_copy?.length ? { saved_on_copy: result.saved_on_copy } : {};
@@ -1758,7 +1772,10 @@ async function main(argv) {
   console.log(JSON.stringify({ profile: result.profile, result: result.result, steps: result.steps.length, ...compared, ...savedThere,
     ...Object.fromEntries(["not_tested", "helper_left_off"].filter((key) => key in result).map((key) => [key, result[key]])) }));
   if (result.helper_left_off) console.error("rehearsal-check: the 3D helper of this test app may still be stopped. Start it again.");
-  return { pass: 0, not_tested: 3 }[result.result] ?? 1;
+  const code = { pass: 0, not_tested: 3 }[result.result] ?? 1;
+  // What the stopped step still waits for would keep the program going, for up to an hour.
+  if (stop.signal.aborted) process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));
+  return code;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

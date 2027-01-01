@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { startForCtrlC } from "./ctrl_c.mjs";
 import { ADMIN_ENV, assertNothingPrivate, linesSoFar, outputOf, StaffsApp, stopWhen } from "./live_run_app.mjs";
 import { drive } from "./live_run_driver.mjs";
 
@@ -114,6 +115,27 @@ test("stopped half way: cleaning up twice takes away the run's items only", { ti
     if (what === `quote ${gone}`) continue;
     assert.deepEqual(after[what], / quote ids$/.test(what) ? was.filter((id) => id !== gone) : was, `${what} is not as it was`);
   }
+});
+
+test("Ctrl+C half way: the run ends by its own clean-up, and nothing of it is left", { timeout: STOPPED_RUN_TEST_MS }, async () => {
+  const before = await app.everything();
+  const settings = app.settings();
+  const file = path.join(settings.work, "settings.json");
+  fs.writeFileSync(file, JSON.stringify(settings));
+  const { child, ctrlC } = startForCtrlC([path.join(path.dirname(fileURLToPath(import.meta.url)), "live_run_driver.mjs"), file], { stdio: "ignore" });
+  const logs = path.join(settings.work, "live-run");
+  // Its first quote is there, beside its price list.
+  const quoteMade = () => {
+    const lines = linesSoFar(logs);
+    const planned = lines.findIndex((line) => /"planned"/.test(line) && /"kind":"quote"/.test(line));
+    return planned >= 0 && lines.slice(planned).some((line) => /"made"/.test(line));
+  };
+  await stopWhen(child, quoteMade, STOP_WAIT_MS / 2, ctrlC);
+  assert.deepEqual(await app.everything(), before, "something of the stopped run is left");
+  assert.equal(child.exitCode, 1);
+  const { result } = outputOf(settings);
+  assert.deepEqual([result.stopped, result.result, result.clean_up.ok, result.clean_up.left], ["stopped by hand", "fail", true, []]);
+  assert.ok(result.clean_up.removed.some(({ kind }) => kind === "quote"), "there was no quote to take away");
 });
 
 test("no staff sign-in, no paid AI, a save over the request limit, one answered 502, and steps that go for a staff quote: refused, stopped, cleaned up", { timeout: 200000 }, async () => {
