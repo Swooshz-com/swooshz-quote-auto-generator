@@ -558,6 +558,8 @@
    ["ch4", "nos. Meeting set of 4 chairs", "nos"],
    ["lamp", "nos. 10W LED downlight", "nos"],
    ["mirror", "nos. Mirror with frame", "nos"],
+   ["mirs", "nos. Mirror with shelf", "nos"],
+   ["deckr", "sqm Turf deck with rubber edging", "sqm"],
    ["panel", "nos. Light panel", "nos"],
    ["cab", "nos. Type B cabinet", "nos"],
    ["rolld", "nos. Roll-up banner, double sided", "nos"]
@@ -674,6 +676,8 @@
    ["cs", "Counter with storage, 不含 lock", "cs"],
    ["pa1", "Roll-up banner, double sided, matt", "rolld"],
    ["tb", "Counter type D, B", ""],
+   ["mirror", "Mirror with frame and with shelf", "ask"],
+   ["deckr", "Turf deck with rubber mat, steel edging", ""],
    ["tb", "Counter, B, type D", ""],
    ["gb", "Plywood panel, grade A, B", ""],
    ["sm", "Steel cover for steel frame with marble top", ""],

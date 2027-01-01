@@ -64,7 +64,7 @@ class RevisedLineTests(unittest.TestCase):
                 else:
                     wrong.add((own, words))
         self.assertEqual(wrong, KNOWN_WRONG)
-        self.assertEqual(dict(counts), {"right": 429, "asked": 55})
+        self.assertEqual(dict(counts), {"right": 431, "asked": 55})
 
     def test_an_item_named_in_full_is_taken_from_every_other_item_of_its_unit(self):
         counts = Counter()
@@ -77,7 +77,7 @@ class RevisedLineTests(unittest.TestCase):
                     if found.outcome in (SAME, TAKEN):
                         self.assertEqual(found.item_ids, [other], (own, found))
                     counts[found.outcome in (SAME, TAKEN)] += 1
-        self.assertEqual(dict(counts), {True: 1961, False: 31})
+        self.assertEqual(dict(counts), {True: 2011, False: 31})
 
     def test_the_owners_own_case(self):
         found = self.alike.after("p100a", "100mm raised platform with wooden edging, full floor coverage beneath carpet and turf finishes")
@@ -93,6 +93,10 @@ class RevisedLineTests(unittest.TestCase):
     def test_a_line_that_says_another_item_but_is_about_something_else_does_not_become_it(self):
         found = self.alike.after("st", "Cushion for bar stool, black")
         self.assertNotIn(found.outcome, (SAME, TAKEN))
+
+    def test_an_item_named_by_a_size_alone_is_taken_by_no_line_that_only_has_that_size(self):
+        prices = PriceList([["g", "Gazebo", "nos"], ["size", "3m x 3m", "nos"]])
+        self.assertEqual(prices.after("g", "Gazebo, 3m x 3m").item_ids, ["g"])
 
     def test_an_item_counted_in_another_unit_is_never_taken_or_offered(self):
         found = self.alike.after("tr", "Box truss, 300mm, whole lot")

@@ -133,12 +133,9 @@ class Wording:
             self.words.append(Word(token, denied, phrase, compound, token not in CATALOG_INFERENCE_STOP_WORDS))
 
     @cached_property
-    def telling(self) -> frozenset[tuple[str, bool, int]]:
-        """Its telling words as a set that two wordings are compared by: each with whether it is denied and how often it came before."""
-        found: set[tuple[str, bool, int]] = set()
-        for word in [word for word in self.words if word.telling] or self.words:
-            found.add((word.text, word.denied, sum(1 for text, denied, _ in found if (text, denied) == (word.text, word.denied))))
-        return frozenset(found)
+    def telling(self) -> frozenset[tuple[str, bool]]:
+        """Its telling words, each with whether it is denied: what two wordings are compared by where not every word has to be said."""
+        return frozenset((word.text, word.denied) for word in [word for word in self.words if word.telling] or self.words)
 
     @cached_property
     def subject(self) -> frozenset[str]:
@@ -243,14 +240,8 @@ class ItemOfRevisedLine:
     item_ids: list[str] = field(default_factory=list)
 
 
-def unsaid(words: frozenset[tuple[str, bool, int]], said: frozenset[tuple[str, bool, int]]) -> frozenset[tuple[str, bool, int]]:
-    return frozenset(word for word in words if word not in said and not any(word[1:] == other[1:] and is_same_word(word[0], other[0]) for other in said))
-
-
-def says_only(name: Any, words: Any) -> bool:
-    """Whether words are a name and nothing more, in any script: no detail behind it is lost."""
-    first, second = ([(word.text, word.denied) for word in Wording(value).words] for value in (name, words))
-    return bool(first) and first == second
+def unsaid(words: frozenset[tuple[str, bool]], said: frozenset[tuple[str, bool]]) -> frozenset[tuple[str, bool]]:
+    return frozenset(word for word in words if word not in said and not any(word[1] == other[1] and is_same_word(word[0], other[0]) for other in said))
 
 
 class RevisedLine:
@@ -281,7 +272,7 @@ class RevisedLine:
     def is_about(self, name: Wording) -> bool:
         """Whether the line's own thing is this name's: "Cushion for bar stool" says a bar stool and is about a cushion, and "steel cover for
         steel frame" shares only its steel with the frame."""
-        return all(any(is_same_word(word, other) for word in self.line.subject) for other in name.subject)
+        return bool(name.subject) and all(any(is_same_word(word, other) for word in self.line.subject) for other in name.subject)
 
     def item_after(self, item: dict[str, Any] | None) -> ItemOfRevisedLine:
         """The line's item now. Where an analysis of the same words leaves open which item they mean, staff choose here too."""
@@ -303,16 +294,17 @@ class RevisedLine:
         whole = {identity: max(names, key=lambda name: len(name.telling))
                  for identity, row in self.rows.items() if identity != own and (names := self.said_names(row))}
         # Where the line says a longer name too, its own rules the shorter one out.
-        fits = [identity for identity, name in whole.items()
-                if (not kept or own_words < name.telling) and self.is_about(name) and self.is_changed_to(self.rows[identity], name) and not self.is_ruled_out(self.rows[identity])]
-        if fits:
-            # Two items named in full, the line's own among them where it is no part of the other's name, are staff's choice.
-            alone = len(fits) == 1 and all(name.telling <= whole[fits[0]].telling for name in said)
-            return ItemOfRevisedLine(TAKEN if alone else ALIKE, fits[:MOST_OFFERS])
+        fits = [identity for identity, name in whole.items() if self.is_about(name) and self.is_changed_to(self.rows[identity], name)
+                and not self.is_ruled_out(self.rows[identity])]
+        if len(fits) == 1 and all(name.telling < whole[fits[0]].telling for name in said):
+            return ItemOfRevisedLine(TAKEN, fits)
+        # The line says another listed item in full beside its own, and staff's change brought it in: the new word stands beside the old.
+        beside = [identity for identity, name in whole.items() if not name.telling <= own_words and self.shares_its_thing(name)
+                  and self.is_changed_to(self.rows[identity], name)] if kept else fits
+        if beside:
+            return ItemOfRevisedLine(ALIKE, self.offers([own, *beside] if kept else beside))
         if kept:
-            # The line says another listed item in full as well, and staff's change brought it in: the new word stands beside the old.
-            both = [identity for identity, name in whole.items() if not name.telling <= own_words and self.shares_its_thing(name) and self.is_changed_to(self.rows[identity], name)]
-            return ItemOfRevisedLine(ALIKE, self.offers([own, *both])) if both else ItemOfRevisedLine(SAME, [own])
+            return ItemOfRevisedLine(SAME, [own])
         # The item's own words are not all there: it comes first only where nothing else was put in their place.
         first = [own] if item and not self.new and not self.is_ruled_out(item) else []
         alike = list(dict.fromkeys([*first, *self.items_alike()]))[:MOST_OFFERS]
