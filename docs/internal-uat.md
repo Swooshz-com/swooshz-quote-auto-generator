@@ -62,7 +62,8 @@ messages current by hand.
   own settings may decide it, such as a full list of quote templates or the
   workspace's own template: the reason says which, and what was checked. `PART`
   means that it saw only a part. Look for "not covered:" beside it: it names the
-  rest. On the copy of live the agent does both by hand. On live nobody does: the
+  rest. UP-02 is such a line while the version has no 3D upload ("3D upload not
+  switched on: not tested"); nobody can do that part then, so it stays so. On the copy of live the agent does both by hand. On live nobody does: the
   runbook (step 8.6) says what is recorded.
   The run reads the tables below, so a line it has a step for cannot be
   renumbered or lose that role unnoticed.

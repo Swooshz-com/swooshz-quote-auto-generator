@@ -930,7 +930,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      runs the lines it has steps for, exactly as 8.6 does on live, as the
      first thing after 8.1: what it reads as `PART` or `NOT RUN` is the list for
      the hand work, which starts after it. It needs an
-     OK of its own for the copy's host and the copy's `--db-guard` record, and
+     OK of its own for the copy's host and the copy's `--db-guard` record, takes
+     step 6's made-up 3D file with `--design-file "$out\booth.blend"`, and
      signs in with `SQAG_REHEARSAL_LOGIN_EMAIL`, `SQAG_REHEARSAL_LOGIN_PASSWORD`
      and, for staff, `SQAG_REHEARSAL_STAFF_LOGIN_EMAIL` and
      `SQAG_REHEARSAL_STAFF_LOGIN_PASSWORD`. The agent does the rest by hand,
@@ -1518,7 +1519,7 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      as in 8.4, so the agent never sees them:
 
      ```powershell
-     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD -- node scripts\live-feature-run.mjs run --ok "<OK file>" --steps "<this release's steps file>"
+     node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD -- node scripts\live-feature-run.mjs run --ok "<OK file>" --design-file "$out\booth.blend" --steps "<this release's steps file>"
      ```
 
      Leave out the two staff names while that sign-in does not exist, and
@@ -1562,9 +1563,17 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      owner makes their own quote in their own test. An item the result names as
      left, or as new and not proved the run's (`not_proved_ours`), needs a
      person to look at it.
-   - **3D files:** when the page takes them, this run adds a made-up `.blend` and
-     a made-up `.glb` to its own quotes, inside the same AI cap. Nothing else sends
-     a 3D file to live.
+   - **3D files:** when the page takes them and `release-settings.json` names the
+     3D helper, this run adds step 6's made-up `.blend` to its first quotes, one
+     of each sign-in. The admin's is analysed with it: the same one paid analysis as
+     without it. The app must say that it reads the 3D file and give the booth its
+     6 x 3 m, and the run waits for it as long as the app itself may take (33
+     minutes, on top of the run's own 20). Otherwise the result says "3D upload not
+     switched on: not tested" and UP-02 reads `PART`. That is right only for a
+     release whose page does not take 3D files yet; for any other it is a fault of
+     the release's settings. A `.glb` is not sent: steps 6 and 7 have it. The
+     case without the helper (ER-13) is never done on live. Nothing else sends a 3D
+     file to live.
    - **Paid AI** stays inside the cap agreed in 8.2, for this run and every
      repeat together, in the OK's own ledger. A run whose ledger can no longer
      be read stops its paid AI, takes its items away and is no pass: nobody can
