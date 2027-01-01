@@ -180,6 +180,10 @@ RELATIONS = re.compile(
 RELATIONS_AND_RARER = re.compile(
     rf"{RELATIONS.pattern}|\b(?:towards?|within|outside|upon|atop|underneath|beneath|alongside|opposite|beyond|via|throughout|before|during|after)\b",
     re.IGNORECASE)
+# What says that the thing named right in front of it is not there.
+NOT_SUPPLIED = r"not\s+included|not\s+required|excluded|by\s+others"
+# Where a phrase ends: at a stop, a dash on its own, a relation word or the end of the wording.
+PHRASE_END = rf"(?=\s*(?:$|[,;:!?()\[\]/&+]|\.(?:\s|$)|\s[-\u2013\u2014]\s)|\s+{RELATIONS.pattern})"
 # What rules out or joins in a wording.
 NEGATION_OR_COORDINATION = re.compile(
     rf"\b(?:{DENIALS}|and|or|only)\b|\b[a-z]+n['\u2019]t\b",
@@ -1052,6 +1056,28 @@ def shorter_items_named(detail: Any, item: dict[str, Any], evidence: CatalogEvid
     return set().union(*(ids for words, ids in shorter.items() if not any(words < other for other in shorter)))
 
 
+def denies_its_own_item(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
+    """Whether a line says that this item itself is not there: "Not a gazebo", "No gazebo" or "Gazebo not included" for "Gazebo"
+    (#446 row 71). What is denied has to be the thing the item is, in no words but the item's own, so "no sides", "not white" and
+    "no gazebo weights" deny nothing of it. In "2 no gazebo" the "no" counts."""
+    names, its_name = [name.casefold() for name in catalog_reference_values(item)], "\ufffc"
+    whole = sorted({*names, *map(without_leading_unit, names)} - {""}, key=len, reverse=True)
+    # The item's whole name is one sign, so that a comma or a "no" within it says nothing.
+    text = re.sub(rf"(?<!\w)(?:{'|'.join(map(re.escape, whole))})(?:e?s)?(?!\w)", its_name, clean_customer_quote_line_text(line_text), flags=re.IGNORECASE)
+
+    def every_word(value: str) -> list[str]:
+        return [catalog_inference_token(word) for word in re.findall(r"\w+", value.casefold())]
+
+    own, subject = set(every_word(" ".join(names))), frozenset().union(*(subject_of(name, evidence) for name in names))
+    for denied in re.finditer(
+            rf"\b(?!(?<=\d )no\b)(?:{DENIALS}|[a-z]+n['\u2019]t)\s+(?:(?:an?|the|any)\s+)?(\S.*?)(?:\s+(?:included|required))?{PHRASE_END}", text, re.IGNORECASE):
+        words, said_in_a_name = set(every_word(denied[1])), any(" ".join(every_word(denied[0])) in " ".join(every_word(name)) for name in names)
+        if words <= own and (its_name in denied[1] or words & subject and not said_in_a_name):  # "No smoking" for "No smoking sign".
+            return True
+    return any(not RELATIONS.search(re.split(r"[,;:!?()\[\]]", text[:denied.start()])[-1])  # "Cover for gazebo not included".
+               for denied in re.finditer(rf"{its_name}[\s,:;()\[\]\-\u2013\u2014]*(?:{NOT_SUPPLIED}){PHRASE_END}", text, re.IGNORECASE))
+
+
 def only_an_allowance_keeps(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
     """Whether the words rule this row out but for an allowance (`rows_were_named`), which lets staff pick it and never decides."""
     return (catalog_line_contradicts_item(line_text, item, catalog_items=evidence.for_a_search_by_words)
@@ -1067,7 +1093,8 @@ def items_a_line_may_mean(line_text: Any, item: dict[str, Any], catalog_items: l
     _tokens, says_its_name, _mismatch, detail = catalog_family_evidence_tokens(line_text, item, evidence)
     if not says_its_name:
         others |= evidence.rows_named_in_another_script(item, line_text)
-    if not (others or line_is_about_something_else(line_text, item, evidence) or only_an_allowance_keeps(line_text, item, evidence)):
+    if not (others or line_is_about_something_else(line_text, item, evidence) or denies_its_own_item(line_text, item, evidence)
+            or only_an_allowance_keeps(line_text, item, evidence)):
         return []
     return [evidence.row(item).identity, *evidence.in_list_order(others | shorter_items_named(detail, item, evidence))]
 
