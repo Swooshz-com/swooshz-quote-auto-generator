@@ -29,6 +29,7 @@ from webapp.quote_engine import (
     catalog_line_contradicts_item,
     clean_customer_quote_line_text,
     items_a_line_may_mean,
+    with_chinese_denials_in_english,
 )
 
 SAME, TAKEN, ALIKE, NONE = "same", "taken", "alike", "none"
@@ -89,7 +90,7 @@ class Wording:
     """A name or a line as its words, in order."""
 
     def __init__(self, value: Any):
-        text = clean_customer_quote_line_text(value).translate(PLAIN_MARKS)
+        text = with_chinese_denials_in_english(clean_customer_quote_line_text(value).translate(PLAIN_MARKS))
         for form, one in ONE_FORM:
             text = form.sub(one, text)
         text = IN_PLACE_OF_RE.sub("without", TAKEN_OUT_RE.sub(TAKEN_OUT, text))

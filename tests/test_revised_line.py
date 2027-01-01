@@ -64,7 +64,7 @@ class RevisedLineTests(unittest.TestCase):
                 else:
                     wrong.add((own, words))
         self.assertEqual(wrong, KNOWN_WRONG)
-        self.assertEqual(dict(counts), {"right": 427, "asked": 55})
+        self.assertEqual(dict(counts), {"right": 429, "asked": 55})
 
     def test_an_item_named_in_full_is_taken_from_every_other_item_of_its_unit(self):
         counts = Counter()

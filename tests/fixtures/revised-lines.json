@@ -670,6 +670,8 @@
    ["cs", "Counter with no lock，storage inside", "cs"],
    ["cs", "Counter without lights with storage", "cs"],
    ["cs", "Counter, not with storage", ""],
+   ["cs", "Counter, 不含 storage", ""],
+   ["cs", "Counter with storage, 不含 lock", "cs"],
    ["pa1", "Roll-up banner, double sided, matt", "rolld"],
    ["tb", "Counter type D, B", ""],
    ["tb", "Counter, B, type D", ""],
