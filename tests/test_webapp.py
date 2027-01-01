@@ -15497,7 +15497,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
 
         self.assertIn('class="dropzone"', html)
         self.assertIn("Up to 8 references", html)
-        self.assertIn('accept="image/png,image/jpeg,image/webp,application/pdf,.pdf"', html)
+        self.assertIn('accept="image/png,image/jpeg,image/webp,application/pdf,.pdf,.blend,.fbx,.3ds,.obj,.glb,.zip"', html)
         self.assertIn(".dropzone.is-dragging", css)
         self.assertIn(".file-thumb-file", css)
         self.assertIn("elements.dropzone.addEventListener(\"dragover\"", js)
@@ -15536,7 +15536,8 @@ function extractFunction(name) {
   throw new Error(`Unclosed function ${name}`);
 }
 
-eval(["referenceFileType", "isPdfReference", "referenceFileTypeLabel"].map(extractFunction).join("\n"));
+const DESIGN_FILE_TYPES = new Map([["blend", "application/x-blender"]]);
+eval(["referenceFileType", "isPdfReference", "isDesignReference", "referenceFileTypeLabel"].map(extractFunction).join("\n"));
 const stalePdf = {
   name: "quote.pdf",
   type: "image/png",
@@ -19913,6 +19914,7 @@ function quoteDraftHasOutputState() { return Boolean(state.outputRows.length); }
 function isAcceptedReferenceFile() { return true; }
 function fileToDataUrl(file) { return Promise.resolve(file.dataUrl); }
 const FILE_READ_MAX_MS = 60000;
+function designFileType() { return ""; } // A 3D file has its own tests (tests.test_upload_counts, tests.test_design_upload_browser).
 function syncRichTextSources() {}
 function collectQuoteCompanyProfileDetails() { return { company: { name: quoteCompanyName } }; }
 function markOutputRowsDirty() {
@@ -20074,6 +20076,7 @@ function extractFunction(name) {
 
 const ACTIVE_JOB_STARTING_MAX_AGE_MS = 5 * 60 * 1000;
 const ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS = 30 * 60 * 1000;
+const ACTIVE_JOB_RUNNING_DESIGN_DRAFT_MAX_AGE_MS = 65 * 60 * 1000;
 const ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS = 10 * 60 * 1000;
 const ACTIVE_JOB_RUNNING_CONFIRM_BASIS_MAX_AGE_MS = 5 * 60 * 1000;
 const ACTIVE_JOB_RUNNING_GENERATION_MAX_AGE_MS = 15 * 60 * 1000;
@@ -20116,6 +20119,12 @@ for (const [type, limit] of Object.entries(runningLimits).filter(([type]) => typ
   assert.ok(restore(job(type, "running", atAge(limit - 1))), `${type} fresh running`);
   assert.strictEqual(restore(job(type, "running", atAge(limit + 1))), null, `${type} stale running`);
 }
+
+// Only an analysis that reads a 3D file is kept for longer (#447).
+const withDesign = (ageMs, readsDesign = true) => restore(job("draft", "running", atAge(ageMs), { readsDesign }));
+assert.ok(withDesign(ACTIVE_JOB_RUNNING_DESIGN_DRAFT_MAX_AGE_MS - 1).readsDesign);
+assert.strictEqual(withDesign(ACTIVE_JOB_RUNNING_DESIGN_DRAFT_MAX_AGE_MS + 1), null);
+assert.strictEqual(withDesign(ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS + 1, "yes"), null);
 
 assert.ok(restore(job("draft", "running", futureBy(ACTIVE_JOB_CLOCK_SKEW_MS))));
 assert.strictEqual(restore(job("draft", "running", futureBy(ACTIVE_JOB_CLOCK_SKEW_MS + 1))), null);
@@ -20569,7 +20578,7 @@ eval(extractAsyncFunction("confirmQuoteDependencyChange"));
         self.assertNotIn('data-side-panel-content="pricing"', html)
         self.assertNotIn('id="pricingButton"', html)
         self.assertNotIn("Brazil pavilion demo", html)
-        self.assertIn("Drag and drop reference images or PDFs here", html)
+        self.assertIn("Drag and drop reference images, PDFs or a 3D file here", html)
         self.assertIn("Quote Pricing Reference", html)
         self.assertNotIn('id="sampleDetailsButton"', html)
         self.assertNotIn("Load Sample", html)
@@ -20800,7 +20809,7 @@ eval([
   "revisionNumber",
   "quoteBasisStepHasContent",
   "stepUnfinishedReason",
-  "referenceFileHasPayload",
+  "referenceFileHasPayload", "referenceFileType", "isDesignReference", "isHeldDesign", "referenceFileIsHere",
   "hasReferenceFilesForNavigation",
   "hasReferenceFilesForAnalysis",
   "quoteCommercialReviewRequired",
@@ -20843,7 +20852,7 @@ assert.strictEqual(sidePanelBlockReason("basis"), "Click Start Analysis in Uploa
 assert.strictEqual(sidePanelBlockReason("customer"), beforeAnalysis);
 assert.strictEqual(
   startAnalysisBlockReason(),
-  "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis."
+  "Reference files from this quote are unavailable in this browser. Upload the reference files again before starting analysis."
 );
 assert.strictEqual(hasReferenceFilesForNavigation(), true);
 assert.strictEqual(hasReferenceFilesForAnalysis(), false);
@@ -24140,14 +24149,14 @@ assert.strictEqual(elements.analyseAgainButton.disabled, true);
 assert.strictEqual(elements.analyseAgainButton["aria-disabled"], "true");
 assert.strictEqual(
   elements.analyseAgainButton.title,
-  "Images from this saved quote are unavailable in this browser. Upload the reference images again before re-analysing."
+  "Files from this saved quote are unavailable in this browser. Upload the reference files again before re-analysing."
 );
 
 state.images = [{ name: "render.jpg", data_url: "data:image/jpeg;base64,ZmFrZQ==" }];
 updateSidePanelNav();
 assert.strictEqual(elements.analyseAgainButton.disabled, false);
 assert.strictEqual(elements.analyseAgainButton["aria-disabled"], "false");
-assert.strictEqual(elements.analyseAgainButton.title, "Re-analyse the quote basis using the uploaded reference images.");
+assert.strictEqual(elements.analyseAgainButton.title, "Re-analyse the quote basis using the uploaded reference files.");
 """
         completed = subprocess.run(
             [node, "-e", script],
@@ -24468,7 +24477,7 @@ eval([
   "dashboardDraftImagePayloadMatches",
   "dashboardDraftLogoSessionFileKey",
   "dashboardDraftPayloadIsReferenceFile",
-  "mergeDashboardDraftImagesWithAvailablePayloads",
+  "mergeDashboardDraftImagesWithAvailablePayloads", "referenceFileHasPayload", "isHeldDesign", "referenceFileIsHere",
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
   "applySavedQuoteSession",
@@ -24603,7 +24612,7 @@ eval([
   "dashboardDraftImagePayloadMatches",
   "dashboardDraftLogoSessionFileKey",
   "dashboardDraftPayloadIsReferenceFile",
-  "mergeDashboardDraftImagesWithAvailablePayloads",
+  "mergeDashboardDraftImagesWithAvailablePayloads", "isHeldDesign", "referenceFileIsHere",
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
   "applySavedQuoteSession",
@@ -25089,7 +25098,7 @@ function extractFunction(name) {
   throw new Error(`Unclosed function ${name}`);
 }
 
-eval(["normalizedContentFingerprint", "imageDuplicateKey", "uniqueImageEntries"].map(extractFunction).join("\n"));
+eval(["normalizedContentFingerprint", "imageDuplicateKey", "referenceFileHasPayload", "uniqueImageEntries"].map(extractFunction).join("\n"));
 const existing = [{ name: "a.jpg", type: "image/jpeg", size: 10, data_url: "data:image/jpeg;base64,AAA" }];
 const result = uniqueImageEntries([
   { name: "copy.jpg", type: "image/jpeg", size: 10, data_url: "data:image/jpeg;base64,AAA" },
@@ -25392,7 +25401,7 @@ eval([
   "sessionFileKeyForLogo",
   "sessionImageMetadata",
   "quoteDetailsWithSessionLogoMetadata",
-  "sessionFileRecordsFromImages",
+  "sessionFileRecordsFromImages", "referenceFileHasPayload", "isHeldDesign", "referenceFileIsHere",
   "sessionFileRecordFromHeaderLogo",
   "sessionFileRecordsFromDraft",
   "emptyQuoteCommercialTouched",
@@ -29301,7 +29310,7 @@ const constantNames = ["CSRF_HEADER_NAME", "SERVER_ANSWER_LIMIT_MS", "ERROR_CODE
   "QUOTE_COMMERCIAL_REVIEW_REASONS", "PRICING_REFERENCE_ID_RE", "PRICING_REFERENCE_SOURCES",
   "PRICING_REFERENCE_ORDER_FIELDS",
   "SERVER_JOB_TYPES", "FINAL_JOB_STATUSES", "ACTIVE_JOB_STARTING_MAX_AGE_MS", "ACTIVE_JOB_CLOCK_SKEW_MS",
-  "ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS",
+  "ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_DESIGN_DRAFT_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS",
   "ACTIVE_JOB_RUNNING_CONFIRM_BASIS_MAX_AGE_MS", "ACTIVE_JOB_RUNNING_GENERATION_MAX_AGE_MS"];
 if (scenario.path === "duplicate") constantNames.push("CURRENCY_KEPT_SOURCE", "PICKED_REFERENCE_GONE_SOURCE", "QUOTE_SESSION_FILE_STORE_NAME",
   "QUOTE_COMMERCIAL_SNAPSHOT_SCHEMA", "QUOTE_COMMERCIAL_SNAPSHOT_VERSION", "QUOTE_COMMERCIAL_LIFECYCLES",
@@ -29310,7 +29319,7 @@ if (scenario.path === "duplicate") constantNames.push("CURRENCY_KEPT_SOURCE", "P
   "DEFAULT_CURRENCY_LABEL", "CUSTOMER_STEP_CHECKPOINT_ADDED_FIELDS", "DUPLICATE_HAS_NO_FILES_MESSAGE");
 if (scenario.originalBoundary || scenario.path === "duplicate") constantNames.push("WAITING_STAGES", "QUOTE_SESSION_STORAGE_KEY", "QUOTE_SESSION_STATE_VERSION",
   "MAX_REFERENCE_IMAGES");
-constantNames.push("PRICING_AUTHORITY_VARIANTS");
+constantNames.push("PRICING_AUTHORITY_VARIANTS", "DESIGN_FILE_TYPES");
 if (source.includes("const ANALYSIS_INPUTS_CHANGED_MESSAGE = ")) constantNames.push("ANALYSIS_INPUTS_CHANGED_MESSAGE");
 const constantSource = constantNames.map(name => {
   const match = source.match(new RegExp(`const ${name} = [\\s\\S]*?;`));
@@ -29619,7 +29628,7 @@ const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "
   "refreshSessionToken", "postJson", "logClientEvent", "ensureClientQuoteSessionId", "mergeDashboardQuoteSession",
   "currentQuoteSessionPayload", "currentQuoteSessionDraftState", "quoteSessionDraftComparisonKey",
   "recordSavedExclusions", "pendingReinclusionTagged", "pendingReinclusionDraftBasis", "restorePendingReinclusions",
-  "referenceFileHasPayload", "fingerprintedServerFiles", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "waitForDraftFileReads",
+  "referenceFileHasPayload", "referenceFileType", "isDesignReference", "isHeldDesign", "referenceFileIsHere", "fingerprintedServerFiles", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "waitForDraftFileReads",
   "draftApartFromPricingReview", "onlyPricingReviewChangedDraft", "acknowledgePricingReviewInDraft",
   "quoteSessionDraftIsConfirmed", "currentQuoteSessionIsRestoredFromDashboard", "quoteSessionDraftStateCanSave",
   "clearQuoteSessionDraftSaveTimer", "refuseQuoteSessionSave", "saveCurrentQuoteSession", "quoteHasRows", "takeChangedPricingReference", "openBoxHoldsSave", "saveQuoteSessionDraftState", "ensureQuoteSession",
@@ -30632,7 +30641,7 @@ const calls = [];
 const gates = [];
 const normalizedContentFingerprint = (value) => String(value || "");
 const quoteSessionDraftStateCanSave = () => true;
-const referenceFileHasPayload = (file) => Boolean(file?.data_url);
+const referenceFileHasPayload = (file) => Boolean(file?.data_url), referenceFileIsHere = referenceFileHasPayload, isDesignReference = () => false;
 const draftFileContents = new (eval("(" + source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 2) + ")"))();
 const saveSessionState = () => {}, refusedQuoteSave = { say() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
@@ -32176,6 +32185,7 @@ function outputPricingSourceLabel() { return "Pricing reference"; }
 function typedPriceInOtherCurrency() { return null; }
 function quoteCommercialContextPillsHtml() { return '<span class="pricing-reference-pill-row pricing-reference-context-pills"><span>MYR</span><span>VAT 20%</span><span>FX 3</span></span>'; }
 function basisSections() { return state.quoteBasisSections; }
+const DesignMeasurements = eval("(" + source.match(/^class DesignMeasurements \{[^]*?^\}/m)[0] + ")");
 function renderAnalysisFindings() { return ""; }
 function basisTotalLineCount(sections = []) { return sections.reduce((total, section) => total + (section.lines || []).length, 0); }
 function basisOutputLineCount() { return 1; }
@@ -32330,6 +32340,7 @@ function outputPricingSourceLabel() { return "Pricing reference"; }
 // Typed prices of another currency have their own test (tests/test_changed_reference_prices.py).
 function typedPriceInOtherCurrency() { return null; }
 function quoteCommercialContextPillsHtml() { return '<span class="pricing-reference-pill-row pricing-reference-context-pills"><span>MYR</span><span>VAT 20%</span><span>FX 3</span></span>'; }
+const DesignMeasurements = eval("(" + source.match(/^class DesignMeasurements \{[^]*?^\}/m)[0] + ")");
 function renderAnalysisFindings() { return ""; }
 function setDownloadFiles() { state.downloadFile = null; }
 function markOutputRowsDirty() { state.downloadFile = null; }

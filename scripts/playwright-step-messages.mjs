@@ -25,7 +25,7 @@ const noBooth = { raw: { analysis_findings: [], blocking_clarification_questions
 // An answer the server refuses with a support reference (a basis line without its confidence).
 const unusable = { raw: { ...booth.raw, quote_basis_sections: booth.raw.quote_basis_sections.map((section) => ({ ...section,
   lines: section.lines.map(({ confidence_pct, ...line }) => line) })) } };
-const NO_BOOTH = "Please upload the booth render images first so I can analyze the design and prepare the quote. This analysis was still charged.";
+const NO_BOOTH = "Please upload the booth render images or a 3D design first so I can analyze the design and prepare the quote. This analysis was still charged.";
 const result = {};
 // The server takes 30 quote saves a minute from one client on each save route. Every browser here sends 24 or fewer in
 // the whole run, so no minute comes near the limit however fast the run goes, with room for a few more save steps.
@@ -633,7 +633,7 @@ try {
     await page.locator("#imageInput").setInputFiles(wrongFile);
     await waitForPopup(page).catch(() => {});
     const upload = await popup(page);
-    check(upload.error && upload.inView && upload.text === "Add JPG, PNG, WebP or PDF files only. Code: UNSUPPORTED_MEDIA.", "a wrong upload was not said on try " + attempt, upload);
+    check(upload.error && upload.inView && upload.text === "Add JPG, PNG, WebP, PDF or 3D files (.blend, .fbx, .3ds, .obj, .glb, .zip) only. Code: UNSUPPORTED_MEDIA.", "a wrong upload was not said on try " + attempt, upload);
     if (attempt === 1 && upload.shown) await page.locator("#stepMessagePopupClose").click();
     result.wrongUpload = upload.text;
   }
@@ -656,7 +656,7 @@ try {
     await page.waitForFunction((count) => state.images.length === count && !appIsBusy(), count, { timeout: 20000 }).catch(() => {});
     const leftOut = { ...(await popup(page)), files: await page.evaluate(() => state.images.length),
       status: await page.locator("#imageUploadStatus").innerText().catch(() => "") };
-    check(leftOut.onScreen && leftOut.text === "Add JPG, PNG, WebP or PDF files only. Code: UNSUPPORTED_MEDIA." && leftOut.files === count,
+    check(leftOut.onScreen && leftOut.text === "Add JPG, PNG, WebP, PDF or 3D files (.blend, .fbx, .3ds, .obj, .glb, .zip) only. Code: UNSUPPORTED_MEDIA." && leftOut.files === count,
       "a file left out of an upload " + label + " is not said", leftOut);
     (result.leftOutOfUpload ||= []).push(`${label}: ${leftOut.text} (${leftOut.status})`);
     await close();

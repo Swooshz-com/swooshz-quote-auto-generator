@@ -27,6 +27,8 @@ const NOT_LISTED = [
 ].map(([section, text, quantity, unit]) => ({ section, text, quantity, unit }));
 const scenario = {
   ...cannedDraft([...ANALYSED, ...NOT_LISTED].map((line, at) => ({ id: `line-${at}`, ...line })), { project: { booth_width: 6, booth_depth: 4 }, profile: "Booth footprint 6m x 4m, two open sides" }),
+  // What the 3D helper reads in the run's made-up .blend (scripts/lib/design-file.mjs MADE_UP_BOOTH), long enough to be seen.
+  design: { seconds: 3, size: [6, 3, 2.55], parts: [["comp__1__floor", [0, 0, 0], [6, 3, 0.05]], ["comp__2__back_wall", [0, 2.9, 0.05], [6, 3, 2.55]]] },
   pricing_import: { currency: "SGD", items: PRICES.map(([section, description, unit, cost, markup, remarks], at) => ({ section, description, unit_hint: unit, internal_cost: cost,
     markup_multiplier: markup, remarks: [remarks], aliases: [], category_order: 1, item_order: at + 1, source_row_index: at + 1, warning: null, status: null })) },
 };

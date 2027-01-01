@@ -207,7 +207,7 @@ const cases = {
       state, basisSections: (sections) => sections, normalizeQuoteBasisSections: (sections) => sections, basisLineIsInformationalDimension: () => false,
       basisGroupsAsShown: (sections) => [{ sections: sections.map((section) => ({ ...section, reviewLineEntries: section.lines.map((entry, index) => ({ line: entry, index })) })) }],
       quoteBasisIsEmpty: () => false, quoteCommercialReviewRequired: () => false, quoteOutputProgressForNavigation: () => output,
-      hasOpenClarificationQuestion: () => false, basisLineNeedsQuantity: () => false, basisLineQuantityFillable: () => true, duplicateLineGroups: () => [] },
+      DesignMeasurements: { ID: "design-model" }, hasOpenClarificationQuestion: () => false, basisLineNeedsQuantity: () => false, basisLineQuantityFillable: () => true, duplicateLineGroups: () => [] },
     ["UNRESOLVED_BASIS_LINES_MESSAGE"]);
     const findings = () => plain(app.currentAnalysisFindings()).map((finding) => finding.id);
     lines(other, line);

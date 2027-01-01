@@ -385,9 +385,9 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
     const shown = [];
     const stubs = { state: { images }, sayUploadResult: (text) => text && shown.push(["step", text]),
       renderMessages: (messages, tone) => messages.length && shown.push([tone, ...messages]) };
-    await load(["ERROR_CODES", "MAX_REFERENCE_IMAGES", "MAX_REFERENCE_IMAGE_MIB", "MAX_REFERENCE_PDF_MIB", "ACCEPTED_REFERENCE_FILE_TYPES",
-      "ACCEPTED_REFERENCE_FILES_MESSAGE"], ["withErrorCode", "showFileRefusal", "refuseReferenceFiles", "isAcceptedReferenceFile",
-      "referenceFileType", "isPdfReference", "imageDuplicateKey", "uniqueImageEntries", "imageCapacity", "referenceFileIsTooLarge", "addReferenceFiles", "readImagesFromFiles"],
+    await load(["ERROR_CODES", "MAX_REFERENCE_IMAGES", "MAX_REFERENCE_IMAGE_MIB", "MAX_REFERENCE_PDF_MIB", "MAX_DESIGN_FILE_MIB", "DESIGN_FILE_TYPES", "ACCEPTED_REFERENCE_FILE_TYPES",
+      "ACCEPTED_REFERENCE_FILES_MESSAGE"], ["withErrorCode", "showFileRefusal", "refuseReferenceFiles", "designFileType", "isAcceptedReferenceFile",
+      "referenceFileType", "isPdfReference", "isDesignReference", "imageDuplicateKey", "uniqueImageEntries", "imageCapacity", "isSecondDesign", "referenceFileIsTooLarge", "addReferenceFiles", "readImagesFromFiles"],
       stubs, "readImagesFromFiles")(files);
     out.push(shown);
   };
@@ -398,8 +398,8 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
 })().catch((error) => { console.error(error); process.exit(1); });
 """, None)
         wrong_type, too_many, too_large = said
-        self.assertEqual(wrong_type, [["step", "Add JPG, PNG, WebP or PDF files only."],
-                                      ["error", "Add JPG, PNG, WebP or PDF files only. Code: UNSUPPORTED_MEDIA."]])
+        self.assertEqual(wrong_type, [["step", "Add JPG, PNG, WebP, PDF or 3D files (.blend, .fbx, .3ds, .obj, .glb, .zip) only."],
+                                      ["error", "Add JPG, PNG, WebP, PDF or 3D files (.blend, .fbx, .3ds, .obj, .glb, .zip) only. Code: UNSUPPORTED_MEDIA."]])
         for shown in (too_many, too_large):
             self.assertEqual([entry[0] for entry in shown], ["step", "error"])
             self.assertEqual(shown[1][1], f"{shown[0][1]} Code: UPLOAD_LIMIT_EXCEEDED.")

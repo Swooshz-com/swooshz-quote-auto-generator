@@ -43,6 +43,8 @@ const DASHBOARD_OPERATION_MAX_AGE_MS = 15 * 60 * 1000;
 // a wider running window. Export and basis operations should finish much sooner.
 const ACTIVE_JOB_STARTING_MAX_AGE_MS = 5 * 60 * 1000;
 const ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS = 30 * 60 * 1000;
+// With a 3D file, which may wait behind others and be read for up to about 40 minutes before the AI starts (#447).
+const ACTIVE_JOB_RUNNING_DESIGN_DRAFT_MAX_AGE_MS = 65 * 60 * 1000;
 const ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS = 10 * 60 * 1000;
 const ACTIVE_JOB_RUNNING_CONFIRM_BASIS_MAX_AGE_MS = 5 * 60 * 1000;
 const ACTIVE_JOB_RUNNING_GENERATION_MAX_AGE_MS = 15 * 60 * 1000;
@@ -143,6 +145,9 @@ const ANALYSIS_CREDIT_COSTS = {
   [ANALYSIS_MODE_HIGH_QUALITY]: 3,
 };
 const ANALYSIS_WAIT_ESTIMATE = "This will take about 10 to 15 mins.";
+// While the server's answer on a running analysis says it is at this stage (server.py READING_DESIGN_STAGE).
+const READING_DESIGN_STAGE = "reading_3d_file";
+const READING_DESIGN_MESSAGE = "Reading your 3D file. This can take up to 10 minutes, or about 30 if other 3D files are ahead of it.";
 // The banner's words from the press until the server has taken the job: with large files that takes a while.
 const ANALYSIS_SENDING_MESSAGE = "Sending your files.";
 const FILE_BEING_READ_MESSAGE = "A file is still being read.";
@@ -161,7 +166,13 @@ const PROFILE_PRESET_PREFIX = "profile:";
 const COMPANY_PROFILE_PRESET_PREFIX = "company:";
 const COMPANY_PROFILE_EXPORT_SCHEMA = "swooshz.quote-company-profile.v1";
 const PRICING_REFERENCE_FILE_ACCEPT = ".xlsx,.csv,.md";
-const REFERENCE_FILE_ACCEPT = "image/png,image/jpeg,image/webp,application/pdf,.pdf";
+// The 3D files a quote takes, by their ending (webapp/model_intake.py STAFF_DESIGN_FORMATS; a test keeps the two the same).
+const DESIGN_FILE_TYPES = new Map([
+  ["blend", "application/x-blender"], ["fbx", "application/vnd.autodesk.fbx"], ["3ds", "application/x-3ds"],
+  ["obj", "model/obj"], ["glb", "model/gltf-binary"], ["zip", "application/zip"],
+]);
+const MAX_DESIGN_FILE_MIB = 128;
+const REFERENCE_FILE_ACCEPT = ["image/png,image/jpeg,image/webp,application/pdf,.pdf", ...DESIGN_FILE_TYPES.keys()].join(",.");
 const MAX_PRICING_REFERENCE_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_REFERENCE_IMAGES = 8;
 const MAX_REFERENCE_IMAGE_MIB = 48;
@@ -214,9 +225,9 @@ const DEFAULT_BOOTH_DIMENSIONS = {
 
 const QUOTE_COPY = {
   label: "Quotation",
-  intakeSubtitle: "Drop reference images or PDFs for a real workspace quote.",
-  dropTitle: "Drop reference images or PDFs to start",
-  dropMeta: `JPG, PNG, WebP, or PDF. Up to ${MAX_REFERENCE_IMAGES} references, up to ${MAX_REFERENCE_IMAGE_MIB} MiB each and ${MAX_REFERENCE_TOTAL_MIB} MiB in total. PDFs up to 96 pages in total across PDFs. Remote AI analysis sends selected refs to the configured provider.`,
+  intakeSubtitle: "Drop reference images, PDFs or a 3D file for a real workspace quote.",
+  dropTitle: "Drop reference images, PDFs or a 3D file to start",
+  dropMeta: `JPG, PNG, WebP, PDF, or one 3D file (.blend, .fbx, .3ds, .obj, .glb or a .zip design package). Up to ${MAX_REFERENCE_IMAGES} references, up to ${MAX_REFERENCE_IMAGE_MIB} MiB each, the 3D file up to ${MAX_DESIGN_FILE_MIB} MiB, and ${MAX_REFERENCE_TOTAL_MIB} MiB in total. PDFs up to 96 pages in total across PDFs. Remote AI analysis sends selected refs to the configured provider; of a 3D file it sends pictures, the names and materials of its parts, and sizes.`,
   imageNoun: "reference file",
   analyzeLabel: "Start Analysis",
   fallbackAction: "review the reference files",
@@ -999,9 +1010,9 @@ function normalizeRestorableOverlay(value = "") {
   return RESTORABLE_OVERLAYS.has(overlay) ? overlay : "";
 }
 
-function activeJobMaxAgeMs(type = "", phase = "starting") {
+function activeJobMaxAgeMs(type = "", phase = "starting", readsDesign = false) {
   if (phase === "starting") return ACTIVE_JOB_STARTING_MAX_AGE_MS;
-  if (type === "draft") return ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS;
+  if (type === "draft") return readsDesign ? ACTIVE_JOB_RUNNING_DESIGN_DRAFT_MAX_AGE_MS : ACTIVE_JOB_RUNNING_DRAFT_MAX_AGE_MS;
   if (type === "basis_chat") return ACTIVE_JOB_RUNNING_BASIS_CHAT_MAX_AGE_MS;
   if (type === "confirm_basis") return ACTIVE_JOB_RUNNING_CONFIRM_BASIS_MAX_AGE_MS;
   if (type === "generate" || type === "generate_pdf") return ACTIVE_JOB_RUNNING_GENERATION_MAX_AGE_MS;
@@ -1060,7 +1071,7 @@ function normalizeActiveJob(job = {}, options = {}) {
   if (options.restoring === true) {
     const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
     const ageMs = nowMs - startedMs;
-    const maxAgeMs = activeJobMaxAgeMs(type, phase);
+    const maxAgeMs = activeJobMaxAgeMs(type, phase, job.readsDesign === true);
     if (ageMs < -ACTIVE_JOB_CLOCK_SKEW_MS || !maxAgeMs || ageMs > maxAgeMs) return null;
   }
   const normalized = {
@@ -1863,7 +1874,7 @@ const ANALYSIS_UNREAD_MESSAGE = "The analysis result could not be read. It may s
 // A kept analysis whose files or details staff changed since it started is not used (#209).
 const ANALYSIS_INPUTS_CHANGED_MESSAGE = "The files or details changed after the last analysis started, so its result was not used.";
 // An analysis that found nothing quotable in the uploads (owner, #250): AGENTS.md's request for booth renders.
-const NO_QUOTE_BASIS_MESSAGE = "Please upload the booth render images first so I can analyze the design and prepare the quote. This analysis was still charged.";
+const NO_QUOTE_BASIS_MESSAGE = "Please upload the booth render images or a 3D design first so I can analyze the design and prepare the quote. This analysis was still charged.";
 // Fixed Re texts the server may send; any other server text is never shown (#430 R2).
 // #430 R3: the server refuses a reply to an old, used-up or foreign question with this one text.
 const BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE = "I could not use that question any more. Please send the full change in one message.";
@@ -2071,6 +2082,16 @@ function showAiRunningBanner(message = ANALYSIS_WAIT_ESTIMATE, startedAt = activ
   startAnalysisElapsedTimer(startedAt);
 }
 
+// For pollJob: the running banner says while the server reads the quote's 3D file, and goes back to this message once it has
+// been read. Only its words change: the clock goes on.
+function sayAnalysisStage(message) {
+  return ({ data }) => {
+    const words = elements.aiFailureBanner.querySelector(".ai-status-message");
+    const text = data?.stage === READING_DESIGN_STAGE ? READING_DESIGN_MESSAGE : message;
+    if (words && words.textContent !== text) words.textContent = text;
+  };
+}
+
 // What staff read for a failed analysis, with its code: the popup, and Next's tooltip while the failure stands (#250).
 function aiFailureText(message = "") {
   const detail = String(message || "").replace(/^AI analysis failed\.?\s*/i, "").trim() || genericFailureMessage({}, "ANALYSIS_FAILED");
@@ -2100,7 +2121,7 @@ const AI_ANALYSIS_BLOCKED_TITLE = "AI analysis blocked.";
 const STEP_BLOCKED_TITLE = "This step is blocked.";
 const ADD_FILES_FOR_STEP_REASON = "Add reference files before opening this step.";
 const ADD_FILES_FOR_ANALYSIS_REASON = "Add at least one reference file before starting analysis.";
-const REFERENCE_FILES_GONE_REASON = "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis.";
+const REFERENCE_FILES_GONE_REASON = "Reference files from this quote are unavailable in this browser. Upload the reference files again before starting analysis.";
 // The server knows no such analysis, and this page never heard that it had started: the sign-in ended first or the start
 // never got there, or, rarely, the server started again since and forgot it.
 const ANALYSIS_NOT_STARTED_MESSAGE = "The analysis did not start, or its result is no longer there. Press Re-Analyse to start it.";
@@ -2361,7 +2382,7 @@ function pictureLogoDataUrl(dataUrl = "") {
 
 // The analysis takes these types only (the server refuses others, such as GIF, when it starts).
 const ACCEPTED_REFERENCE_FILE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
-const ACCEPTED_REFERENCE_FILES_MESSAGE = "Add JPG, PNG, WebP or PDF files only.";
+const ACCEPTED_REFERENCE_FILES_MESSAGE = "Add JPG, PNG, WebP, PDF or 3D files (.blend, .fbx, .3ds, .obj, .glb, .zip) only.";
 
 // The last file that was not taken, as staff were told of it: an analysis that waited for its read does not start.
 let refusedFileMessage = "";
@@ -2378,10 +2399,15 @@ function refuseReferenceFiles(message, code) {
   showFileRefusal(message, code);
 }
 
+// The type of a chosen 3D file, "" for any other. Its ending says it: browsers name such files differently or not at all.
+function designFileType(file = {}) {
+  return DESIGN_FILE_TYPES.get(/\.([^.]+)$/.exec(String(file.name || "").toLowerCase())?.[1]) || "";
+}
+
 function isAcceptedReferenceFile(file = {}) {
   const type = String(file.type || "").toLowerCase();
   const name = String(file.name || "").toLowerCase();
-  return ACCEPTED_REFERENCE_FILE_TYPES.has(type) || name.endsWith(".pdf");
+  return Boolean(designFileType(file)) || ACCEPTED_REFERENCE_FILE_TYPES.has(type) || name.endsWith(".pdf");
 }
 
 function referenceFileType(entry = {}) {
@@ -2482,12 +2508,29 @@ function isPdfReference(entry = {}) {
   return referenceFileType(entry) === "application/pdf";
 }
 
+// A file the quote lists that is a 3D file.
+function isDesignReference(entry = {}) {
+  return [...DESIGN_FILE_TYPES.values()].includes(referenceFileType(entry));
+}
+
 function referenceFileTypeLabel(entry = {}) {
+  if (isDesignReference(entry)) return "3D";
   return isPdfReference(entry) ? "PDF" : (entry.type || "image");
 }
 
 function referenceFileHasPayload(entry = {}) {
   return Boolean(String(entry?.data_url || "").trim());
+}
+
+// A 3D file the server said it holds for the quote (held). It never sends the contents back, so none are waited for or
+// missed: the file goes by its key, in a save as in an analysis.
+function isHeldDesign(entry = {}) {
+  return entry?.held === true && !referenceFileHasPayload(entry) && isDesignReference(entry);
+}
+
+// Nothing of this file is missing on this page.
+function referenceFileIsHere(entry = {}) {
+  return referenceFileHasPayload(entry) || isHeldDesign(entry);
 }
 
 function hasReferenceFilesForNavigation() {
@@ -2499,7 +2542,7 @@ function hasReferenceFilesForNavigation() {
 
 // Pictures on their way count: a job takes those the server holds by their key (#429).
 function hasReferenceFilesForAnalysis() {
-  return state.images.some(referenceFileHasPayload) || draftFileContents.picturesAreComing();
+  return state.images.some(referenceFileIsHere) || draftFileContents.picturesAreComing();
 }
 
 // Counts a PDF's pages from its own page tree, the number the server's PDF reader uses, so PDFs over the
@@ -2732,13 +2775,14 @@ async function referencePdfPages(images) {
 // What staff chose, read whole, with the fingerprint of its content. A read that never ends fails at the limit, so
 // nothing waits on it for good; what it gives later is not used.
 async function readChosenFile(file) {
+  const designType = designFileType(file);
   let timer = 0;
   try {
     const limit = new Promise((_resolve, reject) => {
       timer = window.setTimeout(() => reject(new Error("The file took too long to read.")), FILE_READ_MAX_MS);
     });
     const [dataUrl, arrayBuffer] = await Promise.race([limit, Promise.all([
-      fileToDataUrl(file),
+      fileToDataUrl(designType ? file.slice(0, file.size, designType) : file),
       typeof file.arrayBuffer === "function" ? file.arrayBuffer() : Promise.resolve(null),
     ])]);
     const contentFingerprint = arrayBuffer
@@ -2787,7 +2831,7 @@ function uniqueImageEntries(nextImages = [], existingImages = state.images) {
     unique.push(image);
   });
   // A file the quote names without its contents gets them from the same file chosen again.
-  if (duplicates.length && existingImages.some((image) => !image.data_url)) draftFileContents.takeChosen(duplicates);
+  if (duplicates.length && existingImages.some((image) => !referenceFileHasPayload(image))) draftFileContents.takeChosen(duplicates);
   return { unique, duplicateCount: duplicates.length };
 }
 
@@ -2851,7 +2895,17 @@ async function waitForDraftFileReads(loading, until = Infinity) {
   return unreadFileMessage;
 }
 
+// A quote has one 3D file. Whether this chosen one is left out without being read: another one of the same choice comes
+// first, or the quote lists one. Not when it may be the listed file itself: what it holds then says so.
+function isSecondDesign(file, files) {
+  if (!designFileType(file)) return false;
+  const listed = state.images.find(isDesignReference);
+  if (!listed) return files.find(designFileType) !== file;
+  return referenceFileHasPayload(listed) && !(listed.name === file.name && listed.size === file.size);
+}
+
 function referenceFileIsTooLarge(file) {
+  if (designFileType(file)) return file.size > MAX_DESIGN_FILE_MIB * 1024 * 1024;
   const limit = referenceFileType(file) === "application/pdf" ? MAX_REFERENCE_PDF_MIB : MAX_REFERENCE_IMAGE_MIB;
   return file.size > limit * 1024 * 1024;
 }
@@ -2870,10 +2924,14 @@ async function readImagesFromFiles(files) {
     return;
   }
   const withinSize = referenceFiles.filter((file) => !referenceFileIsTooLarge(file));
-  const toRead = withinSize.slice(0, MAX_REFERENCE_IMAGES);
+  const usable = withinSize.filter((file) => !isSecondDesign(file, withinSize));
+  const toRead = usable.slice(0, MAX_REFERENCE_IMAGES);
+  const tooLarge = referenceFiles.filter(referenceFileIsTooLarge);
   const add = () => addReferenceFiles(toRead, {
-    tooLarge: referenceFiles.length - withinSize.length,
-    tooMany: withinSize.length - toRead.length,
+    tooLarge: tooLarge.filter((file) => !designFileType(file)).length,
+    tooLargeDesign: tooLarge.filter(designFileType).length,
+    secondDesign: withinSize.length - usable.length,
+    tooMany: usable.length - toRead.length,
     wrongType: chosen.length > referenceFiles.length,
   });
   return toRead.length ? withReferenceFileRead(add) : add();
@@ -2888,7 +2946,10 @@ async function addReferenceFiles(files, leftOut) {
   // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
   const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
   // Nothing is waited for from here on: other files may have been added during the reads, so the free places count now.
-  const { unique, duplicateCount } = uniqueImageEntries(images);
+  const { unique: notListed, duplicateCount } = uniqueImageEntries(images);
+  const theDesign = [...state.images, ...notListed].find(isDesignReference);
+  const unique = notListed.filter((image) => image === theDesign || !isDesignReference(image));
+  const secondDesign = leftOut.secondDesign + notListed.length - unique.length;
   const added = unique.slice(0, imageCapacity());
   const overflowCount = unique.length - added.length + leftOut.tooMany;
   const unreadable = read.length - images.length;
@@ -2899,6 +2960,8 @@ async function addReferenceFiles(files, leftOut) {
   // Beside files that are taken, how many are not comes first: the sentence alone does not say that one was left out.
   const refused = (count, sentence, counted) => (count ? `${counted ? ` ${count} file${count === 1 ? "" : "s"} skipped.` : ""} ${sentence}` : "");
   const leftOutMessage = (counted) => overflowMessage + refused(leftOut.tooLarge, `Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.`, counted)
+    + refused(leftOut.tooLargeDesign, `Choose a 3D file up to ${MAX_DESIGN_FILE_MIB} MiB.`, counted)
+    + refused(secondDesign, "A quote can have one 3D file. Remove the one listed before adding another.", counted)
     + refused(unreadable, unreadableMessage, counted) + (leftOut.wrongType ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "");
   const leftOutCode = leftOut.wrongType ? "UNSUPPORTED_MEDIA" : unreadable ? "FILE_UNREADABLE" : "UPLOAD_LIMIT_EXCEEDED";
   if (!images.length) {
@@ -4776,13 +4839,12 @@ function renderFiles() {
   }
   elements.fileList.innerHTML = state.images
     .map((image, index) => {
-      const hasPayload = referenceFileHasPayload(image);
-      const thumb = isPdfReference(image)
-        ? `<span class="file-thumb file-thumb-file" aria-hidden="true">PDF</span>`
-        : hasPayload
+      const thumb = isPdfReference(image) || isDesignReference(image)
+        ? `<span class="file-thumb file-thumb-file" aria-hidden="true">${referenceFileTypeLabel(image)}</span>`
+        : referenceFileHasPayload(image)
           ? `<img class="file-thumb" src="${escapeHtml(image.data_url)}" alt="">`
           : `<span class="file-thumb file-thumb-file" aria-hidden="true">IMG</span>`;
-      const payloadNotice = hasPayload || draftFileContents.picturesAreComing() ? "" : " - file unavailable";
+      const payloadNotice = referenceFileIsHere(image) || draftFileContents.picturesAreComing() ? "" : " - file unavailable";
       return `
         <div class="file-item">
           ${thumb}
@@ -6512,8 +6574,9 @@ function sessionFileRecordsFromImages(images = state.images) {
       ...sessionImageMetadata(image, index),
       file_role: "reference",
       data_url: String(image.data_url || "").trim(),
+      ...(isHeldDesign(image) ? { held: true } : {}),
     }))
-    .filter((record) => record.session_file_key && record.data_url);
+    .filter((record) => record.session_file_key && referenceFileIsHere(record));
 }
 
 function sessionFileRecordFromHeaderLogo(logo = state.headerLogo) {
@@ -6541,6 +6604,8 @@ function sessionFileRecordsFromDraft() {
 // The files the draft names (reference files and the header logo) whose content this page has not loaded (#209): the
 // browser's stores did not answer, lost them or could not take them. The server replaces a quote's files with any list a
 // save sends, so while one it may still hold is not loaded here, a save sends no list and the server keeps what it has.
+// A 3D file is the exception: the server never sends its contents, so once it said that it holds one (held), none are
+// missing and a list names the file by its key (#447).
 class DraftFileContents {
   // A save waits saveWaitMs for the server's files, then goes on without them. One read may take readLimitMs, so a large
   // quote on a slow connection still gets its files after the save that asked for them. Each read stopped at its limit
@@ -6567,14 +6632,19 @@ class DraftFileContents {
     this.following = null;
     // Why the last read gave no files, for the words staff see; null while a read has no answer yet.
     this.readFailure = null;
-    // The copy not saved yet, and the quote it was made from.
-    this.copy = { sessionId: "", sourceSessionId: "" };
+    // The copy not saved yet, the quote it was made from, and the 3D file the server said that quote holds.
+    this.copy = { sessionId: "", sourceSessionId: "", designs: [] };
   }
 
   // This quote is a copy of another and not saved yet: its first save names the source, so the server knows its files
-  // are ones a quote already holds and not new uploads.
-  noteCopy(sessionId, sourceSessionId) {
-    this.copy = { sessionId, sourceSessionId };
+  // are ones a quote already holds and not new uploads. files: the source's, as the server just gave them.
+  noteCopy(sessionId, sourceSessionId, files) {
+    this.copy = { sessionId, sourceSessionId, designs: files.filter(isHeldDesign) };
+  }
+
+  // A save was refused: the source may have lost its 3D file since, so a page with the contents sends those next.
+  noteRefusedSave() {
+    this.copy = { ...this.copy, designs: [] };
   }
 
   copySourceFor(sessionId) {
@@ -6596,7 +6666,7 @@ class DraftFileContents {
   }
 
   unloaded() {
-    return this.named().filter((file) => !referenceFileHasPayload(file));
+    return this.named().filter((file) => !referenceFileIsHere(file));
   }
 
   keyOf(file) {
@@ -6654,11 +6724,20 @@ class DraftFileContents {
   }
 
   // The list a save sends: the page's files, and the server's own logo while the page's has no content anywhere, so a
-  // logo replaced on another computer, which alone has the new one, does not leave the quote without any.
+  // logo replaced on another computer, which alone has the new one, does not leave the quote without any. A 3D file the
+  // server said it holds goes by its key: up to 128 MiB are sent once, not with every logo or picture changed after it, nor
+  // with a copy's first save.
   listToSend(files) {
-    const { sessionId, logo } = this.server;
-    return logo && sessionId === safeQuoteSessionId(state.quoteSessionId || "") && state.headerLogo && !referenceFileHasPayload(state.headerLogo)
-      ? [...files, logo] : files;
+    const { sessionId, logo, said } = this.server;
+    if (sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return files;
+    const list = this.designsByKey(files, said ? this.server.files : this.copySourceFor(sessionId) ? this.copy.designs : []);
+    return logo && state.headerLogo && !referenceFileHasPayload(state.headerLogo) ? [...list, logo] : list;
+  }
+
+  // These files with the 3D file by its key where it is among those held.
+  designsByKey(files, held) {
+    return files.map((file) => (referenceFileHasPayload(file) && isDesignReference(file) && held.some((one) => this.isSameFile(file, one))
+      ? { ...file, data_url: "", held: true } : file));
   }
 
   // True while a save must send no file list. A quote never saved has no files on the server to keep, and neither has a
@@ -6677,16 +6756,16 @@ class DraftFileContents {
   // neither of them has the content of cannot be sent, so it is not a change.
   listIsOwed() {
     const { files } = this.server;
-    const wanted = this.namedRecords().filter((file) => referenceFileHasPayload(file) || (files || []).some((held) => this.keyOf(held) === this.keyOf(file)));
+    const wanted = this.namedRecords().filter((file) => referenceFileIsHere(file) || (files || []).some((held) => this.keyOf(held) === this.keyOf(file)));
     return !this.serverHolds(state.quoteSessionId, this.listToSend(wanted));
   }
 
   // Gives the unloaded files their content from these; the page shows them and its next save sends them. A file is found
-  // by its key, or by its content under a key the page does not name, as when staff took it out and added it again.
-  async load(files) {
-    const contents = (Array.isArray(files) ? files : []).filter(referenceFileHasPayload);
+  // by its key, or by its content under a key the page does not name, as when staff took it out and added it again. Of a
+  // 3D file the server's answer says only that it is held.
+  async load(files, unloaded = this.unloaded()) {
+    const contents = (Array.isArray(files) ? files : []).filter(referenceFileIsHere);
     const { keyOf } = this;
-    const unloaded = this.unloaded();
     const byKey = new Map(contents.map((file) => [keyOf(file), file]));
     const named = new Set(this.namedKeys());
     const unnamed = unloaded.every((file) => byKey.has(keyOf(file))) ? []
@@ -6695,7 +6774,7 @@ class DraftFileContents {
       .filter(([, content]) => content);
     if (!found.length) return;
     await Promise.all(found.map(async ([file, content]) => {
-      Object.assign(file, await ensureContentFingerprint({ ...file, data_url: content.data_url,
+      Object.assign(file, isHeldDesign(content) ? { held: true } : await ensureContentFingerprint({ ...file, data_url: content.data_url,
         content_fingerprint: content.content_fingerprint || file.content_fingerprint }));
     }));
     renderFiles();
@@ -6721,18 +6800,20 @@ class DraftFileContents {
     return true;
   }
 
-  // Every file of this saved quote with its content, or null when the answer does not hold them all: a save deletes what
-  // its list leaves out, so a cut-off answer or another page's never counts as the server's word.
+  // Every file of this saved quote with its content (a 3D file without, as the server holds it), or null when the answer
+  // does not hold them all: a save deletes what its list leaves out, so a cut-off answer or another page's never counts as
+  // the server's word.
   filesIn(session, sessionId) {
     const files = isPlainObject(session) && session.session_id === sessionId ? session.draft_files : null;
-    return Array.isArray(files) && files.every((file) => file?.session_file_key && referenceFileHasPayload(file)) ? files : null;
+    return Array.isArray(files) && files.every((file) => file?.session_file_key && referenceFileIsHere(file)) ? files : null;
   }
 
   // Whether a quote may open before its pictures: its draft names exactly the reference files the server lists, in their
   // order, each with the fingerprint of its content, so nothing the page compares or sends waits for the contents.
   picturesMayFollow(session) {
-    const pictures = Array.isArray(session?.draft_files) ? session.draft_files.filter((file) => !referenceFileHasPayload(file)) : [];
-    if (!pictures.length) return true;
+    const files = Array.isArray(session?.draft_files) ? session.draft_files : [];
+    if (files.every(referenceFileIsHere)) return true;
+    const pictures = files.filter((file) => !referenceFileHasPayload(file));
     const named = Array.isArray(session.draft_state?.images) ? session.draft_state.images : [];
     return pictures.length === named.length && new Set(pictures.map(this.keyOf)).size === pictures.length
       && named.every((image, index) => this.keyOf(image) && normalizedContentFingerprint(image.content_fingerprint) && this.isSameFile(image, pictures[index]));
@@ -6762,7 +6843,7 @@ class DraftFileContents {
 
   // Files staff chose that the quote names already: one whose contents are not here has them now.
   async takeChosen(files) {
-    await this.load(files);
+    await this.load(files, this.named().filter((file) => !referenceFileHasPayload(file)));
     this.sendHeldBack();
   }
 
@@ -6794,15 +6875,28 @@ class DraftFileContents {
   }
 
   // Asks the server for the saved quote's files when one is not loaded. False when it did not answer within readLimitMs;
-  // true with nothing loaded when it has no such quote.
-  async loadFromServer() {
+  // true with nothing loaded when it has no such quote. asksAnyway: also when nothing is missing here.
+  async loadFromServer({ asksAnyway = false } = {}) {
     const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
-    if (!sessionId || !this.unloaded().length) return true;
+    if (!sessionId || !(asksAnyway || this.unloaded().length)) return true;
     let timer = null;
     const late = new Promise((resolve) => { timer = window.setTimeout(resolve, this.readLimitMs, false); });
     const answered = await Promise.race([this.readServerFiles(sessionId).done, late]);
     window.clearTimeout(timer);
     return answered || (safeQuoteSessionId(state.quoteSessionId || "") === sessionId && !this.unloaded().length);
+  }
+
+  // The files for a copy of the open quote, those not loaded here read from the server; null when it did not answer. Whether
+  // the quote still holds its 3D file is asked now: another browser may have taken it out, or deleted the quote. One it
+  // holds goes by its key; one it lost is sent if its contents are here, else it is missing like a lost picture.
+  async filesForCopy() {
+    const designs = this.named().filter(isDesignReference);
+    const heldHere = designs.filter(isHeldDesign);
+    const before = this.server;
+    heldHere.forEach((file) => { file.held = false; });
+    const answered = await this.loadFromServer({ asksAnyway: designs.length > 0 });
+    if (!answered) heldHere.forEach((file) => { file.held = true; });
+    return answered ? this.designsByKey(sessionFileRecordsFromDraft(), this.server === before ? [] : this.server.files) : null;
   }
 
   // Before a save that would hold its list back: the server is asked for the files. With its answer the list can be
@@ -9663,7 +9757,8 @@ async function sayNewQuoteWasLeft(filesGone) {
 // store, and one that shuts in between has it nowhere (#390). The server may still have a saved quote's picture until it
 // said what it holds. A quote staff may only read says nothing: they cannot add the picture.
 function filesGoneFromQuote() {
-  const isGone = (image) => !referenceFileHasPayload(image) && (!state.quoteSessionDraftSaveStarted || draftFileContents.serverLacks(image));
+  const isGone = (image) => draftFileContents.serverLacks(image) ? !referenceFileHasPayload(image)
+    : !referenceFileIsHere(image) && !state.quoteSessionDraftSaveStarted;
   return !state.quoteViewOnly && state.images.some(isGone) ? [REFERENCE_FILES_GONE_REASON] : [];
 }
 
@@ -13742,7 +13837,7 @@ function buildPayload(options = {}) {
     ...(includeDraftContext && outputRowsAreTheLines() ? { line_item_places: outputRowPlaces() } : {}),
     ...(isPlainObject(state.originalAnalysisSnapshot?.pricing_analysis_seal) ? { pricing_analysis_seal: state.originalAnalysisSnapshot.pricing_analysis_seal } : {}),
     // What staff priced is not for the AI.
-    analysis_findings: currentAnalysisFindings().filter((finding) => !STAFF_PRICE_FINDINGS.has(finding.id)),
+    analysis_findings: currentAnalysisFindings().filter((finding) => !STAFF_PRICE_FINDINGS.has(finding.id) && finding.id !== DesignMeasurements.ID),
     blocking_clarification_questions: state.blockingClarificationQuestions,
     view_pdf: options.viewPdf === true,
     quote_text: {
@@ -17338,6 +17433,7 @@ function renderBasisLine(section, line, index) {
       </span>
       <span class="basis-line-text"${lineTitleAttribute}>
         ${basisLineTextHtml(line)}${basisPossibleMatchesHtml(section, line, index)}
+        ${DesignMeasurements.ofQuote().measured(line) ? "<small>Measured in the 3D file</small>" : ""}
         ${deferredPricing ? "<small>Price to be discussed</small>" : ""}
         ${catalogueQuantityItem ? `<small>Catalogue price ${escapeHtml(listPriceText(catalogueQuantityItem.price, catalogueQuantityItem.unit))}.</small>` : ""}
       </span>
@@ -17383,7 +17479,8 @@ function detectedBoothSizeText(dimensionLines = []) {
   const dimensions = state.boothDimensions || {};
   if (!dimensions.dimension_source || dimensions.dimension_source === "default") return "";
   const fromKnownDetails = dimensions.dimension_source === "staff";
-  const suffix = fromKnownDetails ? " (from Known details)" : "";
+  const fromDesign = !fromKnownDetails && DesignMeasurements.ofQuote().boothIs(dimensions);
+  const suffix = fromKnownDetails ? " (from Known details)" : fromDesign ? " (from the 3D file)" : "";
   const format = (value) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });
   const width = Number(dimensions.booth_width);
   const depth = Number(dimensions.booth_depth);
@@ -17393,8 +17490,8 @@ function detectedBoothSizeText(dimensionLines = []) {
     return `Booth size ${format(area)} sqm${suffix}`;
   }
   // The AI's own dimension line already states this footprint, so do not repeat it.
-  // A Known details size is always shown, so staff can see their size won.
-  const restated = !fromKnownDetails && dimensionLines.some((line) => [...String(line).matchAll(/(\d+(?:\.\d+)?)(?:\s*m)?\s*[x\u00d7]\s*(\d+(?:\.\d+)?)/gi)]
+  // A Known details size is always shown, so staff can see their size won, and so is one the 3D file measures.
+  const restated = !fromKnownDetails && !fromDesign && dimensionLines.some((line) => [...String(line).matchAll(/(\d+(?:\.\d+)?)(?:\s*m)?\s*[x\u00d7]\s*(\d+(?:\.\d+)?)/gi)]
     .some((match) => Number(match[1]) === width && Number(match[2]) === depth));
   if (restated) return "";
   return `Booth size ${format(width)}m x ${format(depth)}m (${format(Math.round(width * depth * 100) / 100)} sqm)${suffix}`;
@@ -17707,9 +17804,9 @@ function applyKnownDetailsSize(proposal) {
   state.quoteBasis = { ...state.quoteBasis, ...quoteBasisFromSections(sections) };
   applyStandardServiceRows(standardDecisions, new Map([...linesBefore].map(([id, line]) => [id, linesAfter.get(id) || line])));
   state.boothDimensions = normalizeBoothDimensions(applied.project);
-  // A size changes no price staff gave, so what the analysis said about those stays.
+  // A size changes no price staff gave, and nothing the 3D file measures, so what the analysis said about those stays.
   state.analysisFindings = [...knownDetailsPassedItemFindings(applied.analysis_findings || [], linesBefore, sections, proposal.passed_items),
-    ...staffPriceFindings(state.analysisFindings)];
+    ...DesignMeasurements.recordIn(state.analysisFindings), ...staffPriceFindings(state.analysisFindings)];
   const analysed = knownDetailsEntriesByKey(baseRows, knownDetailsRowKey);
   captureOriginalAnalysisSnapshot({
     ...applied, source: snapshot?.source, analysis_mode: snapshot?.analysis_mode, warnings: snapshot?.warnings,
@@ -20415,7 +20512,9 @@ async function askBlockingClarifications(data, quoteCommercialSnapshot, reason, 
   if (!Array.isArray(data.blocking_clarification_questions) || !data.blocking_clarification_questions.length) return false;
   state.lastAnalysisMode = analysisMode;
   clearAiFailureBanner();
-  openBlockingClarifications(data.blocking_clarification_questions, data.analysis_findings || state.analysisFindings || [], data.project || state.boothDimensions || {});
+  // What the 3D file measures belongs to the lines of the analysis before, which this one takes away.
+  const earlier = (state.analysisFindings || []).filter((finding) => finding?.id !== DesignMeasurements.ID);
+  openBlockingClarifications(data.blocking_clarification_questions, data.analysis_findings || earlier, data.project || state.boothDimensions || {});
   restoreQuoteCommercialOverrideSnapshot(quoteCommercialSnapshot, { reason });
   await saveQuoteSessionDraftState({ quoteGenerated: false });
   return true;
@@ -20445,6 +20544,138 @@ function duplicateLinesNote(lines) {
     + "If they are separate items, keep them and say where each one stands.";
 }
 
+// What the analysis measured in the quote's 3D file (server.py `design_model`, #447). The quote keeps it as one finding
+// without words: the mark on a line, the booth size and every note are worked out here from the lines as they read now, so
+// they follow a typed quantity, an X, Reset Draft and Known details size, and come back with the quote.
+class DesignMeasurements {
+  static ID = "design-model"; // model_intake.py DESIGN_RECORD_ID
+  static PARTS_NAMED = 10;
+
+  static recordOf(answer) {
+    if (!isPlainObject(answer)) return [];
+    const { sizes_used, booth, notes, lines, parts_without_line } = answer;
+    return [{ id: DesignMeasurements.ID, text: "", sizes_used, booth, notes, lines, parts_without_line }];
+  }
+
+  static recordIn(findings) {
+    return (Array.isArray(findings) ? findings : []).filter((finding) => finding?.id === DesignMeasurements.ID);
+  }
+
+  static ofQuote() {
+    return new DesignMeasurements(DesignMeasurements.recordIn(state.analysisFindings)[0]);
+  }
+
+  static number(value) {
+    return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+
+  // Sizes the server calls the same too (model_intake.py `_close`): within 5 cm or 5 in 100.
+  static close(left, right, metres = 1) {
+    return Math.abs(left - right) * metres <= Math.max(0.05, 0.05 * Math.max(left, right) * metres);
+  }
+
+  // So near that only the rounding differs.
+  static same(left, right) {
+    return Math.abs(left - right) <= 0.01 * right;
+  }
+
+  constructor(record) {
+    const given = (list) => (Array.isArray(list) ? list.filter(isPlainObject) : []);
+    const booth = [record?.booth?.width, record?.booth?.depth];
+    this.booth = booth.every((side) => Number.isFinite(side) && side > 0) ? booth : null;
+    this.lines = new Map(given(record?.lines).map((entry) => [String(entry.line_id || ""), entry]));
+    this.notes = given(record?.notes).map((note) => String(note.text || "").trim()).filter(Boolean);
+    this.partsLeft = given(record?.parts_without_line?.parts);
+    this.partsLeftTotal = Number(record?.parts_without_line?.total) || 0;
+  }
+
+  entryOf(line) {
+    return this.lines.get(String(line.id || "")) || this.lines.get(String(line.source_line_item_id || ""));
+  }
+
+  // What the line's parts measure in the unit it has now, and its quantity. Null when the two cannot be compared.
+  compared(line) {
+    const entry = this.entryOf(line);
+    const unit = normalizeUnit(line.unit || "");
+    const values = (Array.isArray(entry?.measured) ? entry.measured : []).filter((value) => Number.isFinite(value) && value > 0);
+    const quantity = numberOrNull(line.quantity);
+    if (entry?.parts !== "all" || !values.length || !unit || normalizeUnit(entry.unit || "") !== unit || !(quantity > 0)) return null;
+    return { isSize: entry.basis === "size", unit, values, quantity };
+  }
+
+  measured(line) {
+    const found = this.compared(line);
+    return Boolean(found?.isSize) && !basisQuantityIsEstimate(line) && found.values.some((value) => DesignMeasurements.same(found.quantity, value));
+  }
+
+  // The booth size the quote goes by, the app's own default too: [width, depth], or [area] when it knows no sides.
+  static sizeOf(dimensions = {}) {
+    if (!dimensions.dimension_source) return null;
+    const sides = [Number(dimensions.booth_width), Number(dimensions.booth_depth)];
+    if (sides.every((side) => side > 0)) return sides;
+    const area = Number(dimensions.booth_area_sqm);
+    return area > 0 ? [area] : null;
+  }
+
+  // Whether the 3D file's booth is the quote's, whichever side faces the front.
+  boothMatches(dimensions, alike) {
+    const size = DesignMeasurements.sizeOf(dimensions);
+    if (!size || !this.booth) return null;
+    const [width, depth] = this.booth;
+    return size.length === 1 ? alike(size[0], width * depth)
+      : [[width, depth], [depth, width]].some((sides) => sides.every((side, index) => alike(size[index], side)));
+  }
+
+  boothIs(dimensions) {
+    return this.boothMatches(dimensions, DesignMeasurements.same) === true;
+  }
+
+  boothNote(dimensions = state.boothDimensions) {
+    if (this.boothMatches(dimensions, DesignMeasurements.close) !== false) return "";
+    const words = (size) => (size.length === 1 ? `${DesignMeasurements.number(size[0])} sqm` : size.map((side) => `${DesignMeasurements.number(side)}m`).join(" x "));
+    return `The booth size here is ${words(DesignMeasurements.sizeOf(dimensions))}, but the 3D file measures ${words(this.booth)}. Check which is right.`;
+  }
+
+  lineNote(line, sectionTitle) {
+    const entry = this.entryOf(line);
+    if (!entry || normalizeBasisTag(line.tag) === "Exclude") return "";
+    const words = String(line.text || "").replace(/\s+/g, " ").trim();
+    const name = `"${words.length > 120 ? `${words.slice(0, 117).trimEnd()}...` : words}"${sectionTitle ? ` (${sectionTitle})` : ""}`;
+    if (entry.parts !== "all") return `${name} names a part that is not in the 3D file. Check that it belongs in the quote.`;
+    const found = this.compared(line);
+    if (!found) return "";
+    const { isSize, unit, values, quantity } = found;
+    const numbers = values.map(DesignMeasurements.number);
+    const sizes = numbers.length > 1 ? `${numbers.slice(0, -1).join(", ")} or ${numbers.at(-1)} ${unit}, depending on the side` : `${numbers[0]} ${unit}`;
+    if (basisQuantityIsEstimate(line)) return `${name} is marked Est., but the 3D file ${isSize ? `measures ${sizes}` : `has ${numbers[0]} ${unit}`}. Check it.`;
+    const has = `${name} has ${DesignMeasurements.number(quantity)} ${unit}, but the 3D file`;
+    if (!isSize) return values.includes(quantity) ? "" : `${has} has ${numbers[0]}. Check it.`;
+    const metres = { cm: 0.01, mm: 0.001 }[unit.toLowerCase()] || 1;
+    return values.some((value) => DesignMeasurements.close(quantity, value, metres)) ? "" : `${has} measures ${sizes}. Check it.`;
+  }
+
+  partsNote() {
+    const total = this.partsLeftTotal;
+    const names = this.partsLeft.map(({ type, label }) => [type, label].map((name) => String(name || "").trim()).filter(Boolean).join(", "))
+      .filter(Boolean).slice(0, DesignMeasurements.PARTS_NAMED);
+    if (!total) return "";
+    const more = total - names.length;
+    const named = names.length ? `: ${names.join("; ")}${more > 0 ? `; and ${more} more` : ""}` : "";
+    return total === 1 ? `One part of the 3D file has no line from the analysis${named}. Check whether it should be quoted.`
+      : `${total} parts of the 3D file have no line from the analysis${named}. Check whether they should be quoted.`;
+  }
+
+  findings() {
+    const notes = [
+      this.boothNote(),
+      ...(state.quoteBasisSections || []).flatMap((section) => (section.lines || []).map((line) => this.lineNote(line, section.title))),
+      this.partsNote(),
+      this.notes.length ? `About the 3D file: ${this.notes.join(" ")}` : "",
+    ];
+    return notes.filter(Boolean).map((text) => ({ id: DesignMeasurements.ID, text }));
+  }
+}
+
 // The findings as they read now. A duplicate note is kept as the ids of its lines only and worded here, so it follows
 // every change to them (X and back, quantity, Re, a chosen match, Known details size, Reset) and goes when they differ.
 function currentAnalysisFindings() {
@@ -20453,6 +20684,7 @@ function currentAnalysisFindings() {
   return (Array.isArray(state.analysisFindings) ? state.analysisFindings : []).flatMap((finding) => (
     // A note that asks for a line's size goes once staff typed it, or left the line out.
     finding?.asked_line_id ? (asks(finding.asked_line_id) ? [finding] : [])
+    : finding?.id === DesignMeasurements.ID ? new DesignMeasurements(finding).findings()
     : Array.isArray(finding?.line_ids)
       ? duplicateLineGroups(finding.line_ids).map((lines) => ({ ...finding, text: duplicateLinesNote(lines) }))
       : [finding]));
@@ -21792,7 +22024,10 @@ async function saveCurrentQuoteSession(options = {}) {
       && session.session_id === payload.session_id && safeQuoteSessionId(session.session_id)
       && validQuoteDraftVersion(session.draft_version) && validPricingLedgerReceipt(session.pricing_ledger)
       && unchangedDraftLedgerMatches(session, expectedVersion));
-    if (!validAcknowledgement) return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
+    if (!validAcknowledgement) {
+      draftFileContents.noteRefusedSave();
+      return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
+    }
     state.quoteSessionLoadError = "";
     quoteSaveConflict.tooLongSaid = "";
     refusedQuoteSave.clear();
@@ -22035,7 +22270,7 @@ function quoteSessionDraftSynchronizationFailureMessage(failure = null) {
     message = `Quote could not be saved. ${failure.limit_message}`;
     if (failure.quote_too_long && quoteSaveConflict.onlyOnThisPage) message += " It is also too long for this browser to keep: refreshing or closing this page loses it.";
   } else if (failure?.status === 413) {
-    message = "Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files, or split a very long quote into two, and try again.";
+    message = "Quote could not be saved because the request is too large. Reference files can be up to 48 MiB each, a 3D file up to 128 MiB, with up to 128 MiB in total and 96 pages across PDFs. Reduce reference files, or split a very long quote into two, and try again.";
   } else if (failure?.status === 429) {
     message = "Quote could not be saved because there were too many requests. Wait a moment and try again.";
   }
@@ -23264,7 +23499,7 @@ function dashboardDraftPayloadIsReferenceFile(record = {}, draftState = {}) {
 function mergeDashboardDraftImagesWithAvailablePayloads(draftState = {}, availableImages = []) {
   const draftImages = Array.isArray(draftState?.images) ? draftState.images.slice(0, MAX_REFERENCE_IMAGES) : [];
   const payloadImages = (Array.isArray(availableImages) ? availableImages : [])
-    .filter((image) => String(image?.data_url || "").trim() && dashboardDraftPayloadIsReferenceFile(image, draftState))
+    .filter((image) => referenceFileIsHere(image) && dashboardDraftPayloadIsReferenceFile(image, draftState))
     .slice(0, MAX_REFERENCE_IMAGES)
     .map((image) => ({
       ...image,
@@ -23301,13 +23536,13 @@ function mergeDashboardDraftImagesWithAvailablePayloads(draftState = {}, availab
         && !draftImages.some((other) => other !== image && dashboardDraftImagePayloadMatches(candidate, other)));
     }
     const payloadImage = payloadIndex >= 0 ? payloadImages[payloadIndex] : null;
-    const dataUrl = String(payloadImage?.data_url || "").trim();
-    if (!dataUrl) return image;
+    if (!payloadImage) return image;
     usedPayloadIndexes.add(payloadIndex);
     const size = Number.isFinite(Number(image?.size)) ? Number(image.size) : Number(payloadImage?.size);
     return {
       ...image,
-      data_url: dataUrl,
+      data_url: String(payloadImage.data_url || "").trim(),
+      ...(isHeldDesign(payloadImage) ? { held: true } : {}),
       type: image?.type || payloadImage?.type || referenceFileType(payloadImage),
       size: Number.isFinite(size) ? size : 0,
       content_fingerprint: normalizedContentFingerprint(image?.content_fingerprint || payloadImage?.content_fingerprint),
@@ -23895,7 +24130,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   if (!restored) return { error: withErrorCode("This quote session was saved with an incompatible draft format.", "STATE_CONFLICT") };
   // Its lines are its source's, so they keep the amounts the source was saved with.
   state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
-  draftFileContents.noteCopy(targetSessionId, sourceSessionId);
+  draftFileContents.noteCopy(targetSessionId, sourceSessionId, draftFiles);
   await draftFileContents.load(draftFiles);
   // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:
   // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
@@ -25366,12 +25601,14 @@ const JOB_ASKED_OFTEN_MS = 15000;
 const JOB_WAIT_AT_FIRST_MS = 250;
 const JOB_WAIT_MS = 900;
 
-async function pollJob(jobId) {
+// onRunning: called with every answer that says the job still runs.
+async function pollJob(jobId, onRunning = () => {}) {
   const startedAt = Date.now();
   while (jobId) {
     const answer = await readJob(jobId);
     if (!answer.ok) return answer;
     if (FINAL_JOB_STATUSES.has(answer.data.status)) return answer;
+    onRunning(answer);
     await delay(Date.now() - startedAt < JOB_ASKED_OFTEN_MS ? JOB_WAIT_AT_FIRST_MS : JOB_WAIT_MS);
   }
   return { ok: false, data: { status: "failed", errors: genericFailureMessages() } };
@@ -25633,6 +25870,7 @@ async function handleDraftBasis(options = {}) {
     includeDraftContext: hasFeedback,
     finalAfterClarifications: options.finalAfterClarifications === true,
     inputSignature: analysisInputSignature(analysisMode),
+    ...(state.images.some(isDesignReference) ? { readsDesign: true } : {}),
   });
   const typedTaxToCheck = takePricingReferenceTaxToGoOn();
   state.activeJob = operation;
@@ -25705,7 +25943,7 @@ async function handleDraftBasis(options = {}) {
   saveSessionState();
 
   const startedJob = state.activeJob;
-  const polled = await pollJob(startedJob.id);
+  const polled = await pollJob(startedJob.id, sayAnalysisStage(runningMessage));
   await completeDraftJob(startedJob, polled, quoteCommercialSnapshot);
 }
 
@@ -25804,7 +26042,7 @@ async function completeDraftJob(job, polled, quoteCommercialSnapshot) {
   if (!reads(() => {
     state.blockingClarificationQuestions = [];
     state.clarificationFileSignature = "";
-    state.analysisFindings = data.analysis_findings || [];
+    state.analysisFindings = [...(data.analysis_findings || []), ...DesignMeasurements.recordOf(data.design_model)];
     applyAnalysedDraft(data);
     state.boothDimensions = normalizeBoothDimensions(data.project || state.boothDimensions);
     state.knownDetailsSize = { proposal: normalizeKnownDetailsSizeProposal(data.known_details_size_proposal), decision: state.knownDetailsSize?.decision || null };
@@ -27007,7 +27245,7 @@ async function resumeSavedJob() {
     const resumedJob = state.activeJob || activeJob;
     if (sending) showAiRunningBanner(ANALYSIS_WAIT_ESTIMATE, activeJobStartedAt(resumedJob));
 
-    const polled = await pollJob(resumedJob.id);
+    const polled = await pollJob(resumedJob.id, sayAnalysisStage(ANALYSIS_WAIT_ESTIMATE));
     await completeDraftJob(resumedJob, polled, quoteCommercialSnapshot);
     return;
   }
@@ -27448,8 +27686,8 @@ function updateSidePanelNav() {
   elements.analyseAgainButton.title = busy
     ? appBusyTitle()
     : canReanalyseBasis
-      ? "Re-analyse the quote basis using the uploaded reference images."
-      : "Images from this saved quote are unavailable in this browser. Upload the reference images again before re-analysing.";
+      ? "Re-analyse the quote basis using the uploaded reference files."
+      : "Files from this saved quote are unavailable in this browser. Upload the reference files again before re-analysing.";
   elements.analyseAgainButton.setAttribute?.("aria-disabled", String(elements.analyseAgainButton.disabled));
   elements.resetQuoteBasisButton.disabled = busy || !state.originalAnalysisSnapshot;
   elements.resetOutputButton.disabled = busy || !state.originalOutputRows.length;
@@ -28471,10 +28709,9 @@ class QuoteSaveConflict {
     let filesMissing = 0;
     try {
       // Files this page names but could not load come from the saved quote; without its answer the copy would lack them.
-      const filesKnown = await draftFileContents.loadFromServer();
+      const draftFiles = await draftFileContents.filesForCopy();
       if (!isCurrent()) return false;
-      if (filesKnown) {
-        const draftFiles = sessionFileRecordsFromDraft();
+      if (draftFiles) {
         await persistSessionFiles(draftFiles).catch(() => {});
         let draftState = { ...currentQuoteSessionDraftState(), activeSidePanel: state.activeSidePanel };
         draftState = mergeDashboardDraftImagesWithAvailablePayloads(draftState, draftFiles);
