@@ -290,7 +290,15 @@ WALL = "Feature wall 4m W x 3m H with laminate finish"
 SPOT = "[ nos. 10W LED Spotlight ] - Ceiling spotlights over the counter."
 STOOL = "[ White Backless Reception Stool ] - White backless reception stools, arranged two at each reception counter."
 NEW_DOOR = "White flush hinged door with digital keypad lock for the utility store."
-UNUSABLE_REPLY_MESSAGE = "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it."
+# What Re says for each rule that refuses an answer (owner, INT-SQAG-202612310015 and -0016), and for any other fault of it.
+RE_SAYS = {
+    "note_size_unconfirmed": 'Sorry, I am not sure what the quantity should be. Could you please say that another way? For a new quantity, just tell me like this: "make it 12", or type it on the line yourself.',
+    "number_unstated": "Sorry, I am not sure about a number there. Could you please tell me the change again, with the number in figures?",
+    "unchanged": "Sorry, that would leave the line just as it is. Could you please tell me what should be different?",
+    "text_empty": "Sorry, I was left with no words for the line. Could you please tell me how it should read?",
+    "text_too_long": "Sorry, my new wording was too long for one line. Could you please ask for something shorter?",
+}
+RE_SAYS_OTHERWISE = "Sorry, something went wrong on my side. Could you please send that again?"
 TOO_LONG = "Please keep the message to 1,000 characters or fewer."
 STALE = "This line has changed since it was selected. Close Re, open it again on the line and resend."
 
@@ -403,6 +411,22 @@ class ReviseRouteFixture:
                                  **chat}
         return payload
 
+    def assert_re_asks_again(self, job, logs, rule, says=None):
+        """The refused answer is a reply in the chat that says what is wrong, with one reference and one log entry, and
+        no proposal. The log has the rule and none of the words."""
+        self.assertEqual(job["status"], "completed", job)
+        reference = job["result"].get("error_reference")
+        self.assertRegex(str(reference), r"^ERR-[0-9A-F]{8}$")
+        self.assertEqual(job["result"], {
+            "status": "answered", "type": "clarification", "source": "openrouter", "ai_used": True,
+            "question": f"{says or RE_SAYS.get(rule, RE_SAYS_OTHERWISE)} Reference: {reference}.",
+            "error_reference": reference, "failure_code": "basis_chat_reply_unusable"})
+        [(event, details)] = [entry for entry in logs if entry[0].startswith("basis_chat_")]
+        self.assertEqual((event, details["error_reference"], details["failure_kind"]),
+                         ("basis_chat_failed", reference, "model_output_invalid"))
+        self.assertEqual(details.get("response_contract_reason"), rule)
+        self.assertNotIn("Sorry", json.dumps(logs, default=str))
+
     def run_job(self, payload, replies, *, auth_session=None, requested_job_id=None):
         model = self.existing.SYNTHETIC_DRAFT_CONFIG["OPENROUTER_BASIS_LINE_MODEL"]
         responses = [reply if isinstance(reply, BaseException) else json_response(model, reply) for reply in replies]
@@ -444,16 +468,8 @@ class ReviseLineRouteTest(ReviseRouteFixture, unittest.TestCase):
                 self.assertEqual(payload, before)
                 result = job["result"]
                 if "refused" in expected:
-                    self.assertEqual(job["status"], "failed")
-                    self.assertEqual(result["failure_code"], "basis_chat_reply_unusable")
-                    self.assertEqual(result["errors"], [f"{UNUSABLE_REPLY_MESSAGE} Reference: {job['error_reference']}."])
-                    self.assertNotIn("proposal", result)
-                    failures = [details for event, details in logs if event == "basis_chat_failed"]
-                    self.assertEqual(len(failures), 1)
-                    self.assertEqual(failures[0]["error_reference"], job["error_reference"])
-                    self.assertEqual(failures[0]["failure_kind"], "model_output_invalid")
-                    self.assertEqual(failures[0]["response_contract_reason"], expected["refused"])
-                    self.assertNotIn("Feature wall", json.dumps(failures, default=str))
+                    self.assert_re_asks_again(job, logs, expected["refused"])
+                    self.assertNotIn("Feature wall", json.dumps([entry for entry in logs if entry[0] == "basis_chat_failed"], default=str))
                     self.assert_line_request(bodies[0], message)
                     continue
                 self.assertEqual(job["status"], "completed")
@@ -535,19 +551,12 @@ class ReviseLineRouteTest(ReviseRouteFixture, unittest.TestCase):
         ):
             with self.subTest(case=name):
                 job, bodies, claims, logs = self.run_job(copy.deepcopy(payload), [reply])
-                self.assertEqual((job["status"], len(bodies), claims), ("failed", 1, 1))
-                reference = job["error_reference"]
-                self.assertEqual(job["result"]["errors"], [f"{UNUSABLE_REPLY_MESSAGE} Reference: {reference}."])
+                self.assertEqual((len(bodies), claims), (1, 1))
+                self.assert_re_asks_again(job, logs, rule)
                 attempts = [details for event, details in logs if event == "ai_call_attempt"]
                 self.assertEqual([details.get("status") for details in attempts], ["success"] if rule != "schema_shape" else ["failed"])
-                failures = [(event, details) for event, details in logs if event.startswith("basis_chat_")]
-                self.assertEqual(len(failures), 1, failures)
-                event, details = failures[0]
-                self.assertEqual(event, "basis_chat_failed")
-                self.assertEqual(details["error_reference"], reference)
-                self.assertEqual(details["failure_kind"], "model_output_invalid")
+                [details] = [details for event, details in logs if event == "basis_chat_failed"]
                 self.assertNotEqual(details["failure_boundary"], "provider")
-                self.assertEqual(details["response_contract_reason"], rule)
                 self.assertFalse([d for _e, d in logs if isinstance(d, dict) and d.get("failure_kind") == "provider_error"])
         job, _bodies, _claims, _logs = self.run_job(copy.deepcopy(payload), [proposal_reply(chair, quantity=30)])
         line = job["result"]["proposal"]["quote_basis_sections"][1]["lines"][0]

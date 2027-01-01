@@ -156,7 +156,7 @@ technical text) or **log only**. Every row now shows a code and a message.
 | Output | Download Excel or View PDF pressed while off | Unmapped (only rows to price were said) | NEEDS_INPUT, PRICING_REFERENCE_UNAVAILABLE, SCOPE_DENIED |
 | Quote Basis, any step after it | The quote is too long to save: after an analysis, at the change that made it too long, at a step tab, at Confirm, on Duplicate and after a refresh; and, when the browser has no room for it either, that a refresh loses it | Unmapped (the page stopped without a word) | NEEDS_INPUT |
 | Any step | Pricing review needed: the message says whether the pricing reference changed or is gone, and the steps to go on | Message only | PRICING_REFERENCE_UNAVAILABLE |
-| Revise basis line | AI failed, unusable reply, refused message, or its activity record would be refused | Message only | ANALYSIS_FAILED, NEEDS_INPUT, CAPACITY_UNAVAILABLE |
+| Revise basis line | AI failed, refused message, or its activity record would be refused. An answer Re cannot use is no error: Re says what is wrong in the chat, with a reference | Message only | ANALYSIS_FAILED, NEEDS_INPUT, CAPACITY_UNAVAILABLE |
 | Revise basis line | The reply's status could not be read, so the message is kept and may still be running: in the chat, or in the popup when the chat is closed | Message only (said as an unusable reply, and the message was dropped) | CONNECTION_LOST with no answer, else by answer or RESULT_NOT_READY |
 | Revise basis line | The quote is too long to save, so Re does not ask the AI: the change could not be kept | Unmapped (no answer, or "thinking" without end) | NEEDS_INPUT |
 | Quote Basis | Start Analysis or Re-Analyse on a quote too long to save: refused before the AI is asked, in the "Quote not saved" dialog; its Continue on this page lets staff shorten the quote | Message only (said as a failed analysis) | NEEDS_INPUT |
@@ -291,7 +291,6 @@ state beside a message that has its code, or a text whose code is added where it
 | `Some prices could not be confirmed. Reopen the saved quote and review those matches before trying again.` | 1 | Its code is added where it is shown |
 | `Template not saved.` | 1 | A title, step state or short label; the message beside it has the code |
 | `The ... column heading is too long.` | 1 | A field to correct, marked where it is |
-| `The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it.` | 1 | Its code is added where it is shown |
 | `The analysis result could not be read. It may still be running. Press Re-Analyse to check it again. This does not start a new analysis while the files and details stay the same.` | 1 | Its code is added where it is shown |
 | `The company profile was deleted or is not available. Choose another company profile, or save a new one, then try again.` | 1 | Its code is added where it is shown |
 | `The connection was interrupted, so this page cannot tell whether your last change was saved. Please try again.` | 1 | Its code is added where it is shown |

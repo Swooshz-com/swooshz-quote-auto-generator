@@ -33104,7 +33104,7 @@ const helperNames = [
 const ERROR_CODES = eval(source.match(/const ERROR_CODES = (new Set\(\[[\s\S]*?\]\));/)[1]);
 const GENERIC_FAILURE_MESSAGE = "Failed. Please try again. Contact support if this keeps happening.";
 eval(["FAILURE_REASON_MESSAGES", "FAILURE_CODE_MESSAGES", "JOB_GONE_MESSAGE"].map((name) => source.match(new RegExp(`^const ${name} = [^]*?;$`, "m"))[0].replace("const", "var")).join("\n"));
-const reTexts = source.match(/const BASIS_CHAT_REPLY_UNUSABLE_CODE[\s\S]*?\]\);/);
+const reTexts = source.match(/const BASIS_CHAT_CONTINUATION_REFUSED_MESSAGE[\s\S]*?\]\);/);
 assert.ok(reTexts, "fixed Re texts are declared");
 eval(reTexts[0] + "\n" + helperNames.map(extractFunction).join("\n"));
 
@@ -33157,12 +33157,6 @@ assert.strictEqual(
   "Failed. Please try again. Contact support if this keeps happening. Reference: ERR-1234ABCD. Code: ANALYSIS_FAILED."
 );
 assert.ok(!/AI basis chat|JSON|replacement line/i.test(friendlyError));
-// #430 R2: a reply the app could not use says so in plain words, with its reference.
-assert.strictEqual(
-  basisChatFriendlyError({ status: "failed", failure_code: "basis_chat_reply_unusable", error_reference: "ERR-1234ABCD",
-    errors: ["The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it. Reference: ERR-1234ABCD."] }),
-  "The AI reply could not be used, so the line was not changed. Please say the change another way. To change the quantity, you can also click it on the line and type it. Reference: ERR-1234ABCD. Code: ANALYSIS_FAILED."
-);
 // Only the server's fixed admission texts show; any other server text stays generic.
 assert.strictEqual(
   basisChatFriendlyError({ status: "blocked", errors: ["Please keep the message to 1,000 characters or fewer."] }),
@@ -33503,7 +33497,6 @@ assert.strictEqual(state.basisChat.proposal, null);
         self.assertIn('<textarea id="basisChatPrompt" rows="3" maxlength="1000"', html)
         # The page shows only these fixed server texts, so both copies must stay the same.
         for text in (webapp.REVISE_LINE_MESSAGE_EMPTY, webapp.REVISE_LINE_MESSAGE_TOO_LONG, webapp.REVISE_LINE_STALE_MESSAGE,
-                     webapp.BASIS_CHAT_REPLY_UNUSABLE_MESSAGE, webapp.BASIS_CHAT_REPLY_UNUSABLE_CODE,
                      webapp.REVISE_CONTINUATION_REFUSED_MESSAGE):
             self.assertIn(json.dumps(text), js)
         self.assertIn(f'maxlength="{webapp.REVISE_LINE_MESSAGE_MAX_CHARS}"', html)

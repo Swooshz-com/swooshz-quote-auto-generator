@@ -370,13 +370,13 @@ export class AppPage extends QuoteFlow {
   // What a line's quantity button says: a size with its unit, or Note.
   quantityLabel(line) { return this.#control(line, "[data-basis-quantity-edit]").innerText().then((words) => words.trim()); }
 
-  // Every open line ticked.
+  // Every open line ticked, one after another as staff do, with one wait for the save that takes them all.
   async tickAll() {
     for (let round = 0, line = await this.findLine("undecided"); line; line = await this.findLine("undecided")) {
       must((round += 1) < 150, "a line stays undecided however often it is ticked");
       await this.decide(line, true);
-      await this.idle();
     }
+    await this.idle();
   }
 
   // Every open line ticked, and every ticked line given a quantity, but one that says Note.
@@ -391,7 +391,7 @@ export class AppPage extends QuoteFlow {
   basisLine(id) { return this.page.locator(`#basisReviewSurface li[data-basis-key="${id}"]`); }
 
   // Re on this line: sends the message and waits for the AI. Returns the line as it is, the line as the AI proposes it, or
-  // null, and what the page said in place of a proposal: its kind, its code, and whether the AI's reply could not be used.
+  // null, and what the page said in place of a proposal: its kind, its code, and whether Re could not use the AI's reply: it then asks again, with a reference.
   async askRe(id, message) {
     const { page } = this;
     await this.basisLine(id).locator(".basis-line-tool").click();
@@ -407,7 +407,7 @@ export class AppPage extends QuoteFlow {
         return { text, tag: normalizeBasisTag(tag), quantity: basisQuantityText(quantity), unit: normalizeUnit(unit || "") };
       };
       return { now: lineIn(state.quoteBasisSections), proposed: proposal ? lineIn(proposal.quoteBasisSections) : null,
-        said: proposal ? null : { kind: notice.kind, code: notice.message.match(/Code: ([A-Z_]+)/)?.[1] ?? "", unusable: notice.message.startsWith(BASIS_CHAT_REPLY_UNUSABLE_MESSAGE) } };
+        said: proposal ? null : { kind: notice.kind, code: notice.message.match(/Code: ([A-Z_]+)/)?.[1] ?? "", unusable: notice.kind === "clarification" && notice.message.includes("Reference: ERR-") } };
     });
   }
 
