@@ -333,24 +333,29 @@ commit SHA of the same action, so Dependabot updates still pass).
   Every leg is planned at 720 seconds or less, because a slow runner takes up to
   1.3 times as long (`tests.test_ci_test_shard`): over that, add a leg;
   each `Validate app` work job has a 25-minute timeout.
-- Refresh the times: take the ten latest runs of `main` and its merge trains
-  whose legs all passed (a run with a leg over its budget is never green),
-  download their `python-test-report-N` artifacts, and write each file's slowest
-  `seconds` over those runs into `tests/test-times.json`, with the run ids in
-  `source`: a list in name order with one short entry a line, such as
-  `test_x: run 51722631000 at cae9ff4`, so that git joins two branches that each
-  record a time. A file measured again gets its entry replaced, not a second one.
+- Refresh the times: take two late runs of `main` whose legs all passed (a run with
+  a leg over its budget is never green), download their `python-test-report-N`
+  artifacts, and give each file the higher of its two `seconds` in
+  `tests/test-times.json`, with the two runs in `source`. Leave a time that is
+  within 10 s of the recorded one: it hardly changes a leg, and each line left alone
+  is one that cannot clash with an open branch. Look which open branches add a file
+  beside a line you change (`git merge-tree`), and change that line once the branch
+  is in.
   Never copy one run's numbers: the same file took 350 s in one run
   and 600 s in the next (`tests/test_runtime_privilege_contract.py`, before it got
   faster), and a plan made from a fast run puts a leg near its budget in a slow
   one. A file that was split or made faster takes its times only from runs since
-  then, named in `source`. A leg's planned
-  seconds are then what it takes when all its files are slow together. A file
-  that takes more than twice its recorded time plus 30 s fails the `Validate app`
-  check, which names the file and `tests/test-times.json`: record its new time
-  there. A new test file counts as recorded at 0 s in that check and is planned at
-  the median time, so one of up to 30 s runs without being measured and a slower
-  one needs its time from its first CI run.
+  then. A leg's planned
+  seconds are then what it takes when all its files are slow together.
+- Record one file's time: a file that takes more than twice its recorded time plus
+  30 s fails the `Validate app` check, which names the file and
+  `tests/test-times.json`. Give it its new time there: its own line, in name order,
+  and no note. `source` names runs only; where a single time comes from belongs in
+  the pull request. So git joins branches that each record a time
+  (`tests.test_ci_test_shard`), but for two new files with no recorded file between
+  their names: keep both lines. A new test file counts as recorded at 0 s in that
+  check and is planned at the median time, so one of up to 30 s runs without being
+  measured and a slower one needs its time from its first CI run.
 - The end-to-end quote flow runs in three legs: `scripts/e2e-quote-flow.mjs --shard N
   --of 3` deals the scenarios by each one's `seconds` (longest first into the
   lightest leg, then evened out by whole scenarios, `scripts/lib/scenario-legs.mjs`), counting the two other suites

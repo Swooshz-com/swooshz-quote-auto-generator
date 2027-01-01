@@ -95,23 +95,23 @@ class PlanTest(unittest.TestCase):
         self.assertLessEqual(set(data.seconds), tracked)
         self.assertLessEqual(set(data.file_budgets), tracked)
 
-    def test_the_note_on_the_times_is_a_list_in_name_order_with_one_entry_a_line(self):
-        """As one line of thousands of characters it clashed whenever two branches both recorded a time (25 Dec 2026)."""
+    def test_the_times_have_one_line_a_file_and_their_source_names_runs_only(self):
+        """A note for each file clashed whenever two branches both recorded a time (#390 rows 67 and 55)."""
         text = (ROOT / shard.DEFAULT_TIMES).read_text(encoding="utf-8")
         data = json.loads(text)
-        note = data["source"]
-        self.assertIsInstance(note, list)
         self.assertEqual(text, json.dumps(data, indent=1, ensure_ascii=False) + "\n", "not written with one entry a line")
-        # In name order two branches add in different places; at the end of the list they would always clash.
-        self.assertEqual(note, sorted(note))
         self.assertEqual(list(data["seconds"]), sorted(data["seconds"]))
-        self.assertLessEqual(max(map(len, note)), 250)
-        names = [entry.split(": ")[0] for entry in note]
-        self.assertEqual(len(names), len(set(names)), "a file whose time is measured again gets its entry replaced")
-        timed = {Path(path).stem for path in data["seconds"]}
-        self.assertEqual([name for name in names if name.startswith("test_") and name not in timed], [])
+        rule, *runs = data["source"]
+        self.assertNotIn("test_", rule)
+        self.assertEqual([entry for entry in runs if not re.fullmatch(r"run \d+ at [0-9a-f]{7,40}(, PR \d+)?", entry)], [],
+                         "a branch that records a time adds the file's own line and nothing here")
+        self.assertEqual(runs, sorted(set(runs)))
 
-    def test_git_joins_two_branches_that_each_record_a_time(self):
+    def test_git_joins_branches_that_record_times_anywhere_in_the_list(self):
+        """One branch adds a file at every other place in the list, the other at all the places between, so no two places clash.
+
+        Only two files for the very same place do, which no list with one line a file can avoid.
+        """
         repo = Path(tempfile.mkdtemp(prefix="sqag-times-"))
         self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
         times_file = repo / "times.json"
@@ -120,27 +120,27 @@ class PlanTest(unittest.TestCase):
             return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", *args],
                                   cwd=repo, check=check, capture_output=True, text=True)
 
-        def record(name):
+        def record(paths):
             data = json.loads(times_file.read_text(encoding="utf-8"))
-            data["seconds"] = dict(sorted({**data["seconds"], f"tests/{name}.py": 1.0}.items()))
-            data["source"] = sorted([*data["source"], f"{name}: its first CI run"])
+            data["seconds"] = dict(sorted({**data["seconds"], **dict.fromkeys(paths, 1.0)}.items()))
             times_file.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-            git("commit", "-qam", name)
+            git("commit", "-qam", "times")
 
         shutil.copyfile(ROOT / shard.DEFAULT_TIMES, times_file)
+        recorded = json.loads(times_file.read_text(encoding="utf-8"))
+        # A name that sorts straight after a recorded one; after the last, its line would get a comma too.
+        added = [f"{path}-new" for path in list(recorded["seconds"])[:-1]]
         git("init", "-q", "-b", "main")
         git("add", "times.json")
         git("commit", "-q", "-m", "times")
         git("checkout", "-q", "-b", "other")
-        record("test_basis_new")
+        record(added[::2])
         git("checkout", "-q", "main")
-        record("test_saved_changes_new")
+        record(added[1::2])
         merged = git("merge", "--no-edit", "other", check=False)
         self.assertEqual(merged.returncode, 0, merged.stdout[:300])
         joined = json.loads(times_file.read_text(encoding="utf-8"))
-        for name in ("test_basis_new", "test_saved_changes_new"):
-            self.assertIn(f"{name}: its first CI run", joined["source"])
-            self.assertEqual(joined["seconds"][f"tests/{name}.py"], 1.0)
+        self.assertEqual(joined, {**recorded, "seconds": {**recorded["seconds"], **dict.fromkeys(added, 1.0)}})
 
     def test_every_leg_is_planned_clear_of_its_limit(self):
         # A slow runner takes up to 1.3 x the usual time, so a leg planned near its limit fails with every test passing.
