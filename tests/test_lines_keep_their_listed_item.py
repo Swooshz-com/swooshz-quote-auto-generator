@@ -994,13 +994,14 @@ class LeftOpenTest(unittest.TestCase):
                             # Between the name and the denial stands only what the item is like.
                             "Gazebo, white, by others", "Gazebo, white, round, 3m x 3m, 2 nos, not included", "Gazebo white by others", "Gazebo 3.5m not required",
                             # Why it is not there, behind a mark (row 89).
-                            "Gazebo not included: client brings own", "Gazebo is not included\uff1aclient brings own", "Gazebo excluded: hall has one", "Gazebo not required\u2014see plan", "Gazebo by others\u2014see plan",
+                            "Gazebo not included: client brings own", "Gazebo is not included\uff1aclient brings own", "Gazebo excluded: hall has one", "Gazebo not required\u2014see plan", "Gazebo by others\u2014see plan", "Gazebo, by others: see plan",
                             "No gazebo\u2014open corner"),
                  # Something else is denied, or "no" counts.
                  ("Gazebo, no gazebo weights", "Gazebo, not in white", "Gazebo, not only a gazebo", "Gazebo, sides not included", "Gazebo with sides by others", "Gazebo, excluded sides",
                   "Gazebo (excluded: transport)", "[ nos gazebo ] - Excluded: delivery", "Gazebo - not included: sides", "Gazebo\uff08not required\uff1alighting\uff09",  # Behind the colon stands what is left out.
                   "Gazebo, cover for gazebo not included", "Gazebo weights not included", "Gazebo printed by others", "2 no gazebo", "No. gazebo",
                   "Gazebo, no sides needed", "Gazebo, sides not provided", "Gazebo, white sides by others", "Gazebo, installation by others", "Gazebo supplied with sides", "Gazebo needed by Friday",
+                  "Gazebo, not provided by hall", "Gazebo not supplied by others", "No gazebo provided by hall",  # So it is for the quote.
                   "Gazebo, white by others", "Gazebo, 3m by others",  # The phrase names what is by others.
                   "Gazebo, is not included: sides", "Gazebo, white, not included: sides")),
                 # A material may be work of its own, which others do.

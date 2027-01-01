@@ -181,7 +181,8 @@ RELATIONS_AND_RARER = re.compile(
     rf"{RELATIONS.pattern}|\b(?:towards?|within|outside|upon|atop|underneath|beneath|alongside|opposite|beyond|via|throughout|before|during|after)\b",
     re.IGNORECASE)
 # What a thing is where it is part of the quote, and what says that the thing named in front of it is not, or is somebody else's.
-SUPPLIED = "included|required|needed|provided|supplied"
+# What others do not provide ("not provided by hall") is for the quote.
+SUPPLIED = r"included|required|needed|(?:provided|supplied)(?!\s+by\b)"
 NOT_SUPPLIED = rf"(?P<left_out>not\s+(?:{SUPPLIED})|excluded)|(?:(?:provided|supplied)\s+)?by\s+others"
 # A mark between two phrases: a stop or a dash on its own.
 PHRASE_MARK = r"[,;:!?()\[\]]|\.(?:\s|$)|\s[-\u2013\u2014]\s"
