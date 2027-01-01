@@ -135,6 +135,71 @@ async function leavingNewQuotes() {
   }
 }
 
+// #209 row 114: a pricing reference picked on Upload that Next has not taken is saved nowhere.
+const SECOND_REFERENCE = "Synthetic Second Pricing";
+const picked = (page) => page.evaluate(() => elements.profileSelect.selectedOptions[0]?.textContent);
+const pickAnother = async (page) => {
+  await run.openPanel(page, "images");
+  await page.locator("#profileSelect").selectOption({ label: SECOND_REFERENCE });
+};
+
+async function pickedReferences() {
+  await run.addPricingReference(SECOND_REFERENCE);
+
+  await testCase("aPickOnASavedQuoteIsAskedAbout", async (page) => {
+    await cases.quoteReady(page);
+    const id = await page.evaluate(() => state.quoteSessionId);
+    await run.openPanel(page, "images");
+    const own = await picked(page);
+    await pickAnother(page);
+    const seen = [];
+    for (const button of [DASHBOARD, APP_NAME]) {
+      const asked = await leaveBy(page, button);
+      if (!asked) return { ok: false, detail: { button, asked, after: await work(page) } };
+      await page.keyboard.press("Escape");
+      seen.push({ asked: asks(asked, LAST_CHANGES, ""), view: (await work(page)).view, picked: await picked(page) });
+    }
+    const logout = new LogoutPage(page);
+    const atLogout = await logout.press();
+    if (atLogout.signedOut) return { ok: false, detail: { seen, atLogout } };
+    await logout.cancel();
+    const kept = await picked(page);
+    // The quote's own one chosen again: nothing is lost.
+    await page.locator("#profileSelect").selectOption({ label: own });
+    const putBack = await leaveBy(page, DASHBOARD);
+    await run.openDashboardQuote(page, id);
+    await pickAnother(page);
+    await leaveBy(page, DASHBOARD);
+    await leaveAnyway(page);
+    await run.openDashboardQuote(page, id);
+    await run.openPanel(page, "images");
+    const reopenedWith = await picked(page);
+    await pickAnother(page);
+    await logout.press();
+    await logout.anyway();
+    return { ok: own !== SECOND_REFERENCE && seen.every((each) => each.asked && each.view === "quote" && each.picked === SECOND_REFERENCE)
+      && logout.asks(atLogout, LAST_CHANGES) && !atLogout.reason && kept === SECOND_REFERENCE && !putBack && reopenedWith === own, detail: { own, seen, atLogout, kept, putBack, reopenedWith } };
+  });
+
+  // In a new quote that holds nothing else, nothing is lost with the pick; one with work is asked about once, as ever.
+  await testCase("aPickAloneInANewQuoteIsNotAskedAbout", async (page) => {
+    await newQuote(page);
+    await pickAnother(page);
+    const alone = await leaveBy(page, DASHBOARD);
+    await newQuoteWithWork(page);
+    await pickAnother(page);
+    const withWork = await leaveBy(page, DASHBOARD);
+    await page.keyboard.press("Escape");
+    const kept = await picked(page);
+    await leaveBy(page, DASHBOARD);
+    await leaveAnyway(page);
+    await newQuote(page);
+    await pickAnother(page);
+    const atLogout = await new LogoutPage(page).press();
+    return { ok: !alone && asks(withWork, LAST_CHANGES, NEW_QUOTE) && kept === SECOND_REFERENCE && atLogout.signedOut, detail: { alone, withWork, kept, atLogout } };
+  }, { expectedStarts: 0 });
+}
+
 // Waits in `page` until the browser says tab `id` is open, or is not; not at all where it cannot tell. waitForFunction would
 // take the promise itself for a yes.
 const tabIsOpen = (page, id, open = true) => page.evaluate(async ([tabId, wanted]) => {
@@ -996,7 +1061,7 @@ async function bell() {
   }, { expectedStarts: 0 });
 }
 
-const PARTS = { newQuotes: leavingNewQuotes, closedTabs, lostPictures, openTabs, copiedTabs, reMessages, settings: async () => { await settingsEdits(); await bell(); } };
+const PARTS = { newQuotes: async () => { await leavingNewQuotes(); await pickedReferences(); }, closedTabs, lostPictures, openTabs, copiedTabs, reMessages, settings: async () => { await settingsEdits(); await bell(); } };
 try {
   const part = PARTS[process.argv[2]];
   if (!part) throw new Error("no such part: " + process.argv[2]);

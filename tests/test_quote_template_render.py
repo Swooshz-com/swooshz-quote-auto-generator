@@ -5,6 +5,7 @@ rename, restyle or drop exactly what it says. All data here is synthetic.
 """
 import base64
 import copy
+import dataclasses
 import json
 import os
 import random
@@ -1264,6 +1265,9 @@ class PrintedRowFitTest(unittest.TestCase):
         qt.read_quote_template(wide("Calibri", 7))
 
 
+LONG_UNITS = ("kilowatt-hours", "administrators", "square-metres", "square metres", "roll-up banners")
+
+
 class TemplatePdfSmokeTest(unittest.TestCase):
     """LibreOffice prints both layouts on the expected pages with nothing pushed off the page."""
 
@@ -1278,7 +1282,7 @@ class TemplatePdfSmokeTest(unittest.TestCase):
 
         layouts = {
             "standard": (qt.load_standard_quote_template(), ["Estimate", "Total including GST", "We accept the quotation"]),
-            "custom": (custom_template(), ["Rate", "Subtotal", "We accept the quotation"]),
+            "custom": (custom_template(), ["Rate", "Subtotal", "We accept the quotation", *LONG_UNITS]),
             # A small font at the most rows the reader accepts for it (Calibri 9: 42 rows of 18.7 pt).
             "small font": (small_font_template(), ["Estimate", "Total including GST", "We accept the quotation"]),
             # A limit set by the exact digit width LibreOffice prints with (Arial 16: 85 rows of 18.7 pt).
@@ -1288,7 +1292,10 @@ class TemplatePdfSmokeTest(unittest.TestCase):
             with self.subTest(layout=name), tempfile.TemporaryDirectory() as tmp:
                 xlsx_path, pdf_path = Path(tmp) / "quotation.xlsx", Path(tmp) / "quotation.pdf"
                 count = 120 if name == "exact width" else 45
-                quote.write_template_quote_xlsx(definition, xlsx_path, synthetic_brief(), synthetic_lines(count, sections=9))
+                lines = synthetic_lines(count, sections=9)
+                if name == "custom":  # Its Unit column is narrow: each of these prints whole, in smaller type (#445).
+                    lines[:len(LONG_UNITS)] = [dataclasses.replace(line, unit=unit) for line, unit in zip(lines, LONG_UNITS)]
+                quote.write_template_quote_xlsx(definition, xlsx_path, synthetic_brief(), lines)
                 expected_pages = len(workbook_summary(xlsx_path)["row_breaks"]) + 1
                 self.assertGreater(expected_pages, 1)
                 self.assertEqual(quote.libreoffice_pdf_export(xlsx_path, pdf_path), "libreoffice_exported")

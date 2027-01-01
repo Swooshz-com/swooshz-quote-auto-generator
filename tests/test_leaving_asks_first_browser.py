@@ -1,9 +1,10 @@
-"""What staff made never goes away, or out of reach, without a word (#209 rows 86 to 88, #443 row 37), in a real browser.
+"""What staff made never goes away, or out of reach, without a word (#209 rows 86 to 88 and 114, #443 row 37), in a real browser.
 
-A new quote left by Back to Dashboard, the app's name or a closed tab, and one still open in a silent window; a picture the browser
-gave up storing, and a saved quote that lost one (#732 row 7, #390 row 61); a Re message typed but not sent; unsaved Settings
-prices at Logout, in this window or a silent one; the bell after Logout; a duplicated tab, and one brought back. Synthetic data and
-the mock AI only, no paid AI. For one part alone run `node scripts/playwright-leaving-asks-first.mjs <part>`.
+A new quote left by Back to Dashboard, the app's name or a closed tab, and one still open in a silent window; a pricing
+reference picked but not taken; a picture the browser gave up storing, and a saved quote that lost one (#732 row 7, #390 row
+61); a Re message typed but not sent; unsaved Settings prices at Logout, in this window or a silent one; the bell after Logout;
+a duplicated tab, and one brought back. Synthetic data and the mock AI only, no paid AI. For one part alone run
+`node scripts/playwright-leaving-asks-first.mjs <part>`.
 """
 import unittest
 
