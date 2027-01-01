@@ -107,7 +107,7 @@ def serve(storage: str) -> int:
     original_reader = webapp.read_dotenv_value
     webapp.read_dotenv_value = lambda name: 'ordinary-mock-only-no-network' if name == webapp.OPENROUTER_API_KEY_ENV_NAME else original_reader(name)
     webapp.request_openai_quote_basis = owner_mock_provider
-    # A scenario with a booth of its own ({parts, size}) has a 3D helper, which answers every 3D file with it. While these files
+    # A scenario with a booth of its own ({parts, size, seconds}) has a 3D helper, which answers every 3D file with it. While these files
     # are beside the scenario it keeps the file it has (and says so in it), or is not there.
     hold_reading, helper_gone = scenario_path.parent / 'hold-3d-reading', scenario_path.parent / '3d-helper-gone'
     if scenario_path.is_file() and json.loads(scenario_path.read_text(encoding='utf-8')).get('design'):
@@ -121,6 +121,7 @@ def serve(storage: str) -> int:
                     if time.monotonic() > limit: raise RuntimeError('the held 3D reading was never let go')
                     time.sleep(0.05)
             design = json.loads(scenario_path.read_text(encoding='utf-8'))['design']
+            time.sleep(design.get('seconds', 0))
             return stand_in_design_helper.converted(kind, stand_in_design_helper.booth(design['parts']), design['size'])
         stand_in_design_helper.use(webapp, owner_mock_helper)
     # A scenario may also answer the pricing import; the reply still passes the import contract.
