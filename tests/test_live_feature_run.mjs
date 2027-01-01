@@ -26,6 +26,7 @@ import { QuoteFlow } from "../scripts/lib/quote-flow-steps.mjs";
 import { CORE_STEPS, DELETE_STEPS, mustBeInThePdf, NotRun, PRICES as LIST_PRICES, SIGN_OUT_STEPS, SIGNED_IN_STEPS, SIGNED_OUT_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 import { StepView } from "../scripts/lib/live-run-view.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
+import { DesignFile, HELPER_DOWN, NOT_SWITCHED_ON, READING_STAGE, RunDesign } from "../scripts/lib/design-file.mjs";
 import { isPass, liveFeatureRun, parseArgs, RUN_FILES, whatIsLeft, withoutPrivate } from "../scripts/live-feature-run.mjs";
 import { UsageError } from "../scripts/rehearsal-check.mjs";
 
@@ -1165,6 +1166,11 @@ test("a line whose step leaves a part out or says nothing of what it saw is PART
     silent.record(made("QB-02"), "admin", { result: "PASS", saw });
     assert.deepEqual([lineOf(silent, "QB-02").result, lineOf(silent, "QB-02").steps[0].not_covered], ["PART", "a record of what was seen"], JSON.stringify(saw));
   }
+  // What this run's app did not let the step do counts for the line it names alone.
+  const here = await read();
+  assert.equal(here.record(made("UP-02 CU-01"), "admin", { ...passed, leftOut: { "UP-02": NOT_SWITCHED_ON } }), "PART");
+  assert.deepEqual([lineOf(here, "UP-02").result, lineOf(here, "UP-02").steps[0].not_covered, lineOf(here, "CU-01").result], ["PART", NOT_SWITCHED_ON, "PASS"]);
+  assert.ok(Checklist.table(here.results("")).includes(`not covered: ${NOT_SWITCHED_ON}`));
   // Neither the other role's pass nor the desktop's is this row's.
   assert.equal(lineOf(checklist, "XP-01", "S").result, "NOT RUN");
   checklist.record(made("SI-01"), "admin", passed);
@@ -1363,6 +1369,80 @@ test("an analysis that leaves one question is a fault, and no pass of the line t
   };
   assert.equal((await analysed(0)).questions, 0);
   await assert.rejects(analysed(1), { message: "the analysis stopped to ask: 1" });
+});
+
+// The 3D file of a run (#447): made up, and read by nothing here.
+const MINUTE = 60000;
+const BLEND = new DesignFile(Buffer.from("BLENDER-v300 made up"), 33 * MINUTE);
+const pageTaking = (accept) => ({ locator: () => ({ getAttribute: async () => accept }) });
+
+test("a 3D file is sent only to a page that takes one, in a release that names the helper; else the run says that it was not tested", async () => {
+  const [takes, no] = [pageTaking("image/png,.pdf,.blend,.glb"), pageTaking("image/png,.pdf")];
+  const leftOut = (given, page) => new RunDesign(given).leftOut(page);
+  assert.equal(await leftOut({ helperOn: true, file: BLEND }, takes), "");
+  for (const [given, page] of [[{ helperOn: true, file: BLEND }, no], [{ helperOn: false, file: BLEND }, takes], [{ helperOn: false, file: null }, no]]) {
+    assert.ok((await leftOut(given, page)).startsWith(NOT_SWITCHED_ON), JSON.stringify([given.helperOn, page === takes]));
+  }
+  assert.match(await leftOut({ helperOn: true, file: null }, takes), /^3D upload not tested: .*--design-file/);
+  // Only once it was sent may anything take as long as a 3D file.
+  const design = new RunDesign({ helperOn: true, file: BLEND });
+  assert.equal(design.readingMs, 0);
+  assert.ok(design.take().buffer.subarray(0, 7).equals(Buffer.from("BLENDER")));
+  assert.equal(design.readingMs, 33 * MINUTE);
+});
+
+test("the release's own settings say whether it has the 3D helper, and settings that cannot be read start no run", async () => {
+  const says = (settings) => new ReleaseFiles(root, { git: async (args) => {
+    assert.deepEqual(args, ["show", `${RELEASE}:deploy/internal/release-settings.json`]);
+    if (settings === null) throw new Error("not there");
+    return JSON.stringify(settings);
+  } }).helperIsOn(RELEASE);
+  assert.deepEqual([await says({ shared: { SQAG_BLENDER_HELPER_URL: "http://helper.test:8080" } }), await says({ shared: { SQAG_BLENDER_HELPER_URL: null } }), await says({ shared: {} })], [true, false, false]);
+  await assert.rejects(says(null), OkError);
+  assert.equal(await new ReleaseFiles(root).helperIsOn("HEAD"), true, "the settings' name for the helper has changed");
+});
+
+test("an analysis with a 3D file is waited for as long as the app may take, and must give the made-up booth its size; one without keeps its time", async () => {
+  const analysed = async (design, jobs) => {
+    let listener = null;
+    const limits = [];
+    const page = {
+      on: (_, listen) => { listener = listen; }, off: () => { listener = null; },
+      evaluate: async () => ({ step: "basis", failed: false, lines: 2, undecided: 2, questions: 0 }),
+      locator: () => ({ click: async () => { for (const body of jobs) listener?.({ url: () => `${BASE}/api/jobs/job-123456789012`, json: async () => body }); } }),
+      waitForFunction: async (_test, _given, { timeout }) => { limits.push(timeout); },
+    };
+    const seen = await AppPage.prototype.analyse.call({ page, idle: async () => {} }, design);
+    return { seen, limits };
+  };
+  const ends = (result) => [{ status: "running", stage: READING_STAGE }, { status: "running" }, { status: "completed", result }];
+  const booth = { width: 6, depth: 3 };
+  const plain = { lines: 2, undecided: 2, questions: 0 };
+  assert.deepEqual(await analysed(undefined, ends({})), { seen: plain, limits: [20 * MINUTE] });
+  assert.deepEqual(await analysed(BLEND, ends({ design_model: { sizes_used: true, booth } })), { seen: { ...plain, said_reading: true, booth }, limits: [53 * MINUTE] });
+  assert.equal((await analysed(BLEND, ends({ design_model: { sizes_used: true, booth } }).slice(1))).seen.said_reading, false);
+  await assert.rejects(analysed(BLEND, ends({})), /says no size of it/);
+  await assert.rejects(analysed(BLEND, ends({ design_model: { sizes_used: true, booth: { width: 3, depth: 6 } } })), /says 3 x 6 m/);
+  await assert.rejects(analysed(BLEND, [{ status: "failed", result: { limit_message: HELPER_DOWN } }]), /3D helper did not answer/);
+  // The step wants the sign too: without it nobody knows that the file ever reached the helper.
+  const first = (said_reading) => CORE_STEPS.find(({ lines }) => lines.includes("AN-03")).run({ have: { draft: OWN.quote, design: BLEND }, need: () => true },
+    { page: { locator: () => ({ click: async () => {}, waitFor: async () => {} }) }, analyse: async (design) => ({ ...plain, said_reading, given: design === BLEND }) });
+  assert.equal((await first(true)).given, true);
+  await assert.rejects(first(false), /never said that it was reading the 3D file/);
+});
+
+test("the cost of an analysis that still reads a 3D file is waited for that much longer; without one the ledger closes as before", async () => {
+  for (const [readingMs, usd, closed] of [[33 * MINUTE, 0.06, false], [0, 0.25, true]]) {
+    const run = await ready();
+    const { job_id: id } = job("draft");
+    run.app.jobs.set(id, "running");
+    let waited = 0;
+    run.ai.readingMs = () => readingMs;
+    run.ai.wait = async (ms) => { if ((waited += ms) === 30 * MINUTE) { run.app.jobs.set(id, "completed"); run.app.aiTotal = { status: "reported", display: "USD 0.06" }; } };
+    (await ask(run, "POST", "/api/jobs", job("draft", OWN.quote))).answered(202, {});
+    await run.ai.settle().catch(() => {});
+    assert.deepEqual([run.ledger.spentUsd, run.ledger.closed], [usd, closed], `${readingMs} ms`);
+  }
 });
 
 test("a PDF that nobody asked for, or a link that does not say whether there is one, is a fault", async (t) => {
@@ -1759,7 +1839,7 @@ test("a clean-up does not need the release's page file, and can never start a ru
 
 test("the command line: credentials and unknown arguments are refused, and nothing starts without an OK", async () => {
   const env = { SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD: "made-up-secret", SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL: mail("helper") };
-  for (const argv of [[], ["go"], ["run"], ["clean"], ["run", "--ok"], ["run", "--ok", "--steps"], ["run", "--run", "x"], ["run", "--ok", "x", "--force"], ["clean", "--run", "x", "--ok", "y"],
+  for (const argv of [[], ["go"], ["run"], ["clean"], ["run", "--ok"], ["run", "--ok", "--steps"], ["run", "--run", "x"], ["run", "--ok", "x", "--force"], ["run", "--ok", "x", "--design-file"], ["clean", "--run", "x", "--design-file", "y"], ["clean", "--run", "x", "--ok", "y"],
     ["run", "--ok", "x/made-up-secret"], ["run", "--ok", "x", "--steps", mail("helper")]]) {
     assert.throws(() => parseArgs(argv, env), UsageError, argv.join(" "));
   }
@@ -1802,7 +1882,7 @@ test("the sign-ins are out of the environment before gh, git, the steps file or 
     names.forEach((name, at) => { process.env[name] = at === 3 ? "" : `made-up-${at}@example.test`; });
     return liveFeatureRun(["run", "--ok", file, "--steps", steps, "--allow-loopback-http"], { logs: path.join(work, "env-logs"), ledgers, print: (text) => printed.push(text),
       readComment: async () => { when["gh reads the OK"] = left(); return { ...COMMENT, created_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"), body: line }; },
-      releaseFiles: { requireReviewed: async () => { when["git compares the files"] = left(); return "release"; }, appHash: async () => "x" },
+      releaseFiles: { requireReviewed: async () => { when["git compares the files"] = left(); return "release"; }, appHash: async () => "x", helperIsOn: async () => false },
       chromium: { launch: async () => { when["the browser starts"] = left(); throw new Error("no browser in this test"); } } });
   };
   try {
@@ -1836,7 +1916,7 @@ test("every script the run loads is read against the release before it starts", 
   };
   load("scripts/live-feature-run.mjs");
   // Files it uses without an import: tests/test_live_feature_run_app.mjs watches a whole run for any other.
-  const used = ["docs/internal-uat.md", "scripts/lib/live-run-booth.svg", "scripts/read_quote_files.py"];
+  const used = ["docs/internal-uat.md", "scripts/lib/live-run-booth.svg", "scripts/read_quote_files.py", "webapp/design_converter.py"];
   assert.deepEqual([...RUN_FILES].sort(), [...loaded, ...used].sort());
 });
 

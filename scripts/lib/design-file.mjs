@@ -58,6 +58,29 @@ export async function pageTakesDesigns(page) {
   return String(accept || "").toLowerCase().split(",").map((type) => type.trim()).includes(".blend");
 }
 
+// What a live feature run knows of 3D files. helperOn: the release's settings name the 3D helper. file: the made-up .blend the
+// run was given, or null.
+export class RunDesign {
+  #sent = false;
+
+  constructor({ helperOn = false, file = null } = {}) { Object.assign(this, { helperOn, file }); }
+
+  // Why this run sends this page no 3D file, or "". Its report says so beside the line, which is then no pass.
+  async leftOut(page) {
+    if (!await pageTakesDesigns(page)) return `${NOT_SWITCHED_ON} (the page takes no 3D file)`;
+    if (!this.helperOn) return `${NOT_SWITCHED_ON} (the release's settings name no 3D helper)`;
+    return this.file ? "" : "3D upload not tested: the run was given no 3D file (--design-file)";
+  }
+
+  take() {
+    this.#sent = true;
+    return this.file.fresh();
+  }
+
+  // How much longer than an analysis of pictures one of this run may take: nothing until it sent a 3D file.
+  get readingMs() { return this.#sent ? this.file.readingMs : 0; }
+}
+
 // What the app says it measured of the made-up booth, or an error when it is not that booth.
 export function measuredBooth(model) {
   const booth = model?.sizes_used === true ? model.booth : null;

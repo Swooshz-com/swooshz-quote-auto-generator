@@ -1,5 +1,6 @@
 // One signed-in person's page in a live feature run, with the small actions staff do on it.
 import { answerOf } from "./live-run-answer.mjs";
+import { HELPER_DOWN, measuredBooth, READING_STAGE } from "./design-file.mjs";
 import { QuoteFlow } from "./quote-flow-steps.mjs";
 
 export const ANALYSIS_MS = 20 * 60 * 1000;
@@ -257,18 +258,26 @@ export class AppPage extends QuoteFlow {
 
   // Analysis and Quote Basis
 
-  // Start Analysis is open: start it, and wait for the Quote Basis it gives.
-  async analyse() {
+  // Start Analysis is open: start it, and wait for the Quote Basis it gives. design: the 3D file among the quote's files, if
+  // it has one. The app may take that much longer, and must give the made-up booth its size.
+  async analyse(design = null) {
     const { page } = this;
+    const answers = [];
+    const listen = (response) => { if (new URL(response.url()).pathname.startsWith("/api/jobs/")) answers.push(response.json().catch(() => null)); };
+    if (design) page.on("response", listen);
     await page.evaluate(() => { window.liveRunSnapshot = state.originalAnalysisSnapshot; });
     await page.locator("#analysisConfirmStartButton").click();
     await page.waitForFunction(() => !state.isAnalysisRunning && !appIsBusy()
-      && ((state.originalAnalysisSnapshot && state.originalAnalysisSnapshot !== window.liveRunSnapshot) || !document.querySelector("#stepMessagePopup").hidden), null, { timeout: ANALYSIS_MS });
+      && ((state.originalAnalysisSnapshot && state.originalAnalysisSnapshot !== window.liveRunSnapshot) || !document.querySelector("#stepMessagePopup").hidden), null, { timeout: ANALYSIS_MS + (design?.readingMs ?? 0) });
+    if (design) page.off("response", listen);
     await this.idle();
     const seen = await page.evaluate(() => ({ step: state.activeSidePanel, failed: Boolean(state.aiFailed), lines: state.quoteBasisSections.flatMap((section) => section.lines || []).length,
       undecided: unresolvedConfirmLines().length, questions: (state.blockingClarificationQuestions || []).length }));
+    const said = (await Promise.all(answers)).filter(Boolean);
+    must(!said.some(({ result }) => result?.limit_message === HELPER_DOWN), "the app says that its 3D helper did not answer");
     must(seen.step === "basis" && !seen.failed && seen.lines > 0, "the analysis gave no Quote Basis", seen);
-    return { lines: seen.lines, undecided: seen.undecided, questions: seen.questions };
+    return { lines: seen.lines, undecided: seen.undecided, questions: seen.questions,
+      ...(design ? { said_reading: said.some(({ stage }) => stage === READING_STAGE), booth: measuredBooth(said.findLast(({ result }) => result)?.result.design_model) } : {}) };
   }
 
   // The first line like this, as [section id, index], or null.

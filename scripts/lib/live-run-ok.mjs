@@ -140,6 +140,12 @@ export class ReleaseFiles {
     return createHash("sha256").update(bytes).digest("hex");
   }
 
+  // Whether the settings the release runs with name its 3D helper.
+  async helperIsOn(release) {
+    const text = String(await this.#read(["show", `${release}:deploy/internal/release-settings.json`], "the release's settings"));
+    return Boolean(JSON.parse(text).shared?.SQAG_BLENDER_HELPER_URL);
+  }
+
   // A guard edited by hand until the run passes is the failure of 17 Dec 2026. Every file must be as it is in the
   // release, or every one as it is on main (a later fix that was reviewed and merged).
   async requireReviewed(release, files) {

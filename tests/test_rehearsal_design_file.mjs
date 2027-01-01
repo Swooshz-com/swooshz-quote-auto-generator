@@ -1,5 +1,5 @@
-// The rehearsal check's 3D case (scripts/rehearsal-check.mjs, profile design-file, #447) against the real app on this computer
-// with a stand-in 3D helper and AI (tests/design_file_harness.py). Made-up files only, nothing paid.
+// The release's own checks with a 3D file (#447), against the real app on this computer: the rehearsal check's 3D case
+// (scripts/rehearsal-check.mjs, profile design-file) and the 3D file of the live feature run (scripts/live-feature-run.mjs), with a stand-in 3D helper and AI (tests/design_file_harness.py). Made-up files only, nothing paid.
 // Run: node --test tests/test_rehearsal_design_file.mjs (CI: npm run playwright:rehearsal-check, a leg at a time).
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -12,7 +12,12 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { DesignFile, HELPER_DOWN, MADE_UP_BOOTH, MAX_DESIGN_BYTES, measuredBooth, NOT_SWITCHED_ON, READING_STAGE, readingMs } from "../scripts/lib/design-file.mjs";
+import { signIn } from "../scripts/internal-password-browser-test.mjs";
+import { CORE_STEPS, PRICES } from "../scripts/lib/live-run-steps.mjs";
 import { OperatorSteps } from "../scripts/lib/operator-step.mjs";
+import { chromium } from "playwright";
+import { ADMIN, ADMIN_ENV, outputOf, STAFF_ENV } from "./live_run_app.mjs";
+import { drive } from "./live_run_driver.mjs";
 import { analysisLimitMs, parseArgs, UsageError, waitForJob } from "../scripts/rehearsal-check.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -159,6 +164,35 @@ class App {
       failed: result?.steps.filter((entry) => entry.status === "fail").map((entry) => `${entry.name}: ${entry.error}`).join(" | ") || result?.error || stderr };
   }
 
+  // Signed in as the admin: saves the one price list a live feature run finds here, and the page file the app serves, which
+  // has the stand-in for a page that takes a .blend.
+  async readyForLiveRun() {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await signIn(page, this.origin, ADMIN.email, ADMIN.password);
+      const items = PRICES.map(([section, description, unit, cost, markup]) => ({ section, description, unit_hint: unit, internal_cost: cost, markup_multiplier: markup }));
+      const status = await page.evaluate((list) => fetch("/api/settings/pricing-references", { method: "POST", body: JSON.stringify(list),
+        headers: { "Content-Type": "application/json", [state.csrfHeaderName]: state.csrfToken } }).then((response) => response.status),
+      { id: "planted-list", label: "Planted price list", tax: { label: "GST", rate: 0.09 }, currency: "SGD", items });
+      assert.equal(status, 200);
+      this.pageFile = path.join(this.dirs.results, "app.js");
+      await fs.writeFile(this.pageFile, await (await page.request.get(`${this.origin}/static/app.js`)).body());
+    } finally {
+      await browser.close();
+    }
+  }
+
+  // The live feature run with the steps of these lines alone.
+  async liveRun(lines, settings = {}) {
+    const work = await fs.mkdtemp(path.join(this.dirs.results, "live-"));
+    const printed = [];
+    const given = { command: "run", baseUrl: this.origin, work, address: `198.51.100.${this.runs = (this.runs ?? 0) + 1}`, env: { ...ADMIN_ENV, ...STAFF_ENV },
+      page: this.pageFile, designFile: path.join(this.dirs.results, "booth.blend"), ...settings };
+    const code = await drive(given, (line) => printed.push(line), { coreSteps: CORE_STEPS.filter((step) => step.lines.some((line) => lines.includes(line))) });
+    return { code, printed: printed.join("\n"), ...outputOf(given) };
+  }
+
   async close() {
     if (this.child.exitCode === null) this.child.kill("SIGTERM");
     await this.exited;
@@ -221,6 +255,38 @@ describe("the check on the app", { concurrency: true }, () => {
     const next = await app.check("plain");
     assert.equal(next.code, 1);
     assert.equal(next.result.app_said, HELPER_DOWN);
+    assert.deepEqual(await app.calls(), []);
+  }));
+
+  test("the live feature run sends the .blend with its first quotes and takes it away again", { timeout: 300000 }, () => onApp(async (app) => {
+    await app.readyForLiveRun();
+    const lines = ["UP-02", "AN-02", "AN-03"];
+    const sent = await app.liveRun(lines);
+    assert.equal(sent.code, 0, sent.printed);
+    for (const role of ["A", "S"]) assert.deepEqual([sent.row("UP-02", role).result, sent.row("UP-02", role).steps[0].saw.files], ["PASS", 5], sent.printed);
+    const { said_reading: saidReading, booth } = sent.row("AN-03", "A").steps[0].saw;
+    assert.deepEqual([saidReading, booth, sent.result.not_tested], [true, { width: 6, depth: 3 }, []]);
+    // One paid analysis, as without the 3D file, and only the admin's.
+    assert.deepEqual(sent.result.ai.entries.map((entry) => [entry.label, entry.usd]), [["draft", 0.06]]);
+    assert.deepEqual(await app.calls(), ["helper", "ai"]);
+    const gone = ({ clean_up: cleanUp }) => [cleanUp.ok, cleanUp.removed.length, cleanUp.left, cleanUp.still_there, cleanUp.missing_by_this_run];
+    assert.deepEqual(gone(sent.result), [true, 2, [], [], []]);
+
+    // The helper does not answer: a fault that says so, unpaid, and the quotes go all the same.
+    await app.set("helper-stopped", true);
+    const down = await app.liveRun(lines);
+    assert.equal(down.code, 1);
+    assert.match(down.row("AN-03", "A").steps[0].reason, /3D helper did not answer/);
+    assert.deepEqual([down.result.ai.spent_usd, gone(down.result), await app.calls()], [0, [true, 2, [], [], []], []]);
+
+    // The page takes a .blend, but the release names no helper: nothing is sent, and the report says so.
+    const unnamed = await app.liveRun(["UP-02"], { helperOn: false });
+    assert.equal(unnamed.code, 0, unnamed.printed);
+    for (const role of ["A", "S"]) {
+      const { result, steps: [{ saw, not_covered: left }] } = unnamed.row("UP-02", role);
+      assert.deepEqual([result, saw.files, left.startsWith(NOT_SWITCHED_ON)], ["PART", 4, true]);
+    }
+    assert.ok(unnamed.printed.includes(NOT_SWITCHED_ON));
     assert.deepEqual(await app.calls(), []);
   }));
 });
