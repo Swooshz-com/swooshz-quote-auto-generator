@@ -24470,7 +24470,7 @@ eval([
   "dashboardDraftImagePayloadMatches",
   "dashboardDraftLogoSessionFileKey",
   "dashboardDraftPayloadIsReferenceFile",
-  "mergeDashboardDraftImagesWithAvailablePayloads", "isHeldDesign", "referenceFileIsHere",
+  "mergeDashboardDraftImagesWithAvailablePayloads", "referenceFileHasPayload", "isHeldDesign", "referenceFileIsHere",
   "hydrateDashboardDraftImagePayloads",
   "mergeDashboardDraftSummaryDetails",
   "applySavedQuoteSession",
