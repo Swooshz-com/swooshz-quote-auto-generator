@@ -1372,7 +1372,7 @@ class ReferenceImageLimitsTest(unittest.TestCase):
     def test_visible_copy_and_docs_show_48_mib_images(self):
         html = (ROOT / "webapp/static/index.html").read_text(encoding="utf-8")
         js = (ROOT / "webapp/static/app.js").read_text(encoding="utf-8")
-        self.assertIn("Up to 8 references, up to 48 MiB each and 128 MiB in total.", html)
+        self.assertIn("Up to 8 references, up to 48 MiB each, the 3D file up to 128 MiB, and 128 MiB in total.", html)
         self.assertNotIn("12 MiB", html + js)
         self.assertIn("const MAX_REFERENCE_IMAGE_MIB = 48;", js)
         self.assertIn("Choose files up to ${MAX_REFERENCE_IMAGE_MIB} MiB each.", js)

@@ -29,7 +29,7 @@ const open = new Function("pageFiles", "sent", `
   let quoteSessionDraftSavePromise = null, quoteSessionDraftSaveTimer = null;
   const state = { quoteSessionId: "quote-opened", pricingDraftVersion: "a".repeat(64), outputRows: [], images: pageFiles, headerLogo: null };
   // Every file here is loaded, so no list is held back (tests.test_tab_recovery_rows covers the others).
-  const referenceFileHasPayload = () => true;
+  const referenceFileHasPayload = () => true, referenceFileIsHere = () => true, isDesignReference = () => false;
   const safeQuoteSessionId = (value) => value, normalizedContentFingerprint = (value) => String(value || "");
   const currentQuoteSessionDraftState = () => ({ quoteDetails: { clientName: "Synthetic Customer" } });
   const sessionFileRecordsFromDraft = () => pageFiles;

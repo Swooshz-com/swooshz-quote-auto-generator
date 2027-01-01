@@ -206,7 +206,7 @@ async function generationOutputCases() {
       assert.equal(st.outputRows.length,1);assert.equal(st.outputRows[0].quantity,7);
       assert.deepEqual(notices,[vm.runInContext(copies[outcome][2],c)],'Staff are told what the copy needs before its Excel and PDF');
       assert.deepEqual([st.activeAppView,st.activeSidePanel,st.dashboardActiveSessionId,st.dashboardOperation],['quote','output','quote-target',null],'The copy opens by itself');
-      assert.deepEqual([...c.draftFileContents.copy],['quote-target','quote-original'],'The copy knows the quote its files come from');
+      assert.equal(JSON.stringify(c.draftFileContents.copy),JSON.stringify(['quote-target','quote-original',[]]),'The copy knows the quote its files come from, and the files that quote holds: none here');
       assert.equal(st.originalOutputRows.length,2);assert.equal(st.originalOutputRows[0].quantity,4);
       assert.equal(st.originalOutputRows[1].quantity,9);assert.notEqual(st.originalOutputRows[1].pricing_authority.variant,'catalog');
       assert.equal(c.pricingAuthorityPrice(c.outputPriceAuthority(st.originalOutputRows[1])),null,'Reset cannot revive a source grant');

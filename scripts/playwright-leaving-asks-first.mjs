@@ -24,7 +24,7 @@ const EMPTY_NEXT = `${LEFT} To start an empty one, press Dashboard, then New Quo
 const ANOTHER_NEXT = `${LEFT} Another new quote left the same way opens at the next New Quote.`;
 // The owner's words (INT-SQAG-202612300014).
 const CHANGES_ELSEWHERE = "This is the last saved version. Another tab holds changes to this quote that are not saved. Finish or save them there first.";
-const PICTURE_GONE = "Reference files from this quote are unavailable in this browser. Upload the reference images again before starting analysis.";
+const PICTURE_GONE = "Reference files from this quote are unavailable in this browser. Upload the reference files again before starting analysis.";
 const DASHBOARD = "#backToDashboardButton";
 const APP_NAME = "#topbarBrandButton";
 

@@ -101,6 +101,8 @@
   "tests/test_deleted_rows_again_browser.py": 91.0,
   "tests/test_deleted_template_note_browser.py": 13.6,
   "tests/test_design_converter.py": 22.3,
+  "tests/test_design_measurements.py": 0.2,
+  "tests/test_design_upload_browser.py": 34.6,
   "tests/test_disposable_database_mode.py": 0.0,
   "tests/test_draft_batch_parallelism.py": 0.2,
   "tests/test_draft_reference_readings.py": 3.6,

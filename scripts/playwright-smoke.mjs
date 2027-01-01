@@ -1413,6 +1413,9 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
       id: `job-stale-running-${type}-${index}`,
       startedAt: staleStartedAt,
     })),
+    // An analysis that reads a 3D file may take longer, so it is still asked for at that age, and no more after its own limit (#447).
+    { label: "running draft with a 3D file", type: "draft", phase: "running", id: "job-design-draft-running", startedAt: staleStartedAt, readsDesign: true, resumes: true },
+    { label: "stale running draft with a 3D file", type: "draft", phase: "running", id: "job-design-draft-stale", startedAt: new Date(Date.now() - 66 * 60 * 1000).toISOString(), readsDesign: true },
     { label: "future dated draft", type: "draft", phase: "running", id: "job-future-draft-1234", startedAt: futureStartedAt },
     { label: "missing timestamp", type: "draft", phase: "starting", id: "job-missing-time-1234" },
     { label: "empty timestamp", type: "generate", phase: "starting", id: "job-empty-time-123456", startedAt: "" },
@@ -1536,6 +1539,7 @@ async function verifyExpiredQuoteJobsDoNotResume(page) {
           closeBasisChatOverlay(); // its window state is kept outside this copy and would open in the later cases
         }
         if (Object.prototype.hasOwnProperty.call(candidate, "startedAt")) saved.activeJob.startedAt = candidate.startedAt;
+        if (candidate.readsDesign) saved.activeJob.readsDesign = true;
         if (candidate.wrongScope) saved.activeJob.browserRecoveryScope = `${currentScope}-other`;
         // Written as the page goes away, after any save the page still makes, so the refresh finds exactly this copy.
         const copy = JSON.stringify(saved);
