@@ -13964,7 +13964,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertIn("A bare number, or a message about quantity or count, changes the quantity", prompt)
         self.assertIn("When the operator gives the new wording, use exactly that wording", prompt)
         self.assertIn("Every number in a proposal must appear in selected_line, operator_message", prompt)
-        self.assertIn("without the brackets and without the old detail", prompt)
+        self.assertIn("takes the place of the old one, and is never added beside it", prompt)
         self.assertIn("If asked whether the line is included, answer from its tag", prompt)
         self.assertIn("under 70 words", prompt)
         self.assertIn("Never give a price", prompt)
@@ -14262,8 +14262,9 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(line["tag"], "Include")
         self.assertEqual(
             line["text"],
-            "Professional Engineer Endorsement for structure above 5m - Custom curved coffee/service counter with Kent branding and teal/blue trim.",
+            "Professional Engineer Endorsement for structure above 5m, Custom curved coffee/service counter with Kent branding and teal/blue trim.",
         )
+        self.assertIs(line["own_words"], True)
         self.assertTrue(line["custom_pricing"])
         self.assertTrue(line["custom_confirmed"])
         self.assertNotIn("pricing_keyword", line)
