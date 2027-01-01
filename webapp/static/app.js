@@ -1780,7 +1780,7 @@ function currentGenerator() {
 function updateGeneratorCopy() {
   const generator = currentGenerator();
   const atImageLimit = !takesReferenceFiles();
-  if (state.activeSidePanel === "images") elements.sideDrawerSubtitle.textContent = generator.intakeSubtitle;
+  if (state.activeSidePanel === "images" && !state.quoteViewOnly) elements.sideDrawerSubtitle.textContent = generator.intakeSubtitle;
   elements.dropTitle.textContent = atImageLimit
     ? "Maximum reference files added"
     : state.images.length ? "Add more reference files" : generator.dropTitle;

@@ -29625,6 +29625,8 @@ const quoteSavePace = new (eval("(" + source.match(/^class QuoteSavePace \{[^]*?
 const refusedQuoteSave = { hold() {}, joined(options) { return options; }, waitMs() { return 0; }, refused() {}, say() {}, clear() {}, noteFiles() {} };
 // Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
 const openClosedTabCopy = async () => false;
+// What a file card shows is covered by tests/test_upload_marks_browser.py; here no file waits.
+const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
 // A quote too long to save has its own tests (tests.test_long_quotes, tests.test_long_quote_browser, tests.test_long_quote_kept_browser); the quotes here are short.
 const quoteBasisIsTooLong = () => false;
 // Files this page has not loaded (#209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
