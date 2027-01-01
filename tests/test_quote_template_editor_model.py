@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from scripts import quote_template
+from tests.quote_template_support import standard_in_calibri_13
 
 ROOT = Path(__file__).resolve().parents[1]
 TABLE = {"type": "item_table"}
@@ -303,7 +304,7 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
         ])
         # A narrower page prints larger, so fewer rows fit than the layout needs.
         self.assertEqual([p["text"] for p in results["narrow description"]["problems"]],
-                         ["At this text size and column width the page holds 47 rows, fewer than this layout needs (61). "
+                         ["At this text size and column width the page holds 38 rows, fewer than this layout needs (49). "
                           "Use smaller text or narrower columns."])
         hide = results["hide every column"]["returned"]
         self.assertEqual(hide[-1], False)  # the last printing column cannot be hidden
@@ -314,16 +315,18 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
         self.assertIn("Logo is only on hidden columns, so it would not print. Move it to a column that prints.",
                       [p["text"] for p in results["hide column I"]["problems"]])
 
-    def cut_headings(self, **labels):
-        """The headings the editor names as cut when Standard's item table has these labels."""
-        definition = json.loads(json.dumps(self.standard))
+    def cut_headings(self, standard=None, **labels):
+        """The headings the editor names as cut when the item table of Standard, or of `standard`, has these labels."""
+        definition = json.loads(json.dumps(standard or self.standard))
         for column in next(block for block in definition["blocks"] if block["type"] == "item_table")["columns"]:
             column["label"] = labels.get(column["key"], column["label"])
         return self.run_scenarios([{"name": "one", "ops": []}], definition)["one"]["cutHeadings"]
 
     def test_a_heading_the_print_cuts_is_named(self):
         """The editor said "Ready to save" and nothing else."""
-        # Bold Calibri 13. Excel's print holds about 67 points centred in Quantity's column, and about 37 on the left of
+        self.assertEqual(self.cut_headings(), [], "the built-in Standard's own")
+        before = quote_template.read_quote_template(standard_in_calibri_13())
+        # Bold Calibri 13, in columns measured in Calibri 13. Excel's print holds about 67 points centred in Quantity's column, and about 37 on the left of
         # Pos.'s. Widths read from the font files, not from the code.
         for labels, cut in (
             ({"position": "Position number in this quote", "quantity": "Quantity of the items ordered!"}, ["position", "quantity"]),
@@ -343,11 +346,12 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
             ({"amount": "Estimated amount for this quote"}, []),  # runs on into the empty cell on its left
         ):
             with self.subTest(labels=labels):
-                self.assertEqual(self.cut_headings(**labels), cut)
+                self.assertEqual(self.cut_headings(before, **labels), cut)
 
     def test_the_editor_measures_a_heading_as_the_excel_does(self):
+        more_letters = "".join(chr(code) for start, end in ((0xA1, 0x17F), (0x370, 0x4FF), (0x5D0, 0x66C), (0x900, 0x97F), (0xB80, 0xBFF), (0xE00, 0xE5F), (0x2010, 0x2270)) for code in range(start, end))
         printable = "".join(chr(code) for code in range(32, 127))
-        samples = [[text, font] for font in ("Calibri", "Arial") for text in (*printable, "Pos.\u00a0No", "Gr\u00f6\u00dfe", "e\u0301", "\u6570\u91cf", "\U0001f600", "")]
+        samples = [[text, font] for font in ("Calibri", "Arial") for text in (*printable, "Pos.\u00a0No", "Gr\u00f6\u00dfe", "e\u0301", "\u6570\u91cf", "\U0001f600", "", *more_letters)]
         completed = subprocess.run(
             [shutil.which("node"), "tests/quote_template_editor_harness.cjs"],
             input=json.dumps({"definition": self.standard, "scenarios": [], "textEm": samples}),

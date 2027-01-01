@@ -18,6 +18,7 @@ import datetime as dt
 import hashlib
 import html
 import io
+import itertools
 import json
 import math
 import os
@@ -33,7 +34,7 @@ import zipfile
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 from xml.dom import minidom
 from xml.etree import ElementTree as ET
 
@@ -2892,6 +2893,24 @@ def wrapped_description(description: str, width: int = 58) -> list[str]:
     return textwrap.wrap(description, width=width) or [description]
 
 
+def lines_that_fit(text: str, characters: int, room: float, letter_width: Callable[[str], float]) -> list[str]:
+    """Break a text anew so that every line holds at most `characters` and fits `room`; each line takes as many words as both
+    allow. Each letter of a line is measured once."""
+    lines = []
+    while text:
+        ahead = text[:3 * characters]  # The line looks no further ahead than that.
+        ends = itertools.accumulate(map(letter_width, text[:characters]))
+        fitting = max(1, sum(1 for _ in itertools.takewhile(lambda end: end <= room, ends)))
+        line = textwrap.wrap(ahead, width=characters)[0]
+        while len(line) > fitting:
+            shorter = textwrap.wrap(ahead, width=len(line) - 1)[0]
+            # A word too long for a line of its own is cut where the room ends.
+            line = shorter if len(shorter) < len(line) - 1 else textwrap.wrap(ahead, width=fitting)[0]
+        lines.append(line)
+        text = text[len(line):].lstrip()
+    return lines
+
+
 def customer_quote_description(description: str) -> str:
     text = clean_text(description)
     match = re.match(r"^\[\s*([\s\S]*?)\s*\](?:\s*-\s*([\s\S]+))?$", text)
@@ -2986,7 +3005,7 @@ def write_continuation_quote_header(
 
 def quote_entry_height(entry: dict[str, Any]) -> int:
     if entry["kind"] == "section":
-        return 1
+        return len(entry.get("section_lines") or [entry["section"]])
     return max(1, len(entry["description_lines"]), len(entry.get("quantity_lines") or []), len(entry.get("unit_lines") or []))
 
 
@@ -2996,7 +3015,7 @@ def quote_entry_keep_height(entries: list[dict[str, Any]], index: int) -> int:
     if entry.get("kind") == "section" and index + 1 < len(entries):
         next_entry = entries[index + 1]
         if next_entry.get("kind") != "section":
-            height = 2 + quote_entry_height(next_entry)
+            height += 1 + quote_entry_height(next_entry)
     return height
 
 
@@ -3760,6 +3779,7 @@ def render_quote_entries(
             if line.match_status != "deferred-pricing":
                 detail_amount = None
         unit_price = line_unit_price(line)
+        description = customer_quote_description(line.description)
         shows_unit_price = (
             unit_price is not None
             and line.price_mode != "Included"
@@ -3773,7 +3793,8 @@ def render_quote_entries(
             "quantity_number": quantity_number_text(line),
             "unit": clean_text(line.unit) if line.quantity is not None else "",
             "unit_price": quote_amount(unit_price, line_quote_exchange_rate(line, exchange_rate)) if shows_unit_price else None,
-            "description_lines": wrapped_description(customer_quote_description(line.description), description_width),
+            "description": description,
+            "description_lines": wrapped_description(description, description_width),
             "amount": detail_amount,
             "deferred_pricing": line.match_status == "deferred-pricing",
             "row_id": line.diagnostic_row_id,
@@ -4344,6 +4365,22 @@ class TemplateQuoteRenderer:
         set_ooxml_cell(self.root, row, col, value, style)
         self.number_cells.add((row, col))
 
+    def _width_unit(self) -> float:
+        return quote_template.width_unit_points(self.template["theme"])
+
+    @staticmethod
+    def _words_width(words: str, font: str, size: float, bold: bool) -> float:
+        """Points a text takes, measured with the font's own letter widths."""
+        return sum(quote_template.text_em(letter, font, bold) for letter in words) * size
+
+    def _spill(self, col: int, align: str | None, filled: Iterable[int], taken: float = 0.0) -> float:
+        """Points a text in `col` may run on over the empty columns beside it, up to the filled ones of its row. `taken` is
+        what the words of the next filled column to its right take of them."""
+        before = self._width_units(max((c for c in filled if c < col), default=0) + 1, col - 1) * self._width_unit()
+        after = self._width_units(col + 1, min((c for c in filled if c > col), default=self.last_col + 1) - 1) * self._width_unit()
+        after = max(0.0, after - taken)
+        return {"center": 2 * min(before, after), "right": before}.get(align, after)
+
     def _keep_numbers_whole(self) -> None:
         """Print a number that is wider than its room in smaller type: an amount would print as ###, and a number written as
         text would lose its end. An amount has its own column; a text runs on to the next filled cell of its row."""
@@ -4353,25 +4390,20 @@ class TemplateQuoteRenderer:
             row, col = parse_cell_ref(cell.get("r"))
             if row in rows and ooxml_cell_has_payload(cell):
                 filled[row][col] = cell
-        unit = quote_template.width_unit_points(self.template["theme"])
         padding = quote_template.CELL_TEXT_PADDING_POINTS
         for row, col in sorted(self.number_cells):
             cell = filled[row].get(col)
             if cell is None:
                 continue
-            font, size, bold = self.styles.text_shape(cell.get("s"))
             value = cell.find(f"{NS_MAIN}v")
-            own = self._width_units(col, col) * unit
+            own = self._width_units(col, col) * self._width_unit()
             if value is not None:
                 words, room = f"{float(value.text):,.2f}", own - padding
             else:
                 words = "".join(node.text or "" for node in cell.iter(f"{NS_MAIN}t"))
-                before = self._width_units(max((c for c in filled[row] if c < col), default=0) + 1, col - 1) * unit
-                after = self._width_units(col + 1, min((c for c in filled[row] if c > col), default=self.last_col + 1) - 1) * unit
-                align, _ = self.styles.text_flow(cell.get("s"))
-                spill = {"center": 2 * min(before, after), "right": before}.get(align, after)
+                spill = self._spill(col, self.styles.text_flow(cell.get("s"))[0], filled[row])
                 room = own + spill - padding / (2 if spill else 1)
-            if sum(quote_template.text_em(letter, font, bold) for letter in words) * size > room:
+            if self._words_width(words, *self.styles.text_shape(cell.get("s"))) > room:
                 cell.set("s", self.styles.shrunk(cell.get("s")))
 
     def _new_worksheet(self) -> ET.Element:
@@ -4465,7 +4497,7 @@ class TemplateQuoteRenderer:
             and self._header_text_rows(other)[0] <= row <= self._header_text_rows(other)[1]
         ]
         units = self._width_units(col, min(beside, default=self.last_col + 1) - 1)
-        return units * quote_template.width_unit_points(self.template["theme"]) - quote_template.CELL_TEXT_PADDING_POINTS
+        return units * self._width_unit() - quote_template.CELL_TEXT_PADDING_POINTS
 
     @staticmethod
     def _wrapped(runs: list[RichTextRun], room: float, font: str, size: float, bold: bool) -> list[list[RichTextRun]]:
@@ -4658,6 +4690,36 @@ class TemplateQuoteRenderer:
             return row
         return continuation_header(page.next_page_start(row))
 
+    def _break_words_cut_beside(self, entries: list[dict[str, Any]], description_width: int) -> None:
+        """Break a description or a section title anew where its first line does not fit beside what stands in its row: its
+        end would not print. Any other keeps its lines; the later ones run on over the empty cells beside them."""
+        columns, style = self._table_columns(), self.table.get("style", {})
+        font, size = style.get("font") or self.template["theme"]["font"], self._block_size(self.table)
+        col, amount = columns["description"]["col"], columns["amount"]
+        own, amount_width = (self._width_units(at, at) * self._width_unit() for at in (col, amount["col"]))
+        padding = quote_template.CELL_TEXT_PADDING_POINTS
+        for entry in entries:
+            section = entry["kind"] == "section"
+            bold = section or bool(style.get("bold"))
+            filled = [
+                column["col"] for key, column in columns.items()
+                if key != "description" and entry.get("number" if key == "position" else key) not in (None, "")
+            ]
+            taken = 0.0
+            if isinstance(entry["amount"], str) and min((at for at in filled if at > col), default=0) == amount["col"]:
+                # Words in place of an amount may be wider than their column and run on towards the description.
+                over = self._words_width(entry["amount"], font, size, bool(style.get("bold"))) + padding / 2 - amount_width
+                taken = max(0.0, over) * {"right": 1.0, "center": 0.5}.get(amount["item_align"], 0.0)
+            align = columns["description"]["align" if section else "item_align"]
+            room = max(own + self._spill(col, align, filled, taken) - padding, 2 * size)  # At least one letter a line.
+
+            first = entry["section"] if section else entry["description_lines"][0]
+            if self._words_width(first, font, size, bold) <= room:
+                continue
+            text, characters = (clean_text(first), len(first)) if section else (entry["description"], description_width)
+            entry["section_lines" if section else "description_lines"] = lines_that_fit(
+                text, characters, room, lambda letter: quote_template.text_em(letter, font, bold) * size)
+
     def _render_item_table(self, block: dict[str, Any], start: int) -> tuple[int, int]:
         columns = self._table_columns()
         description = columns["description"]
@@ -4679,6 +4741,7 @@ class TemplateQuoteRenderer:
                 if entry["kind"] == "item":
                     entry["quantity"] = entry["quantity_number"]
                     entry["unit_lines"] = unit_column_lines(entry["unit"], unit_width, self._block_size(block), printed)
+        self._break_words_cut_beside(entries, description_width)
         try:
             prepare_quantity_lines(
                 entries, self.root, None,
@@ -4710,12 +4773,13 @@ class TemplateQuoteRenderer:
             if entry["kind"] == "section":
                 if "position" in columns:
                     self._number(row, columns["position"]["col"], entry["number"], section_style("position", bold=True))
-                set_ooxml_cell(self.root, row, description["col"], entry["section"], section_style("description", bold=True))
+                for offset, words in enumerate(entry.get("section_lines") or [entry["section"]]):
+                    set_ooxml_cell(self.root, row + offset, description["col"], words, section_style("description", bold=True))
                 if entry.get("amount") is not None:
                     self._number(row, amount_col, entry["amount"], section_price_style)
                 if entry.get("coverage"):
                     set_ooxml_cell(self.root, row + 1, amount_col, entry["coverage"], self._block_style(block))
-                row += 2
+                row += quote_entry_height(entry) + 1
                 continue
             height = quote_entry_height(entry)
             if "position" in columns:
