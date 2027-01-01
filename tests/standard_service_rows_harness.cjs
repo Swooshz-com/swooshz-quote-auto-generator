@@ -178,9 +178,12 @@ const editOutput = ({ id, field, value, denomination }) => {
 let said = [];
 const showMessages = renderOutputValidationMessages;
 renderOutputValidationMessages = (messages) => { said = messages || []; return showMessages(messages); };
-const confirm = async () => {
+const tickOpenLines = () => {
   const open = () => state.quoteBasisSections.flatMap((section) => section.lines).find((line) => line.tag === "Confirm");
   while (open()) setTag(open().id, "Include");
+};
+const confirm = async () => {
+  tickOpenLines();
   await confirmBasis();
   if (!state.basisConfirmed) throw new Error("Confirm was refused");
 };
@@ -200,6 +203,22 @@ const outputView = () => {
     excel: press(buttons.sideDownloadButton, () => sayDownloadBlocked()),
     pdf: press(buttons.sideViewPdfButton, () => handleViewPdf({ preventDefault: () => {} })),
   };
+};
+// Use reference price in the row's price cell, through the page's own code. The server has given this row's price before, so it
+// answers the first request with it. Returns whether the page sent anything.
+// refused: the server gives no price.
+const chooseListPrice = async (id, refused) => {
+  const row = state.outputRows.find((entry) => entry.source_basis_line_id === id), editor = {}, asked = [];
+  activeOutputEditor = { editor, row, revision: state.outputRevision };
+  Object.assign(state, { quoteSessionId: "quote-standard-rows", pricingDraftVersion: "a".repeat(64) });
+  const [baseline, post] = [outputCatalogueBaseline, postJson];
+  outputCatalogueBaseline = (entry) => outputReferenceCatalogItem(entry)?.sale_unit_price ?? null; // as for a signed-in quote of this reference
+  buildLineItemNormalizePayload = () => ({ quote_session: { draft_state: {} } });
+  postJson = async (url, payload) => { asked.push(url); return refused ? { ok: false, data: {} } : { ok: true, data: { status: "normalized", line_items: payload.line_items } }; };
+  const outcome = await applyOutputReferencePricing({ isConnected: true, disabled: false, dataset: {}, closest: () => ({ contains: () => true }) });
+  [outputCatalogueBaseline, postJson] = [baseline, post];
+  if (outcome !== (!asked.length ? "unchanged" : refused ? "blocked" : "committed")) throw new Error("Use reference price: " + outcome + " " + JSON.stringify(said));
+  return Boolean(asked.length);
 };
 (async () => {
 const steps = [];
@@ -227,6 +246,7 @@ for (const step of input.steps) {
   if (step.reset) resetQuoteBasisToOriginal();
   if (step.restore !== undefined) state.standardServiceRows = normalizeStandardServiceDecisions(step.restore);
   if (step.confirmed) { // Output after a Confirm: the rows staff type in are the quote's own, without a row for an X'd line.
+    tickOpenLines();
     const left = new Set(state.quoteBasisSections.flatMap((section) => section.lines.filter((line) => line.tag === "Exclude").map((line) => line.id)));
     state.outputRows = state.lineItems.filter((item) => !left.has(item.source_basis_line_id)).map(normalizeOutputRow);
     Object.assign(state, { originalOutputRows: snapshotOutputRows(state.outputRows), basisConfirmed: true });
@@ -245,17 +265,9 @@ for (const step of input.steps) {
     requestOutputRowDelete(state.outputRows.findIndex((row) => row.source_basis_line_id === step.delete_row));
     confirmOutputRowDelete();
   }
-  if (step.use_reference) { // Use reference price, as the server answers it: the row at its catalogue item's price
-    const index = state.outputRows.findIndex((row) => row.source_basis_line_id === step.use_reference), row = state.outputRows[index];
-    const item = outputReferenceCatalogItem(row, reference);
-    const line = outputIsOlder() ? HeldOutput.lineItemOf(row) : null; // of an older Output, the quote's own line takes it too
-    const atListPrice = (entry) => {
-      const next = { ...entry, pricing_keyword: item.id, price_mode: "Priced" };
-      return normalizeOutputRow({ ...next, pricing_authority: buildPricingAuthority("catalog", next, { price: item.sale_unit_price, reference, catalogItem: item }) });
-    };
-    changeOutputRow(index, atListPrice(row));
-    if (line) state.lineItems = state.lineItems.map((entry) => (entry === line ? outputRowsToLineItems([atListPrice(outputRowFromLineItem(line))])[0] : entry));
-  }
+  let usedReference;
+  if (step.use_reference) usedReference = await chooseListPrice(step.use_reference, step.refused_by_server);
+  if (step.reset_output) await resetOutputDraft();
   if (step.refused) { // Confirm refused these lines: { text, clash: the item and words that do not fit, if any, out: X'd since }
     const refusedLines = step.refused.map((line, index) => ({ id: "refused-" + index, ...line }));
     state.quoteBasisSections = [{ id: "refused", title: "Refused", lines: refusedLines.map(({ id, text, out }) => ({ id, text, tag: out ? "Exclude" : "Include" })) }];
@@ -263,7 +275,7 @@ for (const step of input.steps) {
   }
   if (step.included !== undefined) applyOutputIncludedAction({ dataset: { outputRow: String(step.included) } });
   const errorsAfterStep = [...state.outputErrors];
-  steps.push({ ...view(), offers, said: [...said], output: step.output ? { errors_after_step: errorsAfterStep, ...outputView() } : undefined });
+  steps.push({ ...view(), offers, used_reference: usedReference, said: [...said], output: step.output ? { errors_after_step: errorsAfterStep, ...outputView() } : undefined });
 }
 return { steps, rows: STANDARD_SERVICE_ROWS };
 })().then(finish);

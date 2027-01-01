@@ -251,6 +251,30 @@ class StandardServiceRowsTest(unittest.TestCase):
         self.assertEqual(self.line_ids(step), ["wall", PM, WASTE])
         self.assertEqual([item["source_basis_line_id"] for item in step["line_items"]], ["wall", PM, WASTE])
 
+    def test_a_suggested_service_stays_beside_a_standard_row_staff_gave_other_words(self):
+        """The row says something else now, so the analysis' line is no double of it: staff decide on it (#445 row 72)."""
+        def typed(line_id, field, value):
+            return {"edit": {"id": line_id, "field": field, "value": value}}
+        fee, office = "Lump sum for project management", "Site office, hired"
+        ticked = [{"adopt": FIRST_ANALYSIS}, {"tag": {"id": PM, "tag": "Include"}}, {"tag": {"id": WASTE, "tag": "Include"}}, {"confirmed": True}]
+        size = {"apply_size": {**FIRST_ANALYSIS, "project": {"booth_width": 6, "booth_depth": 6}}}
+        again, reset = {"adopt": FIRST_ANALYSIS}, {"reset": True}
+        priced = typed(PM, "unit_price_override", "900")
+        for name, edits, words, lines in (
+                ("its own words and a price", [typed(PM, "description", office), priced], office, {"pm-line": 1, "cleanup": 0}),
+                ("its own words, Included", [typed(PM, "description", office)], office, {"pm-line": 1, "cleanup": 0}),
+                ("its own words, no price yet", [priced, typed(PM, "unit", "days"), typed(PM, "description", office)], office, {"pm-line": 1, "cleanup": 0}),
+                ("the standard words, a price", [priced], fee, {"pm-line": 0, "cleanup": 0}),
+                ("the standard words, another section", [typed(PM, "section", "Services"), priced], fee, {"pm-line": 0, "cleanup": 0})):
+            for then in ([again], [again, reset], [again, size], [again, size, reset], [again, again], [again, {"confirmed": True}, again]):
+                with self.subTest(name, then=[next(iter(step)) for step in then]):
+                    step = self.run_steps([*ticked, *edits, *then])["steps"][-1]
+                    shown = [entry["id"] for section in step["sections"] for entry in section["lines"]]
+                    self.assertEqual({line_id: shown.count(line_id) for line_id in lines}, lines)
+                    self.assertEqual([[item["description"] for item in step["line_items"] if item["source_basis_line_id"] == line_id] for line_id in (PM, "pm-line")],
+                                     [[words], ["Project management"] * lines["pm-line"]])
+                    self.assertEqual(self.tags(step).get("pm-line"), self.tags(step)["wall"] if lines["pm-line"] else None)
+
     def test_unrelated_priced_lines_stay_whatever_their_section_title_says(self):
         # Only a line's own words can make it the same service as a standard row. A section title such as
         # "Project Management" says nothing about its other lines, which keep their price and the total.

@@ -101,6 +101,7 @@ vm.runInContext(`
       pricingAuthorityContextMatches({ context: pricingAuthorityContext({ description: saved }) }, { description: now }),
       sameWordsButTheirSize(saved, now, "nos"),
     ]),
+    price_words: (input.price_words || []).map((text) => pricingAuthorityWords(text)),
     leading_sizes: (input.leading_sizes || []).map((text) => leadingQuantityPrefix(text)),
     revised_rows: (input.revisions || []).map(({ row, before, line }) =>
       size(normalizeLineItem(revisedQuoteRowForApply(row, before, line)))),

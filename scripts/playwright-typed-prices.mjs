@@ -323,10 +323,11 @@ const parts = {
     await flow.analyseAgain(cannedDraft(LINES));
     await flow.toDashboard();
     await run.openDashboardQuote(page, id);
-    // While the line is still at Confirm the list price is refused, staff are told, and the typed price stays.
+    // While the line is still at Confirm there is no list price for it, staff are told what to do first, and the typed price stays.
     await run.openPanel(page, "output");
     await pressUseReferencePrice(page, "vinyl");
-    await page.getByText("Reference price could not be confirmed.").filter({ visible: true }).first().waitFor({ timeout: 30000 });
+    await page.getByText("Tick this line on Quote Basis first, then choose Use reference price.").filter({ visible: true }).first().waitFor({ timeout: 30000 });
+    await page.keyboard.press("Escape"); // the price box stays open for another answer
     await staff.idle(page);
     await checkOutput(flow, BEFORE, "after a refused list price");
     await run.openPanel(page, "basis");
