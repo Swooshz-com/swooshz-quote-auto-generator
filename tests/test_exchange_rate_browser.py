@@ -2,7 +2,7 @@
 16 and 9, #209 row 63). Synthetic data, no paid AI."""
 import unittest
 
-from tests.test_duplicate_quote_browser import run_part
+from tests.browser_parts_support import run_part
 
 
 class ExchangeRateBrowserTest(unittest.TestCase):

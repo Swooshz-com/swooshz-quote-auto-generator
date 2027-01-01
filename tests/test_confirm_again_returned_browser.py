@@ -2,15 +2,14 @@
 Included row saved without its price record can be confirmed (#445). Synthetic data, no paid AI."""
 import unittest
 
-from tests.test_duplicate_quote_browser import run_part
+from tests.browser_parts_support import BrowserParts, part
 
 
-class ConfirmAgainReturnedBrowserTest(unittest.TestCase):
-    def test_lines_ticked_back_in_and_rows_deleted_on_a_loaded_quote(self):
-        run_part(self, 'returnedLoaded', 'playwright-confirm-again.mjs')
+class ConfirmAgainReturnedBrowserTest(BrowserParts, unittest.TestCase):
+    script = "playwright-confirm-again.mjs"
 
-    def test_lines_ticked_back_in_and_rows_deleted_on_a_quote_made_without_load(self):
-        run_part(self, 'returnedUnloaded', 'playwright-confirm-again.mjs')
+    test_lines_ticked_back_in_and_rows_deleted_on_a_loaded_quote = part("returnedLoaded")
+    test_lines_ticked_back_in_and_rows_deleted_on_a_quote_made_without_load = part("returnedUnloaded")
 
 
 if __name__ == '__main__':
