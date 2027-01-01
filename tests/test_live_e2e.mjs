@@ -273,7 +273,7 @@ test("an unreported AI cost stops every later paid call", () => {
 
 test("the first Ctrl+C lets a check end by itself, a second one ends it at once", { timeout: 30000 }, async () => {
   const code = `import { onCtrlC } from ${JSON.stringify(new URL("../scripts/lib/ctrl-c.mjs", import.meta.url).href)};
-    onCtrlC(() => console.log("stopping")); setInterval(() => {}, 1000); console.log("ready");`;
+    onCtrlC(() => console.log("stopping")); setTimeout(() => {}, 20000); console.log("ready");`;
   const { child, ctrlC } = startForCtrlC(["--input-type=module", "-e", code], {});
   const said = [];
   child.stdout.setEncoding("utf8").on("data", (text) => {
@@ -284,13 +284,13 @@ test("the first Ctrl+C lets a check end by itself, a second one ends it at once"
   assert.deepEqual([said, exit], [["ready", "stopping"], 130]);
 });
 
-test("after Ctrl+C no step starts, and the step in hand says so whatever it noticed first", async () => {
+test("after Ctrl+C no step starts, and the step in hand fails at once, whatever it waits for", async () => {
   for (const before of [true, false]) {
     const stop = new AbortController();
     const press = () => stop.abort(new Error("stopped by hand"));
     let asked = 0;
-    // The app's health is the first thing a check asks for. Here the browser goes with the same Ctrl+C.
-    const playwright = { request: { newContext: async () => { asked += 1; press(); throw new Error("the browser is gone"); } } };
+    // The app's health is the first thing a check asks for. Here no answer ever comes.
+    const playwright = { request: { newContext: () => { asked += 1; press(); return new Promise(() => {}); } } };
     if (before) press();
     const result = await rehearsalCheck.runChecks({ profile: "reopen", baseUrl: "http://127.0.0.1:9", stop: stop.signal }, playwright);
     assert.deepEqual([asked, result.result, result.steps.map((entry) => [entry.name, entry.error])], [before ? 0 : 1, "fail", [["health", "stopped by hand"]]]);

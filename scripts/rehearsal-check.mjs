@@ -495,9 +495,7 @@ class Run {
       entry.status = "pass";
       if (detail !== undefined) entry.detail = detail;
       return detail;
-    } catch (cause) {
-      // On Windows Ctrl+C also ends the browser, and the step can notice that first.
-      const error = this.options.stop?.aborted ? this.options.stop.reason : cause;
+    } catch (error) {
       entry.status = "fail";
       entry.error = scrub(error);
       // A step that fails with facts (the click probe) keeps them: the message is cut, they are not.

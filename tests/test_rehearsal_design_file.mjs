@@ -148,9 +148,14 @@ class App {
   // onCall: what the operator does once the helper has a file.
   async check(name, { flags = [], onAsk = {}, onCall = null } = {}) {
     const file = path.join(this.dirs.results, `${name}.json`);
-    const { child, ctrlC } = startForCtrlC([path.join(root, "scripts", "rehearsal-check.mjs"), "--profile", "design-file", "--design-file", path.join(this.dirs.results, "booth.blend"),
+    const { child, ctrlC: press } = startForCtrlC([path.join(root, "scripts", "rehearsal-check.mjs"), "--profile", "design-file", "--design-file", path.join(this.dirs.results, "booth.blend"),
       "--base-url", this.origin, "--allow-loopback-http", "--result", file, "--ai-ok", "--ai-ledger", path.join(this.dirs.results, `${name}-ledger.json`), ...flags], { cwd: root, env });
-    let [stdout, stderr] = ["", ""];
+    let [stdout, stderr, limit] = ["", "", null];
+    // One that Ctrl+C does not stop would wait for its operator for an hour.
+    const ctrlC = () => {
+      press();
+      limit = setTimeout(() => child.kill("SIGKILL"), 60000);
+    };
     const called = onCall && setInterval(async () => {
       if (!await exists(path.join(this.dirs.control, "calls.txt"))) return;
       clearInterval(called);
@@ -168,6 +173,7 @@ class App {
     });
     const [code] = await once(child, "close");
     clearInterval(called);
+    clearTimeout(limit);
     const result = await exists(file) ? JSON.parse(await fs.readFile(file, "utf8")) : null;
     const step = (wanted) => result.steps.find((entry) => entry.name === wanted);
     return { code, stderr, result, step, last: stdout.trim() ? JSON.parse(stdout.trim().split("\n").at(-1)) : null, asked: [...asked],
