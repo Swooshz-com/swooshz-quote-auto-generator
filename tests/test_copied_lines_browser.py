@@ -2,24 +2,15 @@
 Synthetic data, no paid AI."""
 import unittest
 
-from tests.test_duplicate_quote_browser import run_part
+from tests.browser_parts_support import BrowserParts, part
 
 
-class CopiedLinesBrowserTest(unittest.TestCase):
-    def test_lines_ticked_back_in_stay_in_a_copy_and_its_excel(self):
-        for part in ('waitingLoaded', 'waitingUnloaded'):
-            with self.subTest(part):
-                run_part(self, part, 'playwright-copied-lines.mjs')
+class CopiedLinesBrowserTest(BrowserParts, unittest.TestCase):
+    script = "playwright-copied-lines.mjs"
 
-    def test_a_copy_at_quote_basis_shows_each_line_in_its_sources_group(self):
-        for part in ('basisLoaded', 'basisUnloaded'):
-            with self.subTest(part):
-                run_part(self, part, 'playwright-copied-lines.mjs')
-
-    def test_confirm_after_reset_draft_on_output_prices_every_catalogue_row(self):
-        for part in ('resetLoaded', 'resetUnloaded'):
-            with self.subTest(part):
-                run_part(self, part, 'playwright-copied-lines.mjs')
+    test_lines_ticked_back_in_stay_in_a_copy_and_its_excel = part("waitingLoaded", "waitingUnloaded")
+    test_a_copy_at_quote_basis_shows_each_line_in_its_sources_group = part("basisLoaded", "basisUnloaded")
+    test_confirm_after_reset_draft_on_output_prices_every_catalogue_row = part("resetLoaded", "resetUnloaded")
 
 
 if __name__ == '__main__':
