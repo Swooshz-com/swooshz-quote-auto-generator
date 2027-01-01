@@ -56,7 +56,7 @@ function firstCompany(preset) {
   const app = page(["hasOwnValue", "shouldApply", "shouldApplyQuoteCommercialField", "linesValue", "applyDefaultQuoteCompanyFields",
     ...(functions.has("emptyQuoteCompanyFields") ? ["emptyQuoteCompanyFields"] : []),
     "applyQuoteDetails", "applySavedCompanyProfileProfile", "loadSelectedPreset", "takeNewestCompanyProfile", "holdOpenedCompanyProfile"], {
-    safeProfileId: (value) => value,
+    safeProfileId: (value) => value, CompanyProfileVersions: { of: (profile) => profile.revision }, companyProfileVersions: { take: nothing },
     elements, state, setInputValue: (element, value) => { if (element) element.value = value ?? ""; }, selectedPreset: () => preset,
     DEFAULT_QUOTE_COMPANY_RICH_TEXT: {}, quoteCommercialFieldIsTouched: () => false, quoteCommercialReviewRequired: () => false,
     quoteDraftHasAiAnalysis: () => false, quoteDraftHasOutputState: () => false, restoreRichTextDetails: nothing, syncQuoteExchangeRateField: nothing,

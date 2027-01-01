@@ -4242,6 +4242,7 @@ eval([
   "pricingReferenceAuthorityBasis",
   "loadProfiles",
 ].map((name) => extractFunction(name, name === "loadProfiles" ? "async function" : "function")).join("\n"));
+const companyProfileVersions = { listed() {} };
 
 function response(suffix) {
   return {
@@ -23503,6 +23504,7 @@ async function postJson(url, payload) {
 }
 
 function holdOpenedCompanyProfile() {}
+const companyProfileVersions = { savedHere() {}, changedByOthers: () => false };
 function emptyQuoteCompanyFields() {}
 const COMPANY_PROFILE_FIELDS = eval(source.match(/^const COMPANY_PROFILE_FIELDS = (\[[^]*?^\]);/m)[1]);
 eval([
@@ -23724,6 +23726,8 @@ async function postJson(url, payload) {
 }
 
 function holdOpenedCompanyProfile() {}
+// Who else changed a profile has its own tests (tests.test_shared_settings_browser).
+const companyProfileVersions = { savedHere() {}, changedByOthers: () => false };
 eval([
   "safeId",
   "safeProfileId",

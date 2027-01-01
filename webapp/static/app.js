@@ -7241,6 +7241,7 @@ function buildSessionSnapshot() {
     leftExchangeRates: exchangeRatesByKey(),
     rateOfOneMeant: state.rateOfOneMeant,
     pickedPricingReference: state.pricingReferenceSelectionIntent,
+    ...(state.openedCompanyProfile ? { openedCompanyProfile: state.openedCompanyProfile } : {}),
     originalAnalysisSnapshot: state.originalAnalysisSnapshot,
     // Only quotes started from #363 carry this record; older drafts keep their saved shape.
     ...standardServiceDecisionsForSave(),
@@ -8302,6 +8303,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
     leftExchangeRates: isOwnedBrowserSnapshot && isPlainObject(savedState.leftExchangeRates) ? { ...savedState.leftExchangeRates } : {},
     // The saved rate is from the currency its prices were in then, also where the rest of that record no longer fits the quote.
     exchangeRateIsFor: savedBasis && savedQuoteDetails.currency ? `${savedBasis.currency} ${normalizeCurrencyLabel(savedQuoteDetails.currency)}` : null });
+  if (isPlainObject(restoredState.openedCompanyProfile)) restoreOpenedCompanyProfile(restoredState.openedCompanyProfile, isOwnedBrowserSnapshot);
   state.images = await restoreSessionImages(restoredState.images, options.serverFiles ?? null);
   draftFileContents.noteServerFiles(targetSessionId, options.serverFiles ?? null);
   if (options.picturesFollow === true) draftFileContents.followPictures(targetSessionId);
@@ -9196,9 +9198,13 @@ function renderProfileOverwriteModal() {
   if (elements.profileOverwriteTitle) elements.profileOverwriteTitle.textContent = `Overwrite "${label}"?`;
   if (elements.profileOverwriteText) {
     const titleText = `A profile named "${label}" already exists.`;
-    const detailText = isImport
-      ? "Overwrite it with the imported quote company defaults? The current profile settings defaults will be replaced after saving."
-      : "Overwrite it with the current quote company defaults? The saved profile settings will be replaced.";
+    const detailText = [
+      isImport
+        ? "Overwrite it with the imported quote company defaults? The current profile settings defaults will be replaced after saving."
+        : "Overwrite it with the current quote company defaults? The saved profile settings will be replaced.",
+      state.profileOverwriteConfirmOptions?.changedByOthers
+        ? "Someone changed this profile after you opened it. Overwrite replaces that change." : "",
+    ].filter(Boolean).join(" ");
     if (typeof elements.profileOverwriteText.querySelector === "function") {
       const title = elements.profileOverwriteText.querySelector("strong");
       const detail = elements.profileOverwriteText.querySelector("span");
@@ -9307,14 +9313,72 @@ const COMPANY_PROFILE_FIELDS = [
   ["dateLabel", "quote_text", "date_label", "Date label (client)"],
 ];
 
+// The versions of the company profiles as this page knows them: the one it listed first or took since, and those its own
+// saves made. It alone tells whether somebody else changed a profile, for the overwrite question (#209).
+class CompanyProfileVersions {
+  constructor() {
+    this.known = new Map();
+    this.own = new Set();
+  }
+
+  static of(profile) {
+    return Number(profile.revision ?? profile._revision ?? 0);
+  }
+
+  listed(profiles) {
+    profiles.forEach((profile) => { if (!this.known.has(profile.id)) this.take(profile); });
+  }
+
+  take(profile) {
+    this.known.set(profile.id, CompanyProfileVersions.of(profile));
+  }
+
+  savedHere(profile) {
+    this.own.add(`${profile.id} ${CompanyProfileVersions.of(profile)}`);
+  }
+
+  // opened: the version the quote on this page was filled from, which counts for its own profile whatever was listed since.
+  // The server numbers the versions one by one, so this page's own saves right after the version seen are passed over.
+  changedByOthers(profile, opened) {
+    const listed = CompanyProfileVersions.of(profile);
+    let seen = opened?.id === profile.id ? opened.revision : this.known.get(profile.id) ?? listed;
+    while (this.own.has(`${profile.id} ${seen + 1}`)) seen += 1;
+    return listed > seen;
+  }
+}
+
+const companyProfileVersions = new CompanyProfileVersions();
+
 // Remembers which version of a company profile Quote Company was filled from or saved as, with the fields as they then
 // stood: a later save of it is made on that version, not on the newest one in the list (#209). null: from no profile.
 function holdOpenedCompanyProfile(profile) {
-  state.openedCompanyProfile = profile ? {
-    id: safeProfileId(profile.id, ""),
-    revision: profile.revision ?? profile._revision ?? 0,
-    fields: collectQuoteCompanyProfileDetails(),
-  } : null;
+  if (!profile) {
+    state.openedCompanyProfile = null;
+    return;
+  }
+  const fields = collectQuoteCompanyProfileDetails();
+  // The tab's browser copy holds these fields too: a logo is told by its fingerprint, so its picture is not kept twice.
+  if (fields.company.logo_content_fingerprint) delete fields.company.logo_data_url;
+  state.openedCompanyProfile = { id: safeProfileId(profile.id, ""), revision: CompanyProfileVersions.of(profile), fields };
+  companyProfileVersions.take(state.openedCompanyProfile);
+}
+
+// The same for a quote that is restored. Only this tab's own copy has the fields, so a save after a refresh still merges; a
+// quote opened from the server has the version alone, and its save asks.
+function restoreOpenedCompanyProfile(saved, isOwnCopy) {
+  const id = safeProfileId(saved.id, "");
+  if (!id || !Number.isSafeInteger(saved.revision)) return;
+  const hasFields = isOwnCopy && ["company", "quote_text", "signature", "rich_text"].every((part) => isPlainObject(saved.fields?.[part]));
+  state.openedCompanyProfile = { id, revision: saved.revision, ...(hasFields ? { fields: saved.fields } : {}) };
+}
+
+// A save of this page that was done although its answer was lost. Quote Company has changed since, so it is not finished as
+// saved: only the version it made counts as this page's own. The fields stay as opened, so a later save still merges.
+function noteOwnCompanyProfileSave(saved) {
+  companyProfileVersions.savedHere(saved);
+  if (state.openedCompanyProfile?.id !== saved.id) return;
+  state.openedCompanyProfile = { ...state.openedCompanyProfile, revision: CompanyProfileVersions.of(saved) };
+  keepQuoteChange();
 }
 
 // Loads the newest version of the opened profile into Quote Company and puts back on top what was changed here since it
@@ -9365,8 +9429,9 @@ function finishProfileSave(saved, safeLabel, isImport, layoutCopy) {
   state.selectedPresetValue = companyProfileOptionValue(saved.id);
   persistLastProfilePresetSelection(state.selectedPresetValue);
   if (isImport) applySavedCompanyProfileProfile(saved);
-  // An import is saved over the name as asked, never on a version opened here.
-  holdOpenedCompanyProfile(isImport ? null : saved);
+  companyProfileVersions.savedHere(saved);
+  // An import fills Quote Company with what it saved.
+  holdOpenedCompanyProfile(saved);
   clearPendingProfilePack();
   hideProfileNameModal({ force: true });
   renderPresetOptions();
@@ -9385,15 +9450,19 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
     return;
   }
   const unconfirmed = state.profileSaveUnconfirmed;
-  const existingProfile = unconfirmed ? null : existingCompanyProfileForLabel(safeLabel, options);
+  // Overwrite replaces the version the question was about, also when the list was read again meanwhile.
+  const existingProfile = unconfirmed ? null
+    : (options.overwriteConfirmed && options.existingProfile) || existingCompanyProfileForLabel(safeLabel, options);
+  const isImport = options.mode === "import";
+  // Saved on the version that was opened, so the server refuses it when someone else saved since, and the page merges.
+  const opened = !isImport && existingProfile && state.openedCompanyProfile?.fields && state.openedCompanyProfile.id === existingProfile.id
+    ? state.openedCompanyProfile : null;
   if (existingProfile && !options.overwriteConfirmed) {
-    requestProfileOverwriteConfirmation(safeLabel, { ...options, existingProfile });
+    requestProfileOverwriteConfirmation(safeLabel, { ...options, existingProfile,
+      changedByOthers: !opened && companyProfileVersions.changedByOthers(existingProfile, state.openedCompanyProfile) });
     return;
   }
   const payload = profilePayloadForLabel(safeLabel, { ...options, existingProfile, saveKey: options.saveKey || randomQuoteSessionToken() });
-  const isImport = options.mode === "import";
-  // Saved on the version that was opened, so the server refuses it when someone else saved since.
-  const opened = !isImport && existingProfile && state.openedCompanyProfile?.id === payload.id ? state.openedCompanyProfile : null;
   if (opened) payload.revision = opened.revision;
   const layoutCopy = profilePackPayloadForSave()?.quotation_layout ? " Layout workbook included." : "";
   let resend = null;
@@ -9411,9 +9480,12 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
         return;
       }
       state.profileSaveUnconfirmed = null;
-      const saved = ["label", "details", "pack"].every((key) => unconfirmed[key] === attempt[key]) ? profileSavedBy(unconfirmed) : null;
-      if (saved) finishProfileSave(saved, safeLabel, isImport, layoutCopy);
-      else resend = { ...options, ...profileResendOptions(unconfirmed, safeLabel, options) };
+      const saved = profileSavedBy(unconfirmed);
+      if (saved && ["label", "details", "pack"].every((key) => unconfirmed[key] === attempt[key])) finishProfileSave(saved, safeLabel, isImport, layoutCopy);
+      else {
+        if (saved) noteOwnCompanyProfileSave(saved);
+        resend = { ...options, ...profileResendOptions(unconfirmed, safeLabel, options) };
+      }
       return;
     }
     const url = "/api/settings/profiles";
@@ -10432,7 +10504,9 @@ function renderPricingReferenceManageStatus(result = state.pendingPricingReferen
   const canSave = Boolean(result.canSave) && !pricingReferenceSaveBlockReason(result);
   const hasChanges = pricingReferenceHasPendingChanges(result);
   const savedNotice = String(state.pricingReferenceSavedNotice || "").trim();
-  const editNotice = String(state.pricingReferenceEditNotice || "").trim();
+  // The notice of a refusal follows the rows, so it is made as the box is drawn.
+  const notice = state.pricingReferenceEditNotice;
+  const editNotice = String((typeof notice === "function" ? notice(result) : notice) || "").trim();
   const namedRows = pricingReferenceNamedRowsText(result);
   const rowIssues = pricingReferenceRowIssues(result.items || []);
   const noUnsavedChanges = !savedNotice && !editNotice && !hasChanges;
@@ -10882,14 +10956,21 @@ function pricingReferenceNamedRowsText(result = state.pendingPricingReference) {
   const opened = state.openedPricingReference;
   if (!opened?.named.length || opened.id !== state.editingPricingReferenceId) return "";
   const [savedRows, rows] = [opened.items, result?.items || []].map(pricingReferenceRowsById);
-  const shown = (value) => (value === null || value === undefined || value === "" ? "empty" : String(value));
-  const both = opened.named.filter((entry) => entry.clashes).map(({ key, name, clashes }) => {
-    if (!rows.has(key)) return `${name} (you removed it)`;
-    const [saved, own] = [savedRows, rows].map((list) => pricingReferenceVisibleRow(list.get(key)));
-    const values = clashes.map((field) => `${PRICING_REFERENCE_ROW_LABELS[field]}: saved ${shown(saved[field])}, yours ${shown(own[field])}`);
-    return values.length ? `${name} (${values.join("; ")})` : name;
+  const nameNow = ({ key, name }) => {
+    const description = String(rows.get(key)?.description || "").trim();
+    return description ? `"${description}"` : name;
+  };
+  // A cost that is no number yet is shown as typed.
+  const shown = (row, field) => String(pricingReferenceVisibleRow(row)[field] ?? row?.[field] ?? "").trim() || "empty";
+  const both = opened.named.filter((entry) => entry.clashes).map((entry) => {
+    const { key, clashes } = entry;
+    if (!rows.has(key)) return `${nameNow(entry)} (you removed it)`;
+    const values = clashes.map((field) => [field, shown(savedRows.get(key), field), shown(rows.get(key), field)])
+      .filter(([, saved, own]) => saved !== own)
+      .map(([field, saved, own]) => `${PRICING_REFERENCE_ROW_LABELS[field]}: saved ${saved}, yours ${own}`);
+    return values.length ? `${nameNow(entry)} (${values.join("; ")})` : nameNow(entry);
   });
-  const kept = opened.named.filter((entry) => entry.kept && rows.has(entry.key)).map(({ name, kept: why }) => `${name} (${why})`);
+  const kept = opened.named.filter((entry) => entry.kept && rows.has(entry.key)).map((entry) => `${nameNow(entry)} (${entry.kept})`);
   return [
     both.length ? `Changed in both versions: ${both.join(", ")}.` : "",
     kept.length ? `Still in the list: ${kept.join(", ")}.` : "",
@@ -10922,11 +11003,13 @@ async function takeNewestPricingReference(opened) {
   const merged = mergePricingReferenceRows(opened.items, mine, state.openedPricingReference.items);
   state.pendingPricingReference.items = merged.items;
   refreshPricingReferencePreviewValidity(state.pendingPricingReference);
-  // Rows named by an earlier refusal stay named too, unless this one names them itself or they are gone from the newest
-  // version and from here.
+  // Rows named by an earlier refusal stay named too, unless they are gone from the newest version and from here. One that
+  // this refusal names as well keeps the fields of both.
   const inEither = new Map([...pricingReferenceRowsById(state.openedPricingReference.items), ...pricingReferenceRowsById(merged.items)]);
   const earlier = opened.named.filter(({ key }) => inEither.has(key) && !merged.named.some((entry) => entry.key === key));
-  state.openedPricingReference.named = [...earlier, ...merged.named];
+  const before = new Map(opened.named.map((entry) => [entry.key, entry.clashes || []]));
+  state.openedPricingReference.named = [...earlier, ...merged.named.map((entry) => (entry.clashes
+    ? { ...entry, clashes: [...new Set([...(before.get(entry.key) || []), ...entry.clashes])] } : entry))];
   return true;
 }
 
@@ -13133,7 +13216,7 @@ async function savePricingReferenceFromModal(event) {
       if (await takeNewestPricingReference(opened)) {
         state.pricingReferenceSaveBusy = false;
         stopElapsedTimer("pricingReferenceSaveElapsed");
-        state.pricingReferenceEditNotice = failureMessage(`Not saved: a newer version of this pricing reference was saved after you opened it. ${pricingReferenceMergedNotice()}`, data);
+        state.pricingReferenceEditNotice = (shown) => failureMessage(`Not saved: a newer version of this pricing reference was saved after you opened it. ${pricingReferenceMergedNotice(shown)}`, data);
         renderPricingReferencePreview(state.pendingPricingReference);
         syncControlStates();
         return;
@@ -13215,6 +13298,11 @@ async function savePricingReferenceFromModal(event) {
     const errors = didSave
       ? [withErrorCode("Saved, but the settings list could not refresh. Reload the app and check the pricing reference list.", "RESULT_NOT_READY")]
       : genericFailureMessages(error);
+    if (didSave) {
+      // It was saved: nothing a refusal or an edit said before counts any more.
+      state.pricingReferenceEditNotice = "";
+      state.pricingReferenceSavedNotice = errors.join(" ");
+    }
     const failureResult = {
       ...fallbackResult,
       errors,
@@ -13303,7 +13391,7 @@ async function deleteRepoPricingReference(referenceId, source = "") {
       // The delete has ended: the editor drawn here is free to save again.
       state.pricingReferenceDeleteBusy = false;
       if (loaded) {
-        if (pricingReferenceHasPendingChanges() || pricingReferenceNamedRowsText()) state.pricingReferenceEditNotice = pricingReferenceMergedNotice();
+        if (pricingReferenceHasPendingChanges() || pricingReferenceNamedRowsText()) state.pricingReferenceEditNotice = pricingReferenceMergedNotice;
         renderPricingReferencePreview(state.pendingPricingReference);
       }
       holdPricingReferenceDeleteVersion(reference);
@@ -13409,6 +13497,7 @@ async function loadProfiles(read = getJson) {
   state.profiles = hydrated.profiles;
   state.pricingReferenceOrderDigitLimit = data.pricing_reference_order_digit_limit;
   state.companyProfiles = hydrated.companyProfiles;
+  companyProfileVersions.listed(state.companyProfiles);
   state.workspace = workspace;
   state.defaultProfileId = defaultProfileId;
   state.defaultPricingReferenceId = defaultPricingReferenceId;
@@ -13449,6 +13538,7 @@ async function loadCompanyProfiles() {
   if (!hydrated || !authorityProfileRequestIsFresh(refreshedContext)) return false;
   state.profiles = hydrated.profiles;
   state.companyProfiles = hydrated.companyProfiles;
+  companyProfileVersions.listed(state.companyProfiles);
   if (!authorityProfileRequestIsFresh(refreshedContext)) return false;
   renderPresetOptions();
   return true;
@@ -21796,6 +21886,8 @@ function currentQuoteSessionDraftState({ admitReinclusions = false, snapshot: st
     ...(snapshot.knownDetailsSize?.proposal || snapshot.knownDetailsSize?.decision ? { knownDetailsSize: snapshot.knownDetailsSize } : {}),
     // What staff said of a rate of 1, sent only when they did.
     ...(snapshot.rateOfOneMeant?.length ? { rateOfOneMeant: snapshot.rateOfOneMeant } : {}),
+    // Which version of a company profile Quote Company was filled from. Never its fields: they are no part of the quote.
+    ...(snapshot.openedCompanyProfile ? { openedCompanyProfile: { id: snapshot.openedCompanyProfile.id, revision: snapshot.openedCompanyProfile.revision } } : {}),
     originalAnalysisSnapshot: snapshot.originalAnalysisSnapshot,
     ...(snapshot.standardServiceRows ? { standardServiceRows: snapshot.standardServiceRows } : {}),
     basisConfirmed: snapshot.basisConfirmed,
