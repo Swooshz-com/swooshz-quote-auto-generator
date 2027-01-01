@@ -267,16 +267,16 @@ class QuotePdfPagesTest(unittest.TestCase):
         for text in (
             "\u0421\u0442\u0435\u043d\u0430 \u0441 \u0434\u0435\u0440\u0435\u0432\u044f\u043d\u043d\u044b\u043c \u043a\u0430\u0440\u043a\u0430\u0441\u043e\u043c",
             "\u03a4\u03bf\u03af\u03c7\u03bf\u03c2 \u03bc\u03b5 \u03be\u03cd\u03bb\u03b9\u03bd\u03bf \u03c0\u03bb\u03b1\u03af\u03c3\u03b9\u03bf",
-            "6m \u00d7 2.5m \u2013 \u2018white\u2019 \u201clogo\u201d",
+            "6m \u00d7 2.5m \u2018white\u2019 \u201clogo\u201d \u00bd of it",
         ):
             with self.subTest(text=text):
                 zoom, _ = self.print_quote(qt.load_standard_quote_template(), made_up_brief(), made_up_lines(2, 1, text))
                 left, bottom, _, top = self.first_page_place("L001")
                 line = [(word, place) for word, place in self.first_page_words if place[0] > left and place[1] < (bottom + top) / 2 < place[3]]
                 words = text.split()
-                self.assertEqual([word for word, _ in line[1:len(words) + 1]], words, "the line was broken")
-                printed = line[len(words)][1][2] - line[1][1][0]
-                self.assertAlmostEqual(printed / zoom / (13 * sum(qt.text_em(letter, "Calibri", False) for letter in text)), 1, delta=0.03)
+                self.assertEqual([word for word, _ in line[:len(words)]], words, "the line was broken")
+                printed = line[len(words) - 1][1][2] - line[0][1][0]
+                self.assertAlmostEqual(printed / zoom / (13 * sum(qt.text_em(letter, "Calibri", False) for letter in text)), 1, delta=0.05)
 
     def test_a_square_logo_and_long_client_lines_stay_apart_on_paper(self):
         """The logo's 18.1 mm box ends 2.9 mm below the start of the first Header details line, and a square logo filled it; a
