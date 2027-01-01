@@ -1090,6 +1090,7 @@ function ensureClientQuoteSessionId() {
   if (existingSessionId) return existingSessionId;
   transitionGenerationContext(newClientQuoteSessionId(), "");
   state.pricingDraftVersion = "create";
+  filesWaiting.takeId(state.quoteSessionId);
   saveSessionState();
   return state.quoteSessionId;
 }
@@ -1778,7 +1779,7 @@ function currentGenerator() {
 
 function updateGeneratorCopy() {
   const generator = currentGenerator();
-  const atImageLimit = state.images.length >= MAX_REFERENCE_IMAGES;
+  const atImageLimit = !takesReferenceFiles();
   if (state.activeSidePanel === "images") elements.sideDrawerSubtitle.textContent = generator.intakeSubtitle;
   elements.dropTitle.textContent = atImageLimit
     ? "Maximum reference files added"
@@ -2839,6 +2840,11 @@ function imageCapacity(existingImages = state.images) {
   return Math.max(0, MAX_REFERENCE_IMAGES - existingImages.length);
 }
 
+// Upload has room for a new file, or a missing one whose place the same file takes again.
+function takesReferenceFiles() {
+  return imageCapacity() > 0 || draftFileContents.lost().length > 0;
+}
+
 // The line under the upload box: what was said last, and that a file is being read for as long as one is. The reads are
 // counted here because state.browserRecoveryFileOperations counts a logo too.
 const uploadLine = { reads: 0, said: "" };
@@ -2919,7 +2925,7 @@ async function readImagesFromFiles(files) {
     if (chosen.length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
     return;
   }
-  if (!imageCapacity()) {
+  if (!takesReferenceFiles()) {
     refuseReferenceFiles(`Maximum ${MAX_REFERENCE_IMAGES} reference files reached. Remove one before adding more.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
@@ -2927,32 +2933,38 @@ async function readImagesFromFiles(files) {
   const usable = withinSize.filter((file) => !isSecondDesign(file, withinSize));
   const toRead = usable.slice(0, MAX_REFERENCE_IMAGES);
   const tooLarge = referenceFiles.filter(referenceFileIsTooLarge);
-  const add = () => addReferenceFiles(toRead, {
+  const add = (take) => addReferenceFiles(toRead, take, {
     tooLarge: tooLarge.filter((file) => !designFileType(file)).length,
     tooLargeDesign: tooLarge.filter(designFileType).length,
     secondDesign: withinSize.length - usable.length,
     tooMany: usable.length - toRead.length,
     wrongType: chosen.length > referenceFiles.length,
   });
-  return toRead.length ? withReferenceFileRead(add) : add();
+  return toRead.length ? withReferenceFileRead(() => filesWaiting.during(toRead, add)) : add(() => []);
 }
 
-// Reads these files and adds those the quote has room for. leftOut: what of the same choice is not read at all. Returns
-// whether a file was added.
-async function addReferenceFiles(files, leftOut) {
+// Reads these files and adds those the quote has room for. take: which of them staff still want once all is read
+// (filesWaiting). leftOut: what of the same choice is not read at all. Returns whether a file was added.
+async function addReferenceFiles(files, take, leftOut) {
   // One that cannot be read is left out alone.
   const read = await Promise.all(files.map((file) => referenceFileEntry(file).catch(() => null)));
-  const images = read.filter(Boolean);
+  const whole = read.filter(Boolean);
   // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
-  const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
+  const pdfPages = whole.some(isPdfReference) ? await referencePdfPages([...state.images, ...whole]) : new Map();
   // Nothing is waited for from here on: other files may have been added during the reads, so the free places count now.
-  const { unique: notListed, duplicateCount } = uniqueImageEntries(images);
+  const stillWanted = take();
+  const wanted = read.filter((_image, index) => stillWanted[index]);
+  const images = wanted.filter(Boolean);
+  // A missing file chosen again takes its own place: it is no new file, and never one too many.
+  const back = draftFileContents.placesOf(images);
+  const listed = state.images.map((image) => back.get(image) || image);
+  const { unique: notListed, duplicateCount } = uniqueImageEntries(images.filter((image) => !listed.includes(image)), listed);
   const theDesign = [...state.images, ...notListed].find(isDesignReference);
   const unique = notListed.filter((image) => image === theDesign || !isDesignReference(image));
   const secondDesign = leftOut.secondDesign + notListed.length - unique.length;
   const added = unique.slice(0, imageCapacity());
   const overflowCount = unique.length - added.length + leftOut.tooMany;
-  const unreadable = read.length - images.length;
+  const unreadable = wanted.length - images.length;
   const unreadableMessage = "The selected file could not be securely verified. Please try adding it again.";
   if (unreadable) unreadFileMessage = withErrorCode(unreadableMessage, "FILE_UNREADABLE");
   const duplicateMessage = duplicateCount ? ` ${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
@@ -2965,33 +2977,36 @@ async function addReferenceFiles(files, leftOut) {
     + refused(unreadable, unreadableMessage, counted) + (leftOut.wrongType ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "");
   const leftOutCode = leftOut.wrongType ? "UNSUPPORTED_MEDIA" : unreadable ? "FILE_UNREADABLE" : "UPLOAD_LIMIT_EXCEEDED";
   if (!images.length) {
-    refuseReferenceFiles(leftOutMessage(false).trim(), leftOutCode);
+    // Nothing is said of files staff removed while they waited.
+    if (leftOutMessage(false)) refuseReferenceFiles(leftOutMessage(false).trim(), leftOutCode);
     return;
   }
   const sayLeftOut = () => {
     if (leftOutMessage(true)) showFileRefusal(leftOutMessage(true).trim(), leftOutCode);
   };
-  if (!added.length) {
+  if (!added.length && !back.size) {
     sayLeftOut();
     sayUploadResult(`${duplicateMessage}${leftOutMessage(true)}`.trim());
     return;
   }
-  const nextImages = [...state.images, ...added];
+  const nextImages = [...listed, ...added];
   if (nextImages.reduce((total, image) => total + (Number(image.size) || 0), 0) > MAX_REFERENCE_TOTAL_MIB * 1024 * 1024) {
     refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  if (added.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
+  if ([...added, ...back.values()].some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
     refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  state.images = nextImages;
-  uploadCards.noteChosen(added);
+  back.forEach((image, place) => Object.assign(place, image));
+  state.images = [...state.images, ...added];
+  uploadCards.noteChosen([...back.keys(), ...added]);
   renderFiles();
   if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
   const generator = currentGenerator();
   sayLeftOut();
-  sayUploadResult(`${added.length} new ${generator.imageNoun}${added.length === 1 ? "" : "s"} added.${duplicateMessage}${leftOutMessage(true)}`);
+  const count = added.length + back.size;
+  sayUploadResult(`${count} new ${generator.imageNoun}${count === 1 ? "" : "s"} added.${duplicateMessage}${leftOutMessage(true)}`);
   keepQuoteChange();
   return true;
 }
@@ -4832,8 +4847,9 @@ function applyDefaultQuoteDate() {
 
 function renderFiles() {
   const focused = uploadCards.focusedFile();
-  elements.imageIntake.classList.toggle("has-images", Boolean(state.images.length));
-  elements.fileList.innerHTML = state.images
+  const files = [...state.images, ...filesWaiting.here()];
+  elements.imageIntake.classList.toggle("has-images", Boolean(files.length));
+  elements.fileList.innerHTML = files
     .map((image, index) => {
       const thumb = isPdfReference(image) || isDesignReference(image)
         ? `<span class="file-thumb file-thumb-file" aria-hidden="true">${referenceFileTypeLabel(image)}</span>`
@@ -4848,12 +4864,12 @@ function renderFiles() {
             <span></span>
             <div class="sr-only"></div>
           </div>
-          <button class="file-remove" type="button" data-remove-image="${index}" aria-label="Remove ${escapeHtml(image.name)}">x</button>
+          <button class="file-remove" type="button" ${index < state.images.length ? `data-remove-image="${index}"` : `data-remove-waiting="${index - state.images.length}"`} aria-label="Remove ${escapeHtml(image.name)}">x</button>
         </div>
       `;
     })
     .join("");
-  uploadCards.drew(state.images, focused);
+  uploadCards.drew(files, focused);
 }
 
 // The mark on each file card of Upload (#429): saved with the quote, missing, or none. It is set on the cards that are there,
@@ -4883,7 +4899,9 @@ class UploadCards {
   drew(files, focused) {
     this.drawn = [...files];
     this.mark();
-    this.removeButtons()[this.drawn.indexOf(focused)]?.focus({ preventScroll: true });
+    // One that waited is another object once the quote has it.
+    const isFocused = (file) => file === focused || (focused?.sessionId !== undefined && file.name === focused.name && file.size === focused.size);
+    this.removeButtons()[this.drawn.findIndex(isFocused)]?.focus({ preventScroll: true });
   }
 
   // The large ticks show once, for files chosen here, from when staff see them saved. A quote that opens again has small ones.
@@ -4903,8 +4921,9 @@ class UploadCards {
 
   mark() {
     updateGeneratorCopy();
-    if (elements.imageInput) elements.imageInput.disabled = state.images.length >= MAX_REFERENCE_IMAGES;
-    const standings = this.drawn.map((file) => draftFileContents.standingOf(file));
+    if (elements.imageInput) elements.imageInput.disabled = !takesReferenceFiles();
+    const waits = (file) => filesWaiting.files.includes(file);
+    const standings = this.drawn.map((file) => (waits(file) ? (file.lost ? "missing" : "") : draftFileContents.standingOf(file)));
     this.showLargeTicks(standings);
     [...elements.fileList.children].forEach((card, index) => {
       const file = this.drawn[index];
@@ -4917,7 +4936,7 @@ class UploadCards {
       }
       mark.classList.toggle("is-small", standing === "saved" && !this.justSaved.has(file));
       card.classList.toggle("is-missing", standing === "missing");
-      const unread = referenceFileIsHere(file) || draftFileContents.picturesAreComing() ? "" : " - file unavailable";
+      const unread = waits(file) || referenceFileIsHere(file) || draftFileContents.picturesAreComing() ? "" : " - file unavailable";
       const words = standing === "missing" ? "Not uploaded. Add it again." : `${referenceFileTypeLabel(file)} - ${formatBytes(file.size)}${unread}`;
       const line = card.querySelector("strong + span");
       if (line.textContent !== words) line.textContent = words;
@@ -4926,6 +4945,78 @@ class UploadCards {
 }
 
 const uploadCards = new UploadCards();
+
+// The files of a choice with a PDF, until the quote has them (#429). Their pages count with those of the quote's own PDFs,
+// which may still be on their way, so each has its card on Upload at once. They are kept with the tab's browser copy: one
+// whose read a refresh ended is lost, and its card says so until staff choose it again or remove it.
+class FilesWaiting {
+  // { name, type, size, sessionId, lost, choice }, of every quote: another one opened meanwhile changes nothing here.
+  files = [];
+
+  here() {
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    return this.files.filter((file) => file.sessionId === sessionId);
+  }
+
+  show() {
+    renderFiles();
+    saveSessionState();
+  }
+
+  // Shows these chosen files while add reads and adds them. add gets a call that ends their wait: it says which of them
+  // staff did not remove meanwhile. With none left nothing waits for the read any more.
+  async during(chosen, add) {
+    const again = this.here().filter((file) => file.lost && chosen.some(({ name, size }) => name === file.name && size === file.size));
+    const choice = {};
+    const removed = new Promise((resolve) => { choice.end = resolve; });
+    const waiting = chosen.some(isPdfReference) ? chosen.map(({ name, type, size }) => (
+      { name, type: referenceFileType({ name, type }), size, sessionId: safeQuoteSessionId(state.quoteSessionId || ""), lost: false, choice })) : [];
+    const take = () => {
+      const kept = chosen.map((_file, index) => !waiting.length || this.files.includes(waiting[index]));
+      this.files = this.files.filter((file) => !waiting.includes(file));
+      return kept;
+    };
+    if (again.length || waiting.length) {
+      this.files = [...this.files.filter((file) => !again.includes(file)), ...waiting];
+      this.show();
+    }
+    try {
+      return await Promise.race([add(take), removed]);
+    } finally {
+      // Files that were not added leave no card.
+      take();
+      if (uploadCards.drawn.some((file) => waiting.includes(file))) this.show();
+    }
+  }
+
+  drop(isDropped) {
+    const dropped = this.files.filter(isDropped);
+    this.files = this.files.filter((file) => !dropped.includes(file));
+    dropped.forEach(({ choice }) => { if (choice && !this.files.some((file) => file.choice === choice)) choice.end(); });
+  }
+
+  remove(file) {
+    this.drop((one) => one === file);
+    this.show();
+  }
+
+  // A new quote gets its id with its first save.
+  takeId(sessionId) {
+    this.files.forEach((file) => { file.sessionId ||= sessionId; });
+  }
+
+  forCopy() {
+    return this.files.map(({ name, type, size, sessionId }) => ({ name, type, size, sessionId }));
+  }
+
+  restore({ filesWaiting: files }) {
+    const named = (Array.isArray(files) ? files : []).filter((file) => isPlainObject(file) && typeof file.name === "string" && file.name);
+    this.files = named.map(({ name, type, size, sessionId }) => (
+      { name, type: String(type || ""), size: Number(size) || 0, sessionId: safeQuoteSessionId(sessionId || ""), lost: true }));
+  }
+}
+
+const filesWaiting = new FilesWaiting();
 
 function normalizeLineItem(item = {}) {
   item = typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item;
@@ -6856,6 +6947,22 @@ class DraftFileContents {
     return this.heldRecord(file) ? "" : "missing";
   }
 
+  // The missing files of the quote whose contents are not here either, so only the same file chosen again brings them back.
+  lost() {
+    return state.images.filter((file) => !referenceFileIsHere(file) && this.standingOf(file) === "missing");
+  }
+
+  // The missing files among which these chosen ones are: each with the chosen file that is the same.
+  placesOf(chosen) {
+    const places = new Map();
+    const lost = this.lost();
+    chosen.forEach((image) => {
+      const place = lost.find((file) => !places.has(file) && dashboardDraftImagePayloadMatches(image, file));
+      if (place) places.set(place, image);
+    });
+    return places;
+  }
+
   // True while the page has a file change the server has not confirmed: a file or logo added, replaced or removed. A file
   // neither of them has the content of cannot be sent, so it is not a change.
   listIsOwed() {
@@ -7771,6 +7878,7 @@ function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
   if (entryNotKept && entryNotKept.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) copy.entryNotKept = entryNotKept;
   const reMessage = halfTypedReMessage.now();
   if (reMessage) copy.reMessage = reMessage;
+  if (filesWaiting.files.length) copy.filesWaiting = filesWaiting.forCopy();
   // A page being left, hidden or signed in again may next be read by a newer release (recoveryCopyFingerprint).
   if (state.quoteSessionDraftSaveStarted && (state.isPageUnloading || state.authenticationRecoveryRequested || document.visibilityState === "hidden")) {
     copy.draftFingerprint = recoveryCopyFingerprint(copy);
@@ -8449,7 +8557,8 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   if (isOwnedBrowserSnapshot) {
     entryNotKept = recoveryEntryNotKept(savedState);
     halfTypedReMessage.restore(savedState);
-  }
+    filesWaiting.restore(savedState);
+  } else filesWaiting.drop((file) => !file.sessionId);
   const recoveredVersion = isOwnedBrowserSnapshot ? savedState.pricingDraftVersion : options.serverDraftVersion;
   state.pricingDraftVersion = targetSessionId ? false : "";
   state.quoteSaveConflictAnnounced = false;
@@ -8652,7 +8761,7 @@ function keptQuoteIsSettled() {
   const version = state.pricingDraftVersion;
   return validQuoteDraftVersion(version) && recoveryCleanDraftVersion() === version && !ownQuoteSaves.unanswered()
     && !quoteSaveConflict.held() && !entryNotKept && !halfTypedReMessage.now() && !basisChatReplyWaits(state.basisChat, state.activeJob)
-    && !draftFileContents.listIsOwed() && !untakenPricingReference();
+    && !draftFileContents.listIsOwed() && !untakenPricingReference() && !filesWaiting.here().length;
 }
 
 function keptQuoteIsOnDashboard() {
@@ -9876,7 +9985,7 @@ function uploadPricesDiffer() {
 }
 
 function uploadHasWorkToClear() {
-  return state.images.length > 0 || Boolean(String(elements.knownDetails?.value || "").trim())
+  return state.images.length > 0 || filesWaiting.here().length > 0 || Boolean(String(elements.knownDetails?.value || "").trim())
     || pendingPricingReferenceSelectionChanged() || uploadPricesDiffer();
 }
 
@@ -9886,6 +9995,8 @@ function resetImagesDraft() {
   if (appIsBusy()) return;
   const hadKnownDetails = Boolean(String(elements.knownDetails?.value || "").trim()), pricesDiffer = uploadPricesDiffer();
   state.images = [];
+  const waiting = filesWaiting.here();
+  filesWaiting.drop((file) => waiting.includes(file));
   if (elements.imageInput) elements.imageInput.value = "";
   setImageUploadStatus("");
   renderMessages([], "", { source: "file" });
@@ -9971,6 +10082,7 @@ function resetCurrentQuoteDraftState() {
   state.pricingReferenceId = "";
   state.pricingReferenceSource = "";
   state.images = [];
+  filesWaiting.drop((file) => !file.sessionId);
   setImageUploadStatus("");
   state.headerLogo = null;
   state.feedbackContextRequestId += 1;
@@ -22759,7 +22871,7 @@ function sayEntryNotKept() {
 function clearedCopyStaysCleared() {
   try {
     return window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) === null
-      && !entryNotKept && !recoveryWorkIsOpen() && !basisChatReplyWaits(state.basisChat, state.activeJob) && !logout.quoteIsUnsent();
+      && !entryNotKept && !recoveryWorkIsOpen() && !basisChatReplyWaits(state.basisChat, state.activeJob) && !filesWaiting.here().length && !logout.quoteIsUnsent();
   } catch {
     return false;
   }
@@ -29587,9 +29699,10 @@ function wireEvents() {
   });
 
   elements.fileList.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-remove-image]");
+    const button = event.target.closest("[data-remove-image], [data-remove-waiting]");
     if (!button) return;
-    removeImageAt(Number(button.dataset.removeImage));
+    if (button.dataset.removeWaiting) filesWaiting.remove(filesWaiting.here()[Number(button.dataset.removeWaiting)]);
+    else removeImageAt(Number(button.dataset.removeImage));
   });
 
   document.querySelectorAll("button[data-side-panel]").forEach((button) => {

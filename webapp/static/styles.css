@@ -4475,6 +4475,11 @@ h3 {
   pointer-events: none;
 }
 
+/* The picture of a PDF or a 3D file starts lower in its card (.file-item span). */
+span.file-thumb + .file-mark {
+  top: 4px;
+}
+
 .file-mark[data-standing="saved"] {
   background: var(--file-saved-tint);
 }
