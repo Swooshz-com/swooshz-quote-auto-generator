@@ -533,17 +533,21 @@ class CatalogRowEvidence:
         return other_script_words(next(iter(catalog_reference_values(self.item)), ""))
 
     @cached_property
-    def is_named_in_another_script_only(self) -> bool:
-        """Whether the Latin letters of its name are only the unit in front: "m run" and "set" say no more of it than "sqm" does."""
-        name = comparable_catalog_description_key(next(iter(catalog_reference_values(self.item)), ""))
-        return bool(self.other_script) and not without_leading_unit(f"{name} ")
-
-    @cached_property
     def inference_tokens(self) -> frozenset[str]:
         return frozenset(
             token
             for value in catalog_inference_values(self.item)
             for token in catalog_inference_tokens(value)
+        )
+
+    @cached_property
+    def tokens_beside_its_unit(self) -> frozenset[str]:
+        """Its words without the unit in front of a name in another script: "m run" and "set" say no more of such an item than "sqm" does."""
+        return frozenset(
+            token
+            for value in catalog_inference_values(self.item)
+            for token in catalog_inference_tokens(
+                value if not other_script_words(value) else without_leading_unit(f"{comparable_catalog_description_key(value)} "))
         )
 
     @cached_property
@@ -1248,7 +1252,8 @@ def catalog_line_contradicts_item(
         names_this_longer_item_in_part(detail_text, item, evidence) or names_this_item_and_a_longer_one(line_text, item, evidence)
     )):
         return True
-    if selected_reference or not line_tokens or not item_tokens or evidence.row(item).is_named_in_another_script_only:
+    item_tokens = evidence.row(item).tokens_beside_its_unit
+    if selected_reference or not line_tokens or not item_tokens:
         return False
     overlap = line_tokens & item_tokens
     if len(overlap) >= 2:

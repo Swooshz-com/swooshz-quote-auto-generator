@@ -128,6 +128,19 @@ class RevisedLineOnTheQuoteTest(unittest.TestCase):
                     {**scaffold.payload(), "line_items": [row], "quote_basis_sections": sections}, [dict(row)], ledger_view=webapp.PricingLedgerView(ledger))
                 self.assertEqual(priced["pricing_authority"]["variant"], variant)
 
+    def test_only_the_unit_in_front_of_a_name_in_another_script_says_nothing_of_the_item(self):
+        def refused(words, listed):
+            return webapp.catalog_line_contradicts_item(words, listed, catalog_items=[listed])
+
+        carpet = item("x", "sqm \u5730\u6bef")
+        self.assertFalse(refused("\u5730\u6bef, blue", item("x", "m run \u5730\u6bef", "m")))
+        self.assertFalse(refused("Run of carpet", item("x", "m run drape", "m")))
+        # The English words the price list does have for it are still compared.
+        for more in ({"match_terms": ["red carpet"]}, {"aliases": ["red carpet"]}, {"object_families": ["carpet"]}, {"description": "m run \u5730\u6bef carpet"}):
+            with self.subTest(more):
+                self.assertTrue(refused("Glass counter", {**item("x", "m run \u5730\u6bef", "m"), **more}))
+                self.assertFalse(refused("Red carpet", {**carpet, **more}))
+
     def test_storage_that_is_away_stops_re_before_its_answer_is_paid_for(self):
         payload = chat.stress_payload()
         away = webapp.SqagStorageAccessError("storage is away")
