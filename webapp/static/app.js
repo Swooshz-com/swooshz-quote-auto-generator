@@ -5090,7 +5090,6 @@ function wireRichTextEditors() {
     // changed, so the change is marked and the quote is saved to the server soon after (#209).
     editor.addEventListener("input", () => {
       syncRichTextSource(editor);
-      syncControlStates();
       qs(`#${editor.dataset.richTextSource}`)?.dispatchEvent(new Event("input"));
     });
     // Left, a one-line box shows its first words again, as a plain box does.
@@ -14070,10 +14069,10 @@ function updateDownloadButton() {
   if (!elements.sideDownloadButton && !elements.sideViewPdfButton) return;
   const freshFile = downloadFileIsFresh(state.downloadFile) ? state.downloadFile : null;
   const freshPdfFile = elements.sideViewPdfButton && pdfFileIsFresh(state.pdfFile) ? state.pdfFile : null;
-  const validation = outputRowsValid();
   const onOutput = state.activeSidePanel === "output";
-  const downloadReason = downloadButtonBlockReason(validation, Boolean(freshFile));
-  const pdfReason = downloadButtonBlockReason(pdfRowsValid(), Boolean(freshPdfFile));
+  // On the other steps the buttons are hidden and give no reason, so no row is read for one.
+  const downloadReason = onOutput ? downloadButtonBlockReason(outputRowsValid(), Boolean(freshFile)) : "";
+  const pdfReason = onOutput ? downloadButtonBlockReason(pdfRowsValid(), Boolean(freshPdfFile)) : "";
   const enabled = onOutput && !downloadReason;
   const pdfEnabled = onOutput && !pdfReason;
   if (elements.sideDownloadButton) {
@@ -22628,10 +22627,12 @@ function handleQuoteDetailFieldChange(event = {}) {
   } else if (madeFilesChanged) {
     invalidateGeneratedExportsForPresentationChange();
   }
-  updateOutputHeader();
+  // On a long quote each of these reads every row, for each key typed (#445): Output's header only where it can change, and the
+  // browser copy, which syncControlStates writes, once.
+  if (commercialChanged) updateOutputHeader();
   syncControlStates();
   if (quoteSessionDraftStateCanSave()) {
-    queueQuoteSessionDraftStateSave({ quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
+    queueQuoteSessionDraftStateSave({ sessionStateSaved: true, quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
   }
 }
 
