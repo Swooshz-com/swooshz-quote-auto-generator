@@ -7,6 +7,8 @@ from unittest import mock
 from tests.gateway_test_support import revise_line_reply
 from tests import test_ai_basis_chat_stress as chat
 from tests import test_booth_profile_lines as booth
+from tests import test_duplicate_rows as drafts
+from tests import test_pricing_catalog_prompt as catalog_prompt
 from tests import test_webapp as existing
 from webapp import server as webapp
 
@@ -99,6 +101,32 @@ class RevisedLineOnTheQuoteTest(unittest.TestCase):
         # The same unit said another way, and a change that leaves the unit alone, mark nothing.
         _sent, after = self.ask(line(), MARKED, "make it 40 m2", unit="sqm", quantity=40)
         self.assertNotIn("own_unit", after)
+
+    def test_a_saved_price_comes_back_on_a_line_that_staff_gave_another_unit_and_on_no_other(self):
+        listed = [{**item("lift", "Forklift", "hour", 80), "section": "Synthetic"}]
+        scaffold = drafts.DuplicateRowsDraftTest()
+        self.addCleanup(scaffold.doCleanups)
+        with mock.patch.object(catalog_prompt, "synthetic_rows", return_value=listed):
+            scaffold.setUp()
+        draft = scaffold.draft([{**drafts.line("lift-line", 1), "text": "[ Forklift ]", "unit": "hour", "keyword": "lift"}])
+        basis = draft["pricing_reference_basis"]
+        [row] = [{**row, "pricing_authority": {"variant": "none"}} for row in draft["line_items"]]
+        [section] = draft["quote_basis_sections"]
+        [analysed] = section["lines"]
+        ledger = {"revision": 0, "rows": {}}
+        outcomes, _changed = webapp.plan_pricing_selection_grants(
+            [{"source_basis_line_id": "lift-line", "catalog_item_id": "lift", "expected_revision": 0}], ledger,
+            {"lineItems": [row], "quoteBasisSections": [{**section, "lines": [{**analysed, "tag": "Include"}]}]},
+            (basis["source"], basis["id"], basis["digest"], basis["currency"]), webapp.pricing_catalog_runtime_lookup({"items": listed}), {})
+        self.assertEqual([outcome["status"] for outcome in outcomes], ["selected"], outcomes)
+        # The earlier analysis measured the line by the piece.
+        ledger["rows"]["lift-line"]["source_unit"] = "nos"
+        for marks, variant in (({"own_unit": "hour"}, "catalog"), ({}, "none")):
+            with self.subTest(marks):
+                sections = [{**section, "lines": [{**analysed, "tag": "Include", **marks}]}]
+                [priced] = webapp.line_items_with_confirmed_basis_selections(
+                    {**scaffold.payload(), "line_items": [row], "quote_basis_sections": sections}, [dict(row)], ledger_view=webapp.PricingLedgerView(ledger))
+                self.assertEqual(priced["pricing_authority"]["variant"], variant)
 
     def test_storage_that_is_away_stops_re_before_its_answer_is_paid_for(self):
         payload = chat.stress_payload()
