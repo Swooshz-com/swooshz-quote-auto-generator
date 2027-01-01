@@ -22423,7 +22423,7 @@ def reference_file_max_bytes(mime_type: str) -> int:
 def reference_file_mime_type(entry: dict[str, Any]) -> str:
     """What a reference file is. A picture or PDF as its data URL says (its reader checks its bytes); any other file by its
     first bytes, as a browser may call a .3ds a picture, and never a 3D file because the browser says so; one without
-    contents by the type the server recorded."""
+    contents by the type the server recorded, or by its name where a browser gave it none."""
     declared = declared_file_type(entry)
     if has_contents(entry):
         if clean_text(entry["data_url"][:256]).startswith(REFERENCE_MEDIA_DATA_URL_PREFIXES):
@@ -22432,7 +22432,10 @@ def reference_file_mime_type(entry: dict[str, Any]) -> str:
     if is_design_type(declared) or declared in REFERENCE_MEDIA_TYPES:
         return declared
     named = model_intake.staff_kind_of_name(entry.get("name"))
-    return model_intake.STAFF_DESIGN_FORMATS[named].media_type if named else declared
+    if named:
+        return model_intake.STAFF_DESIGN_FORMATS[named].media_type
+    is_pdf = not is_picture_type(declared) and clean_text(entry.get("name")).lower().endswith(".pdf")
+    return REFERENCE_KIND_TYPES["pdf"] if is_pdf else declared
 
 
 def declared_file_type(entry: dict[str, Any]) -> str:

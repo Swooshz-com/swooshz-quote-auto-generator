@@ -1,11 +1,11 @@
 // The files staff get are the ones a run now would make (#429): View PDF asks the server the same question as Download Excel,
-// and a Re sends no picture's contents. Each part is a run of its own on database storage,
+// a run that brings no file says so, and a Re sends no picture's contents. Each part is a run of its own on database storage,
 // as live keeps quotes. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { FinishedQuoteChecks } from "./lib/finished-quote.mjs";
 import { fingerprint } from "./lib/quote-flow-steps.mjs";
-import { assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
+import { assert, duplicateQuote, syntheticPdf } from "./lib/synthetic-quote-run.mjs";
 
 const ASK = /[?&]ask=as-made-now$/;
 const CARPET = "sqm synthetic carpet tile";
@@ -239,25 +239,25 @@ async function atWork(checks) {
 
   await pdfAgain();
   await meanwhile("PDF ready", async (answered) => {
-    await checks.run.openPanel(page, "customer");
-    await page.locator("#projectNumberEditor").fill("");
-    await page.keyboard.type("SQ");
-    await answered();
-    await page.keyboard.type(" 7 B");
-    checks.expect(await page.locator("#projectNumberEditor").innerText(), "SQ 7 B", "a project number typed while the server is asked lost letters");
-    await page.keyboard.press("Tab");
-  });
-  await flow.nextToOutput();
-  await file.anew("after a project number typed while the server was asked");
-
-  await pdfAgain();
-  await meanwhile("PDF ready", async (answered) => {
     await page.locator("[data-output-delete-row]").first().click();
     await page.locator("#outputDeleteModal").waitFor();
     await answered();
     await page.locator("#cancelOutputDeleteButton").click();
   });
   await file.kept("after a question that was open while the server was asked");
+
+  // A half-typed size on Quote Basis: no other rule keeps the window closed over it.
+  await pdfAgain();
+  await meanwhile("PDF ready", async (answered) => {
+    await checks.run.openPanel(page, "basis");
+    await (await checks.run.basisControl(page, "carpet", "[data-basis-quantity-edit]")).click();
+    await page.locator("#basisReviewSurface .basis-quantity-input").first().fill("");
+    await page.keyboard.type("1");
+    await answered();
+    await page.keyboard.type("2");
+    await page.keyboard.press("Enter");
+  });
+  checks.expect(await page.evaluate(() => String(state.quoteBasisSections.flatMap(({ lines }) => lines).find(({ id }) => id === "carpet").quantity)), "12", "a size typed while the server is asked is not the one typed");
 }
 
 // Does this, and waits until the run it starts has made its file and is held there. Returns what lets it go on.
@@ -271,6 +271,41 @@ async function holdRuns(checks, start) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   return () => fs.rm(hold);
+}
+
+// A run whose answer has no file says so, also when the page was refreshed meanwhile, and a PDF run promises no Excel that is
+// not there. One that has its Excel, and a refreshed PDF run: resumedPdfStatusCases, tests/quote_flow_reliability_harness.cjs.
+async function withoutFile(checks) {
+  await checks.priced();
+  const { page, flow } = checks;
+  const failed = ["Failed", /^Failed\. Please try again\..*Code: EXPORT_FAILED\.$/];
+  await page.route("**/api/jobs/job-*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (body.status === "completed") {
+      body.result.files = [];
+      for (const file of Object.values(body.result.quote_session.exports)) Object.assign(file, { url: null, view_url: null });
+    }
+    await route.fulfill({ response, json: body });
+  });
+  for (const [how, press, status, words] of [
+    ["an Excel run", () => page.locator(BUTTONS.excel).click(), ...failed],
+    ["an Excel run of a refreshed page", async () => {
+      const release = await holdRuns(checks, () => page.locator(BUTTONS.excel).click());
+      await flow.refresh();
+      await release();
+    }, ...failed],
+    ["a PDF run", () => page.locator(BUTTONS.pdf).click(), "PDF unavailable", /^The export completed but did not return a PDF file\. Code: EXPORT_FAILED\.$/],
+  ]) {
+    await flow.idle();
+    await press();
+    await boxCloses(page);
+    await page.locator("#stepMessagePopup").waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+    const said = await checks.said();
+    if (!words.test(said)) checks.faults.push(`${how} without its file says: ${said}`);
+    checks.expect(await page.evaluate(() => elements.resultStatus.textContent), status, `${how} without its file ends as if it had one`);
+    await checks.closeMessage();
+  }
 }
 
 // A Re names the quote's pictures and sends no contents. The AI is asked the same words as by a page from before, which sends
@@ -308,6 +343,34 @@ async function re(checks) {
   const copy = await duplicateQuote(checks.page, id);
   assert(!copy.error, "the quote was not copied", copy);
   await ask("on a copy");
+  await reWithoutAType(checks);
 }
 
-await new FinishedQuoteChecks("current-files").runPart({ pdf, pdfRead, pdfAsks, ready, atWork, re });
+// The quote's only file is a PDF, on a computer whose browser knows no type for one: just chosen, and after a refresh.
+async function reWithoutAType(checks) {
+  const { page, flow, run } = checks;
+  await flow.toDashboard();
+  await run.buildToBasis(page, { atUpload: async () => {
+    await page.evaluate((base64) => {
+      const files = new DataTransfer();
+      files.items.add(new File([Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0))], "Synthetic plan.pdf"));
+      elements.imageInput.files = files.files;
+      elements.imageInput.dispatchEvent(new Event("change", { bubbles: true }));
+    }, syntheticPdf(1).toString("base64"));
+    await page.locator("#fileList .file-item").nth(1).waitFor();
+    await page.locator('#fileList [data-remove-image="0"]').click();
+    await page.waitForFunction(() => state.images.length === 1 && document.querySelectorAll("#fileList .file-item").length === 1);
+  } });
+  const named = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/jobs" && request.postDataJSON().type === "basis_chat") named.push(...request.postDataJSON().payload.images);
+  });
+  for (const how of ["just chosen", "after a refresh"]) {
+    if (named.length) await flow.refresh();
+    await flow.revise("carpet", "Say where it is laid", { text: `${CARPET} ${how}`, tag: null, quantity: null, unit: null })
+      .catch(async () => checks.faults.push(`a Re on a PDF without a type, ${how}, says: ${await page.locator("#basisChatMessages").innerText()}`));
+  }
+  checks.expect(named[0], { name: "Synthetic plan.pdf", type: "application/octet-stream" }, "the browser knows the PDF's type, so this checks nothing");
+}
+
+await new FinishedQuoteChecks("current-files").runPart({ pdf, pdfRead, pdfAsks, ready, atWork, withoutFile, re });
