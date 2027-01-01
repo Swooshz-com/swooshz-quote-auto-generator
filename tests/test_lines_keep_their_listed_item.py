@@ -47,11 +47,13 @@ PARTITIONS = tuple(listed(item_id, name, "sqm", price, object_families=["partiti
     ("a-white", "Partition wall, white, with window", 80), ("blue", "Partition wall, blue, with door", 75)))
 TABLES = (listed("table", "Table", "nos", 40), listed("round", "Round table", "nos", 55))
 GLASS, WOOD = "\u73bb\u7483", "\u6728\u677f"
-# Pairs of names, and whether they are one name: every dash a word processor writes is a hyphen, or a minus sign in front of a number.
+# Pairs of names, and whether they are one name: every dash a word processor or a Chinese keyboard writes is a hyphen, or a minus sign in
+# front of a number.
 ALIKE = (*((f"{thing} {dash} blue", f"{thing} - blue", True) for thing, dash in zip(
-             ("Sofa", "Chair", "Stool", "Bench", "Shelf", "Plinth"), "\u2010\u2011\u2012\u2013\u2014\u2015")),
+             ("Sofa", "Chair", "Stool", "Bench", "Shelf", "Plinth", "Ottoman", "Armchair"), "\u2010\u2011\u2012\u2013\u2014\u2015\ufe63\uff0d")),
          ("Pop\u2011up wall", "Pop up wall", True), ("Truss F34-300", "Truss F34 300", True), ("Panel 5\u201310", "Panel 5 10", True), ("Tent peg (steel)", "Tent peg steel", True),
-         ("Freezer -5 deg", "Freezer 5 deg", False), ("Chiller \u22125 deg", "Chiller 5 deg", False), ("Cooler \u22125 deg", "Cooler -5 deg", True))
+         ("Freezer -5 deg", "Freezer 5 deg", False), ("Chiller \u22125 deg", "Chiller 5 deg", False), ("Cooler \u22125 deg", "Cooler -5 deg", True),
+         ("Icebox \uff0d5 deg", "Icebox 5 deg", False))
 LIGHTS = (listed("arm", "LED arm light", "nos", 15), listed("counter", "Reception counter", "nos", 300, object_families=["counter"]))
 
 

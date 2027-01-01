@@ -27749,7 +27749,7 @@ class ItemsNamedByTheReply:
         capitals, stops, commas, brackets and hyphens in its name, or the unit in front of it; a sign can ("<3m", ">3m", "-5").
         Any dash is a hyphen, as `possibleMatchTexts` in app.js reads it."""
         remarks = [remark[:MAX_PROMPT_CATALOG_DESCRIPTION_CHARS] for remark in item["remarks"][:MAX_PROMPT_CATALOG_ALIASES]]
-        plain = re.sub("[\u2010-\u2015\u2212]", "-", clean_text(item["pricing_reference_description"]))
+        plain = re.sub("[\u2010-\u2015\u2212\ufe63\uff0d]", "-", clean_text(item["pricing_reference_description"]))
         name = re.sub(r"(?:[\s.,;:'\"()\[\]]|-(?!\d)|(?<=\w)-)+", " ", plain.casefold()).strip()
         return [item["section"], catalog_item_unit_hint(item), without_leading_unit(name), remarks]
 
