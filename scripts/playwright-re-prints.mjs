@@ -255,8 +255,8 @@ const parts = {
     await flow.confirmPricing();
     await staff.typeInOutput(page, "typed", "unit_price_override", "12.5");
     await run.openPanel(page, "basis");
-    same(await said(flow, "typed", ...ASKED.typed), "It keeps its typed price, 12.50 USD per sqm.", "the preview of a typed price");
-    same(await said(flow, "detail", ...ASKED.detail), ASKED.detail[2], "the preview of a price of the list");
+    same(await said(flow, "typed", ...ASKED.typed.slice(0, 2)), "It keeps its typed price, 12.50 USD per sqm.", "the preview of a typed price");
+    same(await said(flow, "detail", ...ASKED.detail.slice(0, 2)), ASKED.detail[2], "the preview of a price of the list");
     await flow.confirmPricing();
     same(await shown(page), { detail: [ASKED.detail[1], "20.00", "720.00"], typed: [ASKED.typed[1], "12.50", "450.00"] }, "Output after Re");
     await flow.checkExcelIsOutput(await flow.excel());
@@ -292,9 +292,9 @@ const parts = {
       ["included", "in white, in Chinese, and 6 of them", WHITE, { quantity: 6 }, CHAIR],
     ]) same(await said(flow, id, message, text, size), price, "what the preview says of the price of " + id);
     await flow.confirmPricing();
-    const expected = { detail: ["Forklift, with driver", "80.00", "2,880.00"], "words-typed": ["Platform as agreed", "???", "???"], own: ["synthetic cafe chair, white", "6.00", "12.00"],
-      "ticked-back": ["Forklift, with driver", "80.00", "160.00"], "other-item": ["Forklift", "80.00", "240.00"], typed: [ASKED.typed[1], "12.50", "450.00"], included: [WHITE, "6.00", "36.00"],
-      "typed-own": ["Storage room door with lock", "-", "Price to be discussed"] };
+    const expected = { detail: ["Forklift, with driver", "80.00", "2,880.00"], "other-item": ["Forklift", "80.00", "240.00"], "words-typed": ["Platform as agreed", "???", "???"],
+      "ticked-back": ["Forklift, with driver", "80.00", "160.00"], own: ["synthetic cafe chair, white", "6.00", "12.00"], typed: [ASKED.typed[1], "12.50", "450.00"],
+      "typed-own": ["Storage room door with lock", "-", "Price to be discussed"], included: [WHITE, "6.00", "36.00"] };
     same(await shown(page), expected, "Output after Re");
     await staff.typeInOutput(page, "words-typed", "unit_price_override", "44");
     expected["words-typed"] = ["Platform as agreed", "44.00", "396.00"];
@@ -303,7 +303,7 @@ const parts = {
     // Another analysis: the price staff typed on a line to which Re only added words stays, and the findings name it.
     await flow.analyseAgain(cannedDraft(ids.map((id) => LINES[id])));
     const finding = await page.evaluate(() => state.analysisFindings.filter((entry) => entry.id === "typed-prices").map((entry) => entry.text).join(" "));
-    assert(finding.includes("Re-Analyse put its own words or section back and kept the") && finding.includes(`12.50, given for ${ASKED.typed[1]}`), "the findings do not name the kept price", finding);
+    assert(finding.startsWith(`Re-Analyse put its own words or section back and kept the prices given for yours: "sqm synthetic carpet tile" (SGD 12.50, given for "${ASKED.typed[1]}")`), "the findings do not name the kept price", finding);
     await staff.decideAll(page);
     await flow.confirmPricing();
     same((await shown(page)).typed, ["sqm synthetic carpet tile", "12.50", "450.00"], "the typed price after another analysis");

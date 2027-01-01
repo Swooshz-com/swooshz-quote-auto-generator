@@ -19956,9 +19956,11 @@ function applyAnalysedDraft(data = {}) {
   // A line staff gave other words in Quote Basis is another line: its price is not for the one the analysis writes. More words
   // for the same item, as Re adds them, leave it that item at its price.
   const [lineNow, lineThen] = [HeldOutput.lines(), HeldOutput.lines(analysed?.quote_basis_sections)].map(HeldOutput.byId);
+  const inOwnWords = new Set((state.quoteBasisSections || []).flatMap((section) => section.lines || []).filter((line) => line.own_words === true && line.pricing_keyword)
+    .flatMap((line) => [line.id, line.source_line_item_id].filter(Boolean).map(String)));
   const reworded = (id) => {
     const [now, then] = [lineNow.get(id), lineThen.get(id)];
-    return now?.text !== then?.text && !(now?.own_words === true && now.pricing_keyword && now.pricing_keyword === then?.pricing_keyword);
+    return now?.text !== then?.text && !(inOwnWords.has(id) && now.pricing_keyword === then?.pricing_keyword);
   };
   // A refused currency's message names lines and prices this analysis may write anew, and an Output it closes.
   renderMessages([], "", { source: CURRENCY_KEPT_SOURCE });
