@@ -2,8 +2,8 @@
 
 A new quote left by Back to Dashboard, the app's name or a closed tab, and one still open in a silent window; a picture the browser
 gave up storing, and a saved quote that lost one (#732 row 7, #390 row 61); a Re message typed but not sent; unsaved Settings
-prices at Logout; the bell after Logout. Synthetic data and the mock AI only, no paid AI. For one part alone run
-`node scripts/playwright-leaving-asks-first.mjs <part>`.
+prices at Logout, in this window or a silent one; the bell after Logout; a duplicated tab, and one brought back. Synthetic data and
+the mock AI only, no paid AI. For one part alone run `node scripts/playwright-leaving-asks-first.mjs <part>`.
 """
 import unittest
 
@@ -16,6 +16,7 @@ class LeavingAsksFirstBrowserTest(BrowserParts, unittest.TestCase):
     test_leaving_a_new_quote_asks_first = part("newQuotes")
     test_new_quote_opens_the_one_a_closed_tab_left = part("closedTabs")
     test_new_quote_leaves_an_open_windows_quote_alone = part("openTabs")
+    test_each_tab_has_a_browser_copy_of_its_own = part("copiedTabs")
     test_a_picture_the_browser_did_not_keep_is_saved_again_or_said_to_be_gone = part("lostPictures")
     test_a_re_message_typed_but_not_sent_is_asked_about = part("reMessages")
     test_logout_asks_about_settings_and_the_bell_stays_read = part("settings")

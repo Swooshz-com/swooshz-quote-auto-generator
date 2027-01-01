@@ -23473,6 +23473,7 @@ function neutralizeFormulaText(value = "") { return String(value || ""); }
 function fileToText(file) { return Promise.resolve(file.text); }
 function applyQuoteDetails(defaults) { appliedDefaults = defaults; }
 function renderPresetStatus(message = "") { statuses.push(message); }
+const halfDoneMark = { look() {} };
 function clearGeneratedQuoteState() { clearedGeneratedState = true; }
 function renderMessages() {}
 function invalidateGeneratedExportsForPresentationChange() {}
@@ -24354,6 +24355,7 @@ eval([
 function commitActiveOutputEditor(){return "unchanged";}
 const loadProfiles = async () => true;
 function saySavedQuoteDiffers() {}
+async function otherTabHoldsChangesOf() { return false; } // tests/test_leaving_asks_first_browser.py (openTabs)
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -24509,6 +24511,7 @@ eval([
 function commitActiveOutputEditor(){return "unchanged";}
 const loadProfiles = async () => true;
 function saySavedQuoteDiffers() {}
+async function otherTabHoldsChangesOf() { return false; } // tests/test_leaving_asks_first_browser.py (openTabs)
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
