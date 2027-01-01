@@ -7118,9 +7118,13 @@ def canonical_pricing_authority_text(value: Any) -> str:
 
 
 def pricing_authority_words(value: Any) -> str:
-    """A row's words as its price is kept for them: a colon before a number counts as a space. Quotes saved before colons
-    were kept hold "22 00" where a name or a line says "22:00"; both are the same words (app.js `pricingAuthorityWords`)."""
-    return canonical_pricing_authority_text(re.sub(r":\s*(?=[0-9])", " ", canonical_pricing_authority_text(value)))
+    """A row's words as its price is kept for them: a colon before a number counts as a space, and so do two or more. Quotes
+    saved before colons were kept hold "22 00" where a name or a line says "22:00"; both are the same words (app.js
+    `pricingAuthorityWords`). Kept words are read again, so a second reading gives the same. Each run of colons is read once:
+    a pattern that also looks for the number takes seconds on a long run."""
+    text = canonical_pricing_authority_text(value)
+    return canonical_pricing_authority_text(re.sub(
+        r":[: ]*", lambda run: " " if "0" <= text[run.end():run.end() + 1] <= "9" else run[0], text))
 
 
 def canonical_pricing_authority_unit(value: Any) -> str:

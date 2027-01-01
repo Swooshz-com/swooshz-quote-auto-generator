@@ -2,6 +2,7 @@
 quote saved while a colon before a number became a space keeps its prices. The server and the page read one table,
 tests/fixtures/line-texts.json. Synthetic data only, no network and no paid calls."""
 import json
+import time
 import unittest
 
 from scripts import generate_quote
@@ -43,6 +44,24 @@ class LineTextsTest(unittest.TestCase):
                         "server's words": webapp.same_words_but_their_size(saved, now, "nos"),
                         "Excel's price": generate_quote.normalize_pricing_authority(authority, row, []) is not None}
                 self.assertEqual(read, dict.fromkeys(read, same))
+
+    def test_the_words_a_price_is_kept_for_stay_when_they_are_read_again(self):
+        """Of two colons before a number only one went, so the kept words never matched their own line (#334 row 84)."""
+        for name in ("text", "words"):
+            texts = [entry[name] for entry in TABLE["price_words"]]
+            for entry, from_page in zip(TABLE["price_words"], self.page("price_words", texts), strict=True):
+                with self.subTest(text=entry[name]):
+                    read = {"page": from_page, "server": webapp.pricing_authority_words(entry[name]),
+                            "Excel": generate_quote.pricing_authority_words(entry[name])}
+                    self.assertEqual(read, dict.fromkeys(read, entry["words"]))
+
+    def test_a_long_run_of_colons_is_read_once(self):
+        """A pattern that looks for the number from every colon of the run took 8 seconds on these."""
+        for read in (webapp.pricing_authority_words, generate_quote.pricing_authority_words):
+            with self.subTest(module=read.__module__):
+                started = time.process_time()
+                self.assertEqual(read(":" * 20_000 + "x"), ":" * 20_000 + "x")
+                self.assertLess(time.process_time() - started, 2)
 
 
 if __name__ == "__main__":

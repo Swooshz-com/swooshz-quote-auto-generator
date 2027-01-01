@@ -1,5 +1,5 @@
 {
-  "about": "Texts of quote lines, made up, with what a customer reads: the server's cleaner (webapp/quote_engine.py clean_customer_quote_line_text) and the page's (webapp/static/app.js cleanCustomerQuoteLineText) both read this table (tests/test_line_texts.py). `counted`: the words left once a line's own count is off their start. `same_words`: a quote saved before colons were kept, and the same words now: the price given for one holds for the other; not so for `other_words`.",
+  "about": "Texts of quote lines, made up, with what a customer reads: the server's cleaner (webapp/quote_engine.py clean_customer_quote_line_text) and the page's (webapp/static/app.js cleanCustomerQuoteLineText) both read this table (tests/test_line_texts.py). `counted`: the words left once a line's own count is off their start. `same_words`: a quote saved before colons were kept, and the same words now: the price given for one holds for the other; not so for `other_words`. `price_words`: the words a price is kept for; read a second time they are the same.",
   "texts": [
     {"text": "Access from 22:00", "cleaned": "Access from 22:00"},
     {"text": "Access from 22:00 to 06:30", "cleaned": "Access from 22:00 to 06:30"},
@@ -33,12 +33,28 @@
     ["Access from 22 00", "Access from 22:00"],
     ["1 50 site model", "1:50 site model"],
     ["Hall 5 36 sqm carpet", "Hall 5: 36 sqm carpet"],
-    ["Hall 5 36 sqm carpet", "Hall 5:36 sqm carpet"]
+    ["Hall 5 36 sqm carpet", "Hall 5:36 sqm carpet"],
+    ["Size:: 3 m wall", "Size:: 3 m wall"],
+    ["Size: 3 m wall", "Size:: 3 m wall"],
+    ["Size 3 m wall", "Size: : 3 m wall"],
+    ["Open 22 00", "Open:: 22:00"]
   ],
   "other_words": [
     ["Access from 2200", "Access from 22:00"],
     ["Panel grey", "Panel: grey"],
-    ["Access from 22 30", "Access from 22:00"]
+    ["Access from 22 30", "Access from 22:00"],
+    ["Size:: 3 m wall", "Size:: 4 m wall"],
+    ["Note: white", "Note:: white"],
+    ["Note white", "Note:: white"]
+  ],
+  "price_words": [
+    {"text": "Size:: 3 m wall", "words": "Size 3 m wall"},
+    {"text": "Size : : :3 m wall", "words": "Size 3 m wall"},
+    {"text": "Open:: 22:00", "words": "Open 22 00"},
+    {"text": ":: 3 m wall ::", "words": "3 m wall ::"},
+    {"text": "Note:: white, size: 3 m", "words": "Note:: white, size 3 m"},
+    {"text": "Hall:: B: 3", "words": "Hall:: B 3"},
+    {"text": "Note: : white", "words": "Note: : white"}
   ],
   "counted": [
     {"text": "1:50 site model", "quantity": 1, "unit": "nos", "words": "1:50 site model"},
