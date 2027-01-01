@@ -269,7 +269,8 @@ describe("the check on the app", { concurrency: true }, () => {
     // One paid analysis, as without the 3D file, and only the admin's.
     assert.deepEqual(sent.result.ai.entries.map((entry) => [entry.label, entry.usd]), [["draft", 0.06]]);
     assert.deepEqual(await app.calls(), ["helper", "ai"]);
-    const gone = ({ clean_up: cleanUp }) => [cleanUp.ok, cleanUp.removed.length, cleanUp.left, cleanUp.still_there, cleanUp.missing_by_this_run];
+    // By the run's own delete steps or its clean-up.
+    const gone = ({ sent: writes, clean_up: cleanUp }) => [cleanUp.ok, writes["DELETE /api/quote-sessions/:id"], cleanUp.left, cleanUp.still_there, cleanUp.missing_by_this_run];
     assert.deepEqual(gone(sent.result), [true, 2, [], [], []]);
 
     // The helper does not answer: a fault that says so, unpaid, and the quotes go all the same.
