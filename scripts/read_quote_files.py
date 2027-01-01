@@ -311,15 +311,16 @@ def read_xlsx_cells(path: str) -> dict:
     return {"columns": columns, "formulas": formulas, "places": places}
 
 
-# Share of a line's height. Measured: a space prints up to 0.31 of it, and Standard's closest headings stand 0.47 apart.
+# Share of the letter size, which Excel and LibreOffice state alike; the height they give a letter is not: LibreOffice's is 1.2 of
+# its size. Measured: a space prints up to 0.31 of the size, and Standard's closest headings stand 0.47 apart.
 FIELD_GAP = 0.4
 
 
 class PrintedLine:
     """One printed line of a PDF page: its characters with their left and right edges, in points."""
 
-    def __init__(self, middle: float, height: float):
-        self.middle, self.height, self.chars = middle, height, []
+    def __init__(self, middle: float, height: float, size: float):
+        self.middle, self.height, self.size, self.chars = middle, height, size, []
 
     def in_order(self) -> list[tuple[float, float, str]]:
         """From left to right. Letters printed as one joined shape ("ti") share a place, and keep the file's own order."""
@@ -340,7 +341,7 @@ class PrintedLine:
         for start, stop, _char in self.in_order():
             if start < left:
                 continue
-            if pieces and start - pieces[-1][1] <= FIELD_GAP * self.height:
+            if pieces and start - pieces[-1][1] <= FIELD_GAP * self.size:
                 pieces[-1][1] = max(stop, pieces[-1][1])
             else:
                 pieces.append([start, stop])
@@ -348,6 +349,8 @@ class PrintedLine:
 
 
 def printed_lines(page) -> list[PrintedLine]:
+    import pypdfium2 as pdfium
+
     text = page.get_textpage()
     lines: list[PrintedLine] = []
     chars = []
@@ -355,10 +358,10 @@ def printed_lines(page) -> list[PrintedLine]:
         char = text.get_text_range(index, 1).replace("\ufffe", "-")  # PDFium's mark for a hyphen that ends a line
         if char.strip():
             left, bottom, right, top = text.get_charbox(index, loose=True)  # the font's own height, the same for every letter
-            chars.append(((bottom + top) / 2, top - bottom, left, right, char))
-    for middle, height, left, right, char in sorted(chars, key=lambda char: -char[0]):
+            chars.append(((bottom + top) / 2, top - bottom, pdfium.raw.FPDFText_GetFontSize(text, index), left, right, char))
+    for middle, height, size, left, right, char in sorted(chars, key=lambda char: -char[0]):
         if not lines or lines[-1].middle - middle > 0.4 * lines[-1].height:
-            lines.append(PrintedLine(middle, height))
+            lines.append(PrintedLine(middle, height, size))
         lines[-1].chars.append((left, right, char))
     return lines
 
