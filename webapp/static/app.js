@@ -16862,7 +16862,7 @@ function possibleMatchTexts(matches) {
   // Names that differ only in capitals, stops, hyphens (any dash is one), brackets or a unit in front, sold by one unit, are one name to the
   // server (ItemsNamedByTheReply.shown), and to a reader. Another script and a minus sign tell two apart.
   const read = (text, match) => {
-    const plain = text.replace(/[\u2010-\u2015\u2212]/g, "-");
+    const plain = text.replace(/[\u2010-\u2015\u2212\ufe63\uff0d]/g, "-");
     return [comparableCatalogueReferenceKey(plain), ...(plain.match(/[^\x00-\x7f]+|(?<![\p{L}\p{N}_])-(?=\d)/gu) || []), match.unit].join(" ");
   };
   return texts.map((text, index) => {
@@ -26627,6 +26627,20 @@ function lineItemsSayTheSame(rows, others) {
   return said(rows) === said(others);
 }
 
+// A run that ended without the file it was started for says so, and names Download Excel only while there is an Excel (#429).
+function sayRunWithoutFile(data, viewPdf) {
+  setResultStatus(viewPdf ? "PDF unavailable" : "Failed", "is-bad");
+  if (!viewPdf) {
+    showExportFailure(genericFailureMessages(data, "EXPORT_FAILED"));
+    return;
+  }
+  const pdfStatus = data.export_status?.pdf_status || data.export_status?.pdf_readiness || "";
+  const reason = pdfStatus === "workbook_export_unavailable"
+    ? "Workbook PDF export was unavailable, so no PDF was created."
+    : "The export completed but did not return a PDF file.";
+  showExportFailure([withErrorCode(state.downloadFile ? `${reason} Download Excel is still available.` : reason, "EXPORT_FAILED")]);
+}
+
 // True when a run made a file that is ready to give.
 async function handleGenerate(options = {}) {
   if (commitActiveOutputEditor() === "blocked") return false;
@@ -26796,13 +26810,8 @@ async function handleGenerate(options = {}) {
     if (postCommitProjectionWarning) {
       setResultStatus("Completed - refresh needed", "is-warn");
       renderMessages([postCommitProjectionWarningMessage(postCommitProjectionWarning), data.quote_template?.note], "warn");
-    } else if (viewPdf && !state.pdfFile) {
-      setResultStatus("PDF unavailable", "is-bad");
-      const pdfStatus = data.export_status?.pdf_status || data.export_status?.pdf_readiness || "";
-      const reason = pdfStatus === "workbook_export_unavailable"
-        ? "Workbook PDF export was unavailable, so no PDF was created."
-        : "The export completed but did not return a PDF file.";
-      showExportFailure([withErrorCode(`${reason} Download Excel is still available.`, "EXPORT_FAILED")]);
+    } else if (!(viewPdf ? state.pdfFile : state.downloadFile)) {
+      sayRunWithoutFile(data, viewPdf);
     } else {
       setResultStatus(viewPdf ? "PDF ready" : "Completed", "is-ok");
       // The server's own note when the quote template tagged to the pricing reference was deleted.
@@ -27080,13 +27089,8 @@ async function resumeSavedJob() {
       if (postCommitProjectionWarning) {
         setResultStatus("Completed - refresh needed", "is-warn");
         renderMessages([postCommitProjectionWarningMessage(postCommitProjectionWarning), data.quote_template?.note], "warn");
-      } else if (viewPdf && !state.pdfFile) {
-        setResultStatus("PDF unavailable", "is-bad");
-        const pdfStatus = data.export_status?.pdf_status || data.export_status?.pdf_readiness || "";
-        const reason = pdfStatus === "workbook_export_unavailable"
-          ? "Workbook PDF export was unavailable, so no PDF was created."
-          : "The export completed but did not return a PDF file.";
-        showExportFailure([withErrorCode(state.downloadFile ? `${reason} Download Excel is still available.` : reason, "EXPORT_FAILED")]);
+      } else if (!(viewPdf ? state.pdfFile : state.downloadFile)) {
+        sayRunWithoutFile(data, viewPdf);
       } else {
         setResultStatus(viewPdf ? "PDF ready" : "Completed", "is-ok");
         renderMessages([data.quote_template?.note], "warn");
