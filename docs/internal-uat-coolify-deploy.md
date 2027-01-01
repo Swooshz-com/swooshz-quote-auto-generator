@@ -896,9 +896,10 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      - **A redrawn list**, as above, and no other message on any quote.
      - **An app too old for the check:** the step has no `samples` and an error
        such as "is not a function" or "is not defined", so it measured nothing.
-       Another sign, only for an app built before pull request 867, which made
-       the check stricter: "serialised too much data" and no other message, on a
-       quote with priced Output rows.
+       Another sign, only for an app built before 2 January 2027 (commit
+       `2527681`), when a click stopped checking every row's price and the check
+       stopped allowing for it: "serialised too much data" and no other message, on
+       a quote with priced Output rows.
        Measure those clicks with the candidate's own scripts: Pass A with
        `--click-budget` from the candidate's checkout, without `--live-quotes`,
        which its scripts do not know, its result in a file of its own. That click
