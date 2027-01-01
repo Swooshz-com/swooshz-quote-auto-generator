@@ -5440,8 +5440,11 @@ def detect_currency_from_rows(headers: list[str], rows: list[dict[str, Any]]) ->
 # and a sign belongs to its number ("#3", "\u00b15mm", "@ 12 sqm"), as does a "<" or ">" that is no end of an arrow ("<5mm", not
 # "-> 12 sqm").
 SIGN_OF_A_NUMBER = r"[#~\u2248\u2264\u2265$\u20ac\u00a3]\s*\d"
+# Plain brackets, and those of a Chinese keyboard: full-width, corner, tortoise-shell, lens-shaped and angle ones.
+OPENING_BRACKETS = r"(\[{\uff08\uff3b\uff5b\u3008\u300a\u300c\u300e\u3010\u3014\u3016"
+CLOSING_BRACKETS = r")\]}\uff09\uff3d\uff5d\u3009\u300b\u300d\u300f\u3011\u3015\u3017"
 COMPARED_NUMBER = r"(?:<|(?<![-=<>~\u2010-\u2015\u2212])>)=?\s*[#~\u2248$\u20ac\u00a3]?\s*\.?\d"
-AFTER_NAME_SEPARATORS = (rf"(?:(?![+&(\[{{]|[\"'\u201c\u2018\u2019]\w|{SIGN_OF_A_NUMBER}|{COMPARED_NUMBER}"
+AFTER_NAME_SEPARATORS = (rf"(?:(?![+&{OPENING_BRACKETS}]|[\"'\u201c\u2018\u2019]\w|{SIGN_OF_A_NUMBER}|{COMPARED_NUMBER}"
                          r"|[\u00d7@\u00b1]\s*\d)[^\w])*")
 
 
@@ -5477,12 +5480,13 @@ def words_around_catalog_name(reference: str, detail: str) -> str:
             break
     else:
         return detail
-    before = re.sub(r"[^\w()\[\]{}\"'\u201d\u2019\u00b2+&]+$", "", before)
-    if re.search(r"[+&(\[{]$", before):
+    before = re.sub(rf"[^\w{OPENING_BRACKETS}{CLOSING_BRACKETS}\"'\u201d\u2019\u00b2+&]+$", "", before)
+    if re.search(rf"[+&{OPENING_BRACKETS}]$", before):
         after = re.sub(r"^[\s:;,.\-/]+", "", after)
-    left = re.sub(r"\(\s*\)|\[\s*\]|\{\s*\}", "", f"{before}{'' if re.match(r'[)\]},;:.]', after) else ' '}{after}").strip(" -:;,.")
+    joint = "" if re.match(rf"[{CLOSING_BRACKETS},;:.]", after) else " "
+    left = re.sub(rf"[{OPENING_BRACKETS}]\s*[{CLOSING_BRACKETS}]", "", f"{before}{joint}{after}").strip(" -:;,.")
     if not re.search(r"\w", after):
-        left = re.sub(r"[^\w)\]}\"'\u201d\u2019\u00b2]+$", "", left)  # With no words after the name, a "+" in front of it joins nothing.
+        left = re.sub(rf"[^\w{CLOSING_BRACKETS}\"'\u201d\u2019\u00b2]+$", "", left)  # With no words after the name, a "+" in front of it joins nothing.
     only_the_count = re.fullmatch(rf"[\W\d]*(?:{unit})?\W*", left, re.IGNORECASE)
     if only_the_count or states_only_a_size(left) and not re.search(r"\d", with_sizes_replaced(left, " ")):
         return ""
@@ -27374,7 +27378,9 @@ def line_items_aligned_to_quote_basis(
                 # standard service row keeps it at a typed price too (#445); any other line still needs a
                 # catalogue match or an accepted proposal before it can reach the quote.
                 line_ids = basis_line_ids(line)
-                kept_variants = {"included", "manual"} if clean_text(line.get("id")) in STANDARD_SERVICE_ROW_IDS else {"included"}
+                own_id = clean_text(line.get("id"))
+                # The typed price is the row's own: a row found by the line's second id is another line's.
+                typed_price_indexes = by_source_id.get(own_id, []) if own_id in STANDARD_SERVICE_ROW_IDS else []
                 priced_indexes = {index for source_id in line_ids for index in by_source_id.get(source_id, [])}
                 if provider_result and len(priced_indexes) == 1:
                     [priced_index] = priced_indexes
@@ -27382,7 +27388,8 @@ def line_items_aligned_to_quote_basis(
                     if (
                         priced_index not in used_item_indexes
                         and isinstance(priced_authority, dict)
-                        and priced_authority.get("variant") in kept_variants
+                        and (priced_authority.get("variant") == "included"
+                             or (priced_authority.get("variant") == "manual" and priced_index in typed_price_indexes))
                     ):
                         aligned.append(take_index([priced_index]))
                 continue
@@ -28600,7 +28607,8 @@ class QuoteGone(PricingSelectionConflict):
 
 
 class BasisLinesUndecided(PricingSelectionConflict):
-    """A Confirm refused because a Quote Basis line is undecided; nothing was saved (`webapp/basis_confirmation.py`)."""
+    """A Confirm, or a request for files, refused because a Quote Basis line is undecided; nothing was saved
+    (`webapp/basis_confirmation.py`)."""
 
 
 def basis_lines_undecided_answer() -> dict[str, Any]:
@@ -41244,6 +41252,13 @@ def _run_quote_job(
                 )
         except SqagStorageAccessError as exc:
             return storage_block(exc)
+    # Before the run is admitted: admission would stop a good run of the same quote that is under way.
+    if BASIS_CONFIRMATION.refuses_files(quote_session_draft_state(quote_session_patch_payload(payload)), existing.get("draft_state")):
+        return finish_generation_forensics(
+            generation_run_id, generation_draft_conflict(job_id, BasisLinesUndecided([], public_pricing_ledger(existing))), auth_session,
+            error_category="quote_draft_stale", validated_session_id=validated_session_id,
+            canonical_manifest=terminal_manifest("failed", "quote_draft_stale"),
+        )
     if "expected_draft_version" in payload:
         try:
             if not quote_session_storage or not session_id:

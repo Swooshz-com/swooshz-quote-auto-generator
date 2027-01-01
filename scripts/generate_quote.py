@@ -3240,37 +3240,48 @@ def quantity_decimals_that_fit(number: str, width: float, font_size: float) -> i
 
 # The smallest type a unit word is printed in to stay whole, in points; a word that needs a smaller one is broken over lines.
 SMALLEST_UNIT_WORD_PT = 6.0
+# What a unit column keeps free beside a unit that is shrunk to fit it: a tenth of the column, and at least this many digits
+# of the sheet's own font. Measured on Excel's prints, so that no unit the margin lets in prints under the smallest type.
+SHRUNK_UNIT_MARGIN = 0.1
+SHRUNK_UNIT_MARGIN_DIGITS = 0.8
 
 
 @dataclass(frozen=True)
 class PrintedText:
-    """How a table's words print: their font, and the points one unit of column width takes in the sheet's own font."""
+    """How a table's words print: their font, and the points one unit of column width takes in the sheet's own font, at the
+    least and as Excel and LibreOffice print it."""
     font: str
     bold: bool
     width_unit: float
+    printed_unit: float
 
     @classmethod
     def of(cls, font: str | None, bold: bool, sheet_font: str | None, sheet_size: float) -> PrintedText:
         known, sheet = (name if name in quote_template.TEXT_WIDTHS else "Arial" for name in (font, sheet_font))  # The wider of the two.
-        return cls(known, bold, quote_template.width_unit_points({"font": sheet, "size_pt": sheet_size}))
+        return cls(known, bold, quote_template.width_unit_points({"font": sheet, "size_pt": sheet_size}),
+                   quote_template.DIGIT_EM[sheet] * sheet_size)
 
-    def size_that_fits(self, words: str, width: float) -> float:
+    def size_that_fits(self, words: str, width: float, *, unit_column: bool = False) -> float:
         """The type size at which words fill a column the budget gives `width` points: 7 pixels a unit, less the padding.
         A letter of a script the font has no widths for counts as an ordinary one."""
         padding = quote_template.CELL_TEXT_PADDING_POINTS
-        column = (width + padding) / (7 * 72 / 96) * self.width_unit - padding
-        return column / sum(quote_template.text_em(char, self.font, self.bold) if char.isascii()
+        units = (width + padding) / (7 * 72 / 96)
+        room = units * self.width_unit - padding
+        if unit_column:
+            room = max(room, (units - max(units * SHRUNK_UNIT_MARGIN, SHRUNK_UNIT_MARGIN_DIGITS)) * self.printed_unit)
+        return room / sum(quote_template.text_em(char, self.font, self.bold) if char.isascii()
                             else 0.6 * optional_text_character_width(char) for char in words)
 
 
-def shrinks_whole(words: str, width: float, font_size: float, printed: PrintedText) -> bool:
+def shrinks_whole(words: str, width: float, font_size: float, printed: PrintedText, *, unit_column: bool = False) -> bool:
     """Whether words that may be wider than their column, as the budget has it, stay whole in type that can still be read."""
-    return quantity_number_width(words, font_size) > width and printed.size_that_fits(words, width) >= SMALLEST_UNIT_WORD_PT
+    return (quantity_number_width(words, font_size) > width
+            and printed.size_that_fits(words, width, unit_column=unit_column) >= SMALLEST_UNIT_WORD_PT)
 
 
 def unit_column_lines(unit: str, width: float, font_size: float, printed: PrintedText) -> list[tuple[str, bool]]:
     """The lines a unit takes in a column of its own: one, unless that needs type too small to read."""
-    if shrinks_whole(unit, width, font_size, printed):
+    if shrinks_whole(unit, width, font_size, printed, unit_column=True):
         return [(unit, True)]
     return quantity_text_lines(unit, width, font_size, printed)
 

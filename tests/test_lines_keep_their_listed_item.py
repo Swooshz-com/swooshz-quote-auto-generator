@@ -46,7 +46,7 @@ PARTITIONS = tuple(listed(item_id, name, "sqm", price, object_families=["partiti
     ("z-white", "Partition wall, white, with door", 70), ("wall", "Partition wall", 30),
     ("a-white", "Partition wall, white, with window", 80), ("blue", "Partition wall, blue, with door", 75)))
 TABLES = (listed("table", "Table", "nos", 40), listed("round", "Round table", "nos", 55))
-GLASS, WOOD = "\u73bb\u7483", "\u6728\u677f"
+GLASS, WOOD, CARPET, NO = "\u73bb\u7483", "\u6728\u677f", "\u5730\u6bef", "\u65e0"
 # Pairs of names, and whether they are one name: every dash a word processor or a Chinese keyboard writes is a hyphen, or a minus sign in
 # front of a number.
 ALIKE = (*((f"{thing} {dash} blue", f"{thing} - blue", True) for thing, dash in zip(
@@ -140,12 +140,16 @@ class ListedLinesTest(unittest.TestCase):
 
     def excel(self, drafted, picks=()):
         """The staff Excel's cells (words, size, amount) for the draft's own lines, in the price list's order, once staff pick these
-        offered items ({line id: item id}) and tick every line. None where a line still needs its price from staff."""
+        offered items ({line id: item id}), type each size the page asks for as it shows it, tick every line and confirm. None where
+        a line still needs its price from staff."""
         path, request, picks = self.path, self.request, dict(picks)
         draft = {key: drafted[key] for key in ("line_items", "quote_basis_sections", "pricing_analysis_seal")}
-        lines = [line["id"] for section in draft["quote_basis_sections"] for line in section["lines"]]
+        drafted_lines = [line for section in draft["quote_basis_sections"] for line in section["lines"]]
+        lines = [line["id"] for line in drafted_lines]
+        asked = {line["id"]: f"{line['quantity']} {line['unit']}" for line in drafted_lines if (line.get("quantity_estimate") or {}).get("asked")}
         steps = self.page(
             draft, *({"pick": {"id": line_id, "item": item}} for line_id, item in picks.items()),
+            *({"basis_quantity": {"id": line_id, "value": size}} for line_id, size in asked.items()),
             *({"tag": {"id": line_id, "tag": "Include"}} for line_id in (*lines, *reach.STANDARD_ROWS)))
         self.buttons, self.picked, ticked = steps[0]["offers"], steps[len(picks)]["raw"], steps[-1]
         self.assertEqual(ticked["undecided"], [])
@@ -158,7 +162,8 @@ class ListedLinesTest(unittest.TestCase):
                 {"source_basis_line_id": line_id, "catalog_item_id": item, "expected_revision": revisions.get(line_id, 0)}
                 for line_id, item in picks.items()]})
         request["line_items"] = path.call("POST", "/api/line-items/normalize", path.saved(sync(request)))["line_items"]
-        done = path.job("generate", path.saved(sync(request)))
+        sync(request)["quote_session"]["draft_state"]["basisConfirmed"] = True
+        done = path.job("generate", path.saved(request))
         if done["status"] == "needs_review":
             return None
         self.assertEqual(done["status"], "completed", done)
@@ -585,6 +590,25 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual(sorted(size_and_amount for _name, *size_and_amount in self.excel(drafted, {"part": "cushion"})),
                          [["2 nos", "50.0"], ["3 nos", "135.0"], ["4 sqm", "240.0"], ["5 sqm", "300.0"], ["6 nos", "150.0"], ["7 nos", "42.0"]])
 
+    def test_a_part_and_a_denied_item_wait_and_an_item_that_has_the_part_is_priced(self):
+        """Rows 85, 87, 88 and 89 from the AI's answer to the Excel, and as an API draft."""
+        self.list_items(listed("platform", "Platform", "nos", 65, object_families=["platform"]), listed("ramp", "Ramp to platform", "nos", 85, object_families=["access_slope"]),
+                        listed("curtain", "Curtain", "nos", 12, object_families=["curtain"]), listed("made", "Made to measure curtain", "nos", 30, object_families=["tailored_drape"]))
+        lines = {"part": ("Platform ramp 1m wide", "platform", 2, "nos"), "has": ("Platform has ramp", "platform", 3, "nos"), "excl": ("Platform excl ramp", "platform", 4, "nos"),
+                 "piece": ("Curtain made in one piece, measure on site", "curtain", 5, "nos"), "others": ("Curtain, white, by others", "curtain", 6, "nos"),
+                 "needed": ("No curtain needed", "curtain", 7, "nos"), "why": ("Curtain not included: client brings own", "curtain", 8, "nos"), "dash": ("Curtain not required\u2014see plan", "curtain", 9, "nos"),
+                 "marks": ("Platform\uff08ramp by others\uff09\uff0cgrey", "platform", 10, "nos")}
+        open_lines = {"part": ["platform", "ramp"], "piece": ["curtain", "made"], **dict.fromkeys(("others", "needed", "why", "dash"), ["curtain"])}
+        staff, api = self.staff_draft(lines), self.api_draft(lines)
+        for draft in (staff, api):
+            said = self.as_drafted(draft)
+            self.assertEqual({line_id: (each[0], each[3]) for line_id, each in said.items()},
+                             {line_id: ("", open_lines[line_id]) if line_id in open_lines else (line[1], []) for line_id, line in lines.items()})
+            self.assertEqual(said["marks"][1], "[ Platform ] - \uff08ramp by others\uff09\uff0cgrey")
+        printed = self.excel(staff, {"part": "ramp", **{line_id: "curtain" for line_id in open_lines if line_id != "part"}})
+        self.assertEqual(sorted((size, amount) for _words, size, amount in printed), sorted(
+            [("2 nos", "170.0"), ("3 nos", "195.0"), ("4 nos", "260.0"), ("5 nos", "60.0"), ("6 nos", "72.0"), ("7 nos", "84.0"), ("8 nos", "96.0"), ("9 nos", "108.0"), ("10 nos", "650.0")]))
+
     def test_a_line_whose_words_rule_the_shorter_item_out_is_still_priced_later(self):
         # Where the longer item's labels hold its whole name, the words rule the shorter one out, as they did before.
         self.list_items(*SCREENS_BY_NAME)
@@ -929,10 +953,45 @@ class LeftOpenTest(unittest.TestCase):
                     self.assertFalse(quote_engine.catalog_line_contradicts_item(words, lookup["item"], catalog_items=evidence))
                     self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup["item"], evidence), offered)
 
+    def test_where_the_name_of_a_thing_for_the_item_ends(self):
+        """Rows 87 and 88, one rule: a line means the listed thing where the thing's words end what stands behind the item's name. A
+        word that says what the item has or lacks ends that name before the thing, right behind the item or what the item is like; a
+        size, a count or "only" behind the whole thing only says how the thing is."""
+        for item, longer, waits, kept in (
+                ("Platform", "Ramp to platform",
+                 ("Platform ramp", "Platform ramp 1m wide", "White platform white ramp 1m wide, grey", "[ Platform ] - Platform ramp 1m wide", "Platform 1m wide ramp", "Platform has platform ramp 1m wide",
+                  "Acme Inc platform ramp",
+                  # What has the ramp is another thing, or may be.
+                  "Platform handrail + ramp", "Platform step inc ramp", "Platform step has handrail + ramp", "Platform ramp + handrail", "Platform ramp / platform + ramp", "Includes ramp for platform", "+ ramp, platform", "Platform ramp has handrail", "Platform laminate + ramp",
+                  "Platform which has ramp", "Platform wide + ramp", "Platform will have ramp", "Platform and has ramp"),
+                 ("Platform excl ramp", "Platform inc ramp", "Platform includes ramp", "Platform has ramp", "White platform has white ramp 1m wide", "Platform excludes ramp", "Platforms have ramp", "Platforms include ramp", "Platforms exclude ramp", "Platform white, round has ramp", "Platform white 3m x 2m + ramp",
+                  "Platform 2 nos excl ramp", "Platform 1m wide has ramp 2 nos", "Platform 2m wide x 40 cm high + ramp", "Platform 3m tall x 1m deep x 4m long x 5cm thick + ramp",
+                  "Platform + handrail + ramp", "Platform has ramp + handrail", "Platform 1m wide",
+                  "Platform, ramp 1m wide", "Platform with ramp 1m wide", "Platform for ramp 1m wide", "Platform no ramp 1m wide", "Platform only, no ramp", "Platform ramp access 1m wide")),
+                ("LED screen", "Stand for LED screen", ("LED screen stand 2m high",), ("LED screen 2m high, no stand",)),
+                # Any other word in front of the thing tells what thing it is.
+                ("Fridge", "Lock for fridge", ("Fridge lock x 2", "Fridge lock x2", "Fridge lock only", "Fridge lock 2 keys", "Fridge's lock", "Fridge extra lock", "Fridge digital lock only", "Fridge lock spare 2 nos lock", "Fridge shelf + lock", "Fridge cover has lock"), ("Fridge only, lock by others",)),
+                # A sign that joins two things; "and" stays open, as the two may share what follows.
+                ("TV monitor", "Wall bracket for TV monitor", ("TV monitor wall bracket 40cm deep", "TV monitor and wall bracket"),
+                 ("TV monitor + wall bracket", "TV monitor + wall bracket 40cm deep", "TV monitor wall 3m high, no bracket")),
+                # A name that describes the item may be said in two phrases. No rule of words tells the last line of each from the one before it.
+                ("Curtain", "Made to measure curtain", ("Curtain made to measure 3m wide", "Curtain has been made to measure", "Curtain made to order, measure on site", "Curtain made in one piece, measure on site"), ("Curtain in one piece, measure on site",)),
+                ("Badge", "Printed on site badge", ("Badge printed on site 90mm wide", "Badge printed in colour, done on site", "Badge printed in colour, given out on site"), ("Badge in colour, given out on site",)),
+                ("Logo", "Cut to shape logo", ("Logo cut in acrylic, shape as per artwork",), ("Logo in acrylic, shape as per artwork",)),
+                ("Bar stool", "Cushion for high bar stool", ("High bar stool cushion in velvet", "Bar stool cushion, high", "High bar stool cushion 40cm wide", "Bar stool cushion in velvet, high",
+                                                             "Bar stool cushion in velvet, high back", "Bar stool cushion in velvet, no high back", "Bar stool cushion in velvet, high at back"), ("High bar stool has cushion",))):
+            lookup = s.pricing_catalog_runtime_lookup({"items": [listed("item", item, "nos", object_families=["own_label"]), listed("longer", longer, "nos", object_families=["another_label"])]})
+            evidence = quote_engine.CatalogEvidence(list(lookup.values()))
+            for words, offered in (*((words, ["item", "longer"]) for words in waits), *((words, []) for words in kept)):
+                with self.subTest(longer=longer, words=words):
+                    self.assertFalse(quote_engine.catalog_line_contradicts_item(words, lookup["item"], catalog_items=evidence))
+                    self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup["item"], evidence), offered)
+
     def test_which_lines_say_their_own_item_is_not_there(self):
         lookup = s.pricing_catalog_runtime_lookup({"items": [
             listed("gazebo", "nos gazebo", "nos"), listed("sign", "No smoking sign", "nos"), listed("counter", "Curved counter, 2m", "nos", object_families=["curved_counter"]),
-            listed("stool", "Bar stool with backrest", "nos", object_families=["stool"])]})
+            listed("stool", "Bar stool with backrest", "nos", object_families=["stool"]), listed("wall", "Partition wall", "sqm"), listed("carpet", f"sqm {CARPET}", "sqm"),
+            listed("plain", f"{NO}{CARPET}", "sqm", object_families=["bare_floor"])]})
         evidence = quote_engine.CatalogEvidence(list(lookup.values()))
         for item_id, denied, kept in (
                 ("gazebo", ("No gazebo", "Not a gazebo", "[ nos gazebo ] - Without any gazebos", "[ nos gazebo ] - This isn't a gazebo", "White, no gazebo for stage", "No gazebo required",
@@ -940,13 +999,34 @@ class LeftOpenTest(unittest.TestCase):
                             # Where the phrase ends, and only the phrase that names the item counts.
                             "Gazebo by others - see plan", "Gazebo not included. White.", "Lights over stage, gazebo not included", "For stage: gazebo by others", "For stage - gazebo not included", "No gazebo: open corner", "Gazebo excluded:",
                             # The marks of a Chinese keyboard.
-                            "Gazebo\uff08by others\uff09", "Gazebo\uff0cby others", "Gazebo\uff1aby others", "No gazebo\uff0cwhite", "Gazebo not included\u3002White", "\u3010Gazebo\u3011not required"),
+                            "Gazebo\uff08by others\uff09", "Gazebo\uff0cby others", "Gazebo\uff1aby others", "No gazebo\uff0cwhite", "Gazebo not included\u3002White", "\u3010Gazebo\u3011not required",
+                            # Other words for the same, and somebody else's (row 85).
+                            "No gazebo needed", "No gazebo provided for stage", "Gazebo not provided", "Gazebo is not needed", "Gazebo not supplied", "Gazebo supplied by others", "Gazebos are provided by others",
+                            "Gazebo to be supplied by others", "Gazebo will be provided by others", "Gazebo, white, to be by others", "Gazebo is white, by others", "Gazebo - will be supplied by others", "Gazebo - is by others",
+                            # Between the name and the denial stands only what the item is like.
+                            "Gazebo, white, by others", "Gazebo, white, round, 3m x 3m, 2 nos, not included", "Gazebo white by others", "Gazebo 3.5m not required", "Gazebo, 3m wide, by others",
+                            # Why it is not there, behind a mark (row 89).
+                            "Gazebo not included: client brings own", "Gazebo is not included\uff1aclient brings own", "Gazebo excluded: hall has one", "Gazebo not required\u2014see plan", "Gazebo by others\u2014see plan", "Gazebo, by others: see plan",
+                            "No gazebo\u2014open corner"),
                  # Something else is denied, or "no" counts.
                  ("Gazebo, no gazebo weights", "Gazebo, not in white", "Gazebo, not only a gazebo", "Gazebo, sides not included", "Gazebo with sides by others", "Gazebo, excluded sides",
                   "Gazebo (excluded: transport)", "[ nos gazebo ] - Excluded: delivery", "Gazebo - not included: sides", "Gazebo\uff08not required\uff1alighting\uff09",  # Behind the colon stands what is left out.
-                  "Gazebo, cover for gazebo not included", "Gazebo weights not included", "Gazebo printed by others", "2 no gazebo", "No. gazebo")),
+                  "Gazebo, cover for gazebo not included", "Gazebo weights not included", "Gazebo printed by others", "2 no gazebo", "No. gazebo",
+                  "Gazebo, no sides needed", "Gazebo, sides not provided", "Gazebo, white sides by others", "Gazebo, installation by others", "Gazebo supplied with sides", "Gazebo needed by Friday",
+                  "Gazebo not supplied with sides", "Gazebo, not provided with sides", "Gazebo, sides to be supplied by others", "Gazebo, white to be supplied by others",
+                  "Gazebo, not provided by hall", "Gazebo not supplied by others", "No gazebo provided by hall",  # So it is for the quote.
+                  "Gazebo, white by others", "Gazebo, 3m by others", "Gazebo, 3m wide by others",  # The phrase names what is by others.
+                  "Gazebo, is not included: sides", "Gazebo, white, not included: sides")),
+                # A material may be work of its own, which others do.
+                ("wall", ("Partition wall, curved, by others",), ("Partition wall, laminate, by others", "Partition wall, white by others")),
+                # The common Chinese words for "no", with or without a mark; not where more stands behind them, or within a name.
+                ("carpet", (f"{NO}{CARPET}", f"\u4e0d\u8981{CARPET}", f"\u4e0d\u9700\u8981{CARPET}\uff0c\u767d", f"\u6ca1\u6709{CARPET}", f"{CARPET}\u4e0d\u9700\u8981", f"{CARPET}\uff08\u4e0d\u5305\u62ec\uff09", f"{CARPET}\uff0c\u4e0d\u542b",
+                            f"\u6c92\u6709{CARPET}", f"{CARPET}\uff08\u6c92\u6709\uff09", f"\u7121{CARPET}", f"{CARPET}\uff1a\u7121",  # In traditional writing.
+                            f"\u4e0d\u8981\u80f6 no {CARPET}"),  # The same in two languages.
+                 (CARPET, f"{CARPET}\u4e0d\u5305\u62ec\u5b89\u88c5", f"{CARPET}\uff0c{NO}\u80f6", f"{CARPET}\uff0c{NO}{CARPET}\u80f6")),
+                ("plain", (f"{NO}{CARPET}\uff0c\u4e0d\u542b",), (f"{NO}{CARPET}",)),
                 # A "no" or a comma in the item's own name says nothing.
-                ("sign", ("No smoking sign not included", "[ No smoking sign ] - Not a no smoking sign"), ("No smoking sign", "[ No smoking sign ] - No smoking sign, A4", '[ No smoking sign ] - "No smoking" in red')),
+                ("sign", ("No smoking sign not included", "[ No smoking sign ] - Not a no smoking sign"), ("No smoking sign", "No smoking sign needed", "[ No smoking sign ] - No smoking sign, A4", '[ No smoking sign ] - "No smoking" in red')),
                 ("counter", ("[ Curved counter, 2m ] - Not a counter, 2m", "Curved counter, 2m, by others"), ("[ Curved counter, 2m ] - No counter top", "[ Curved counter, 2m ] - Not 2m")),
                 ("stool", ("[ Bar stool with backrest ] - Not a bar stool",), ("Bar stool with backrest, no backrest",))):
             for words, waits in (*((words, True) for words in denied), *((words, False) for words in kept)):

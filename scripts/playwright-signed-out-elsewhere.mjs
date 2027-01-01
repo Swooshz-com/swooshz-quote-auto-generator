@@ -1,10 +1,10 @@
-// Signing out in one window while another window of the same browser is open (#209 rows 35 to 38, 42, 43, 68, 82, 83, 89 to 92
-// and 118). The other window goes to the Signed out page by itself, keeps what was changed there for the same person's next
+// Signing out in one window while another window of the same browser is open (#209 rows 35 to 38, 42, 43, 68, 82, 83, 89 to 92,
+// 114, 117 to 120). The other window goes to the Signed out page by itself, keeps what was changed there for the same person's next
 // sign-in, a new picture and a running analysis included, and drops all of it, from the screen too, once another person signs
 // in, whose own work it leaves alone. A window that misses the sign-out reaches the sign-in form at its next request. Logout itself always
 // ends or says why not.
 // Synthetic data and the mock AI only, no paid AI. Every check runs and is reported, so a failure lists them all.
-// The argument is one part (everyWindow, goesOnAgain, samePerson, anotherPerson or freshTab), or a piece of a check's name to
+// The argument is one part (everyWindow, goesOnAgain, asksAgain, samePerson, anotherPerson or freshTab), or a piece of a check's name to
 // run by hand. freshTab keeps its quotes in a database, where each person has their own, so only its own name runs it.
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -15,13 +15,14 @@ import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("signed-out-elsewhere");
 const only = process.argv[2] || "";
-const parts = { everyWindow, goesOnAgain, samePerson, anotherPerson, freshTab };
+const parts = { everyWindow, goesOnAgain, asksAgain, samePerson, anotherPerson, freshTab };
 const cases = new AnalysisCases(run, Object.hasOwn(parts, only) ? "" : only);
 const { result, failed } = cases;
 const testCase = cases.testCase.bind(cases);
 const SAVES = "**/api/quote-sessions";
 const ANOTHER_PERSON = ["alpha-operator" + "@" + "example.test", "synthetic-browser-operator-password"];
 const CHANGED = "Changed Synthetic Customer";
+const SECOND_REFERENCE = "Synthetic Second Pricing";
 
 const onlyPosts = (handler) => (route) => (route.request().method() === "POST" ? handler(route) : route.fallback());
 const quoteId = (page) => page.evaluate(() => state.quoteSessionId);
@@ -77,6 +78,33 @@ const typeUnsaved = async (page, words, box = "#clientNameEditor") => {
   await page.locator(box).fill(words);
   await page.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 30000 });
   await page.locator("#excelGeneratingCloseButton").click();
+};
+// The window's own waits between its questions, this many times shorter.
+const asksSooner = (page, times = 10) => page.evaluate((by) => { SignInElsewhere.ASK_AGAIN_MS = SignInElsewhere.ASK_AGAIN_MS.map((ms) => ms / by); }, times);
+// The browser has no room for the window's copy of its quote, until window.roomAgain().
+const noRoomForTheCopy = (page) => page.evaluate(() => {
+  const { setItem } = Storage.prototype;
+  window.roomAgain = () => { Storage.prototype.setItem = setItem; };
+  Storage.prototype.setItem = function (key, value) {
+    if (key.startsWith(QUOTE_SESSION_STORAGE_KEY)) throw new DOMException("Synthetic: no room", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  };
+});
+// Presses Logout in this window; the server has signed out (or answers so, as given), and the window hears it only once answer() is called.
+const logoutUnderWay = async (other, reply = (route, response) => route.fulfill({ response })) => {
+  let answer = null;
+  const revoked = new Promise((resolve) => {
+    other.route("**/logout", async (route) => {
+      const response = reply.length > 1 ? await route.fetch() : null;
+      const held = new Promise((done) => { answer = done; });
+      resolve();
+      await held;
+      await reply(route, response).catch(() => {});
+    });
+  });
+  await other.locator("#topbarLogoutLink").click();
+  await revoked;
+  return () => answer();
 };
 // A saved quote open on Customer in the first window, and a second window on the Dashboard.
 const twoWindows = async (page) => {
@@ -339,18 +367,7 @@ async function everyWindow() {
     const waitsLonger = await page.evaluate(() => (typeof CLEAR_STORED_WORK_LIMIT_MS === "number"
       && Logout.ELSEWHERE_LIMIT_MS > Logout.ANSWER_LIMIT_MS + 2 * Logout.SESSION_LIMIT_MS + CLEAR_STORED_WORK_LIMIT_MS));
     await page.evaluate(() => { Logout.ELSEWHERE_LIMIT_MS = 2000; });
-    let answer = null;
-    const revoked = new Promise((resolve) => {
-      other.route("**/logout", async (route) => {
-        const response = await route.fetch();
-        const held = new Promise((done) => { answer = done; });
-        resolve();
-        await held;
-        await route.fulfill({ response });
-      });
-    });
-    await other.locator("#topbarLogoutLink").click();
-    await revoked;
+    const answer = await logoutUnderWay(other);
     await typeCustomer(page, CHANGED);
     const said = await popup(page);
     answer();
@@ -421,13 +438,29 @@ async function everyWindow() {
   }, { expectedStarts: 0 });
 }
 
+// Staff pressed Save, or the window asked the server something, while nobody was signed in: it was refused, and the window
+// says so. Once the same person is signed in again it says so no more and sends again.
+const refusedOnce = (page) => page.waitForFunction(() => state.authenticationRecoveryRequested && !authenticationRecoveryPromise, null, { timeout: 20000 });
+const goesOn = (page) => page.waitForFunction(() => !state.authenticationRecoveryRequested && state.authenticated, null, { timeout: 15000 }).then(() => true, () => false);
+const said = (page) => page.evaluate(() => (document.querySelector("#stepMessagePopup").hidden ? "" : document.querySelector("#stepMessagePopup").innerText));
+// The window's questions who is signed in are answered by the server at once and reach the window only when released.
+const holdSession = async (page) => {
+  await page.evaluate(() => { Logout.SESSION_LIMIT_MS = 60000; });
+  let release;
+  let held = 0;
+  const released = new Promise((resolve) => { release = resolve; });
+  await page.route("**/api/session", async (route) => {
+    const response = await route.fetch();
+    held += 1;
+    await released;
+    await route.fulfill({ response }).catch(() => {});
+  });
+  const answered = async (count = 1) => { for (const until = Date.now() + 20000; held < count && Date.now() < until;) await page.waitForTimeout(50); };
+  return { answered, release };
+};
+
 // The same person signs in again in the other window: a window that stayed open goes on where it was.
 async function goesOnAgain() {
-  // Staff pressed Save, or the window asked the server something, while nobody was signed in: it was refused, and the window
-  // says so. Once the same person is signed in again it says so no more and sends again.
-  const refusedOnce = (page) => page.waitForFunction(() => state.authenticationRecoveryRequested && !authenticationRecoveryPromise, null, { timeout: 20000 });
-  const goesOn = (page) => page.waitForFunction(() => !state.authenticationRecoveryRequested && state.authenticated, null, { timeout: 15000 }).then(() => true, () => false);
-  const said = (page) => page.evaluate(() => (document.querySelector("#stepMessagePopup").hidden ? "" : document.querySelector("#stepMessagePopup").innerText));
   await testCase("aHalfTypedReMessageGoesOutAfterARefusedRequest", async (page) => {
     const { other } = await twoWindows(page);
     await halfTypeReMessage(page, "should be red");
@@ -618,21 +651,6 @@ async function goesOnAgain() {
     return { id, other, logout, sent };
   };
   const changeIsSaved = async (id) => JSON.stringify((await run.record(id)).draft_state).includes(CHANGED);
-  // The window's questions who is signed in are answered by the server at once and reach the window only when released.
-  const holdSession = async (page) => {
-    await page.evaluate(() => { Logout.SESSION_LIMIT_MS = 60000; });
-    let release;
-    let held = 0;
-    const released = new Promise((resolve) => { release = resolve; });
-    await page.route("**/api/session", async (route) => {
-      const response = await route.fetch();
-      held += 1;
-      await released;
-      await route.fulfill({ response }).catch(() => {});
-    });
-    const answered = async (count = 1) => { for (const until = Date.now() + 20000; held < count && Date.now() < until;) await page.waitForTimeout(50); };
-    return { answered, release };
-  };
 
   // Row 90. The question under the new sign-in is cut off, then answered by a proxy: the window goes on all the same.
   await testCase("aWindowGoesOnAfterAFailedQuestion", async (page) => {
@@ -687,7 +705,10 @@ async function goesOnAgain() {
     const saved = await changeIsSaved(id);
     return { ok: stays && ends === "Signed out page" && !before && saved, detail: { stays, ends, before, sent, saved } };
   });
+}
 
+// A window that was refused, or could not leave, asks again by itself until it leaves or goes on.
+async function asksAgain() {
   // Row 91. A name is half typed between the question and its answer: the window stays, and leaves by itself once that is
   // put away.
   await testCase("aNameStartedDuringTheQuestionHoldsTheWindowOnlyUntilItIsPutAway", async (page) => {
@@ -706,17 +727,151 @@ async function goesOnAgain() {
       detail: { refused, stays, ends } };
   });
 
+  // Row 117. The refusal of a question comes once the same person has signed in again, and a name is half typed: the window asks
+  // once more and goes on, with the name still in its box.
+  await testCase("aRefusalAfterTheSameSignInDoesNotStopTheWindow", async (page) => {
+    const { id, other } = await twoWindows(page);
+    const { answered, release } = await holdSession(page);
+    await signOutIn(other);
+    await answered();
+    await halfTypeName(page);
+    await signInAt(other);
+    await page.waitForTimeout(500);
+    release();
+    await refusedOnce(page);
+    const refused = await said(page);
+    const on = await goesOn(page);
+    const after = { path: new URL(page.url()).pathname, said: await said(page), typed: await page.locator("#profileNameInput").inputValue() };
+    if (after.said) await page.locator("#stepMessagePopupClose").click();
+    await page.locator("#cancelProfileNameButton").click();
+    await run.openPanel(page, "customer");
+    await typeCustomer(page, CHANGED);
+    await settled(page);
+    const saved = await savedCustomer(id);
+    return { ok: refused.includes("Sign in is required") && on && after.path === "/" && !after.said && after.typed === "Synthetic booth prof" && saved === CHANGED, detail: { refused, on, after, saved } };
+  });
+
+  // Row 117. Staff type on while a slow browser stores the window's copy, so that copy is not whole: the window asks again and
+  // leaves with all of it.
+  await testCase("aWindowTypedInWhileItsCopyIsStoredLeaves", async (page) => {
+    const { id, other } = await twoWindows(page);
+    const typed = "Typed Synthetic Customer Name That Goes On";
+    await page.evaluate(() => { const store = persistSessionFiles; window.persistSessionFiles = async (...args) => { await delay(600); return store(...args); }; });
+    const { answered, release } = await holdSession(page);
+    await signOutIn(other);
+    await answered();
+    await page.locator("#clientNameEditor").fill("");
+    const typing = page.locator("#clientNameEditor").pressSequentially(typed, { delay: 60 }).then(() => "all typed", () => "cut");
+    await page.waitForTimeout(500);
+    release();
+    const how = await typing;
+    const ends = await reachesSignIn(page);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    if (ends !== "Signed out page") return { ok: false, detail: { how, ends } };
+    await signInAt(page);
+    await settled(page);
+    const saved = await savedCustomer(id);
+    return { ok: how === "all typed" && saved === typed, detail: { how, ends, saved } };
+  });
+
+  // Rows 117 and 119. The browser has no room for the copy: the window asks again each time after a longer wait, a tenth of the
+  // real one here, and not at once. It does not bring back the message that staff closed, and it leaves once there is room.
+  await testCase("aWindowWithoutRoomForItsCopyLeavesOnceThereIsSome", async (page) => {
+    const { id, other } = await twoWindows(page);
+    await typeUnsaved(page, CHANGED);
+    await asksSooner(page);
+    await noRoomForTheCopy(page);
+    const asked = [];
+    page.on("request", (request) => { if (new URL(request.url()).pathname === "/api/session") asked.push(Date.now()); });
+    await signOutIn(other);
+    await refusedOnce(page);
+    const refused = await popup(page);
+    await page.locator("#stepMessagePopupClose").click();
+    // As long as 25 seconds of the real waits.
+    await page.waitForTimeout(2500);
+    const gaps = asked.slice(1).map((at, index) => at - asked[index]);
+    const stays = { path: new URL(page.url()).pathname, said: await said(page), gaps };
+    await page.evaluate(() => window.roomAgain());
+    const ends = await reachesSignIn(page);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    if (ends !== "Signed out page") return { ok: false, detail: { refused, stays, ends } };
+    await signInAt(page);
+    await settled(page);
+    const saved = await savedCustomer(id);
+    return { ok: refused.includes("Sign in is required") && stays.path === "/" && !stays.said && gaps.length >= 2 && gaps.length <= 4
+      && gaps.every((gap, index) => gap >= [300, 600, 1200, 3000][index]) && saved === CHANGED, detail: { refused, stays, ends, saved } };
+  });
+
+  // The same window goes on asking while staff type, letter by letter, in a box that the quote has only once it is done: a
+  // custom currency, a price, a size. None of the questions takes what stands in it so far.
+  await testCase("aQuestionNeverTakesWhatStaffAreTyping", async (page) => {
+    const { id, other } = await twoWindows(page);
+    const cells = page.locator('#pricingMatchesBody [data-output-edit-field="unit_price_override"]');
+    const cell = '#pricingMatchesBody [data-output-editor-field="unit_price_override"]';
+    await run.openPanel(page, "images");
+    await settled(page);
+    await typeUnsaved(page, CHANGED, "#knownDetails");
+    await page.evaluate(() => SignInElsewhere.ASK_AGAIN_MS.fill(400));
+    await noRoomForTheCopy(page);
+    let asked = 0;
+    page.on("request", (request) => { asked += new URL(request.url()).pathname === "/api/session"; });
+    await signOutIn(other);
+    await refusedOnce(page);
+    await page.locator("#stepMessagePopupClose").click();
+    // What stands in the box once the window has asked three times more, or "closed".
+    const typed = async (selector, words) => {
+      const from = asked;
+      if (!await page.locator(selector).fill("", { timeout: 3000 }).then(() => true, () => false)) return "closed";
+      for (const letter of words) {
+        await page.keyboard.type(letter);
+        await page.waitForTimeout(100);
+      }
+      for (const until = Date.now() + 10000; Date.now() < until && asked < from + 3;) await page.waitForTimeout(100);
+      return asked < from + 3 ? "not asked" : page.evaluate((each) => document.querySelector(each)?.value ?? "closed", selector);
+    };
+    const own = await page.locator("#quoteCurrency").inputValue();
+    await page.locator("#quoteCurrency").selectOption(await page.evaluate(() => CUSTOM_CURRENCY_VALUE));
+    const currency = await typed("#quoteCurrencyCustom", "JP");
+    await page.locator("#quoteCurrency").selectOption(own);
+    await run.openPanel(page, "output");
+    await cells.first().dblclick();
+    const price = await typed(cell, "1234567");
+    await page.keyboard.press("Enter");
+    await run.openPanel(page, "basis");
+    await page.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
+    const size = await typed("#basisReviewSurface .basis-quantity-input", "1234567");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => window.roomAgain());
+    const ends = await reachesSignIn(page);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    if (ends !== "Signed out page") return { ok: false, detail: { currency, price, size, ends } };
+    await signInAt(page);
+    await settled(page);
+    const { quoteDetails, outputRows } = (await run.record(id)).draft_state;
+    const saved = [quoteDetails.project.known_details, Number(outputRows[0].unit_price_override)];
+    return { ok: currency === "JP" && price === "1234567" && size === "1234567" && saved.join() === `${CHANGED},1234567`, detail: { currency, price, size, ends, saved } };
+  });
+
+  // The first question is another matter: the window is about to leave, so what stands in an open cell goes with it.
+  await testCase("anOpenCellGoesWithAWindowThatLeaves", async (page) => {
+    const { id, other } = await twoWindows(page);
+    await run.openPanel(page, "output");
+    await settled(page);
+    await page.locator('#pricingMatchesBody [data-output-edit-field="unit_price_override"]').first().dblclick();
+    await page.locator('#pricingMatchesBody [data-output-editor-field="unit_price_override"]').fill("77");
+    await signOutIn(other);
+    const ends = await reachesSignIn(page);
+    await signInAt(page);
+    await settled(page);
+    const price = Number((await run.record(id)).draft_state.outputRows[0].unit_price_override);
+    return { ok: ends === "Signed out page" && price === 77, detail: { ends, price } };
+  });
+
   // Row 89. The AI is at work when the window is signed out, and the window cannot leave, as the browser has no room for its
   // copy. Each time it goes on it says that the answer still waits, also once staff have closed the last word of it, and one
   // press reads it without asking the AI again.
   const refusedWhileTheAiWorks = async (page, other) => {
-    await page.evaluate(() => {
-      const { setItem } = Storage.prototype;
-      Storage.prototype.setItem = function (key, value) {
-        if (key.startsWith(QUOTE_SESSION_STORAGE_KEY)) throw new DOMException("Synthetic: no room", "QuotaExceededError");
-        return setItem.call(this, key, value);
-      };
-    });
+    await noRoomForTheCopy(page);
     const logout = new LogoutPage(other);
     const rounds = [];
     for (let times = 0; times < 2; times += 1) {
@@ -764,8 +919,10 @@ async function goesOnAgain() {
     await signOutIn(other);
     const seen = [];
     for (let tries = 0; tries < 2; tries += 1) {
+      // Both are refused before the message is closed: on a slow computer the later refusal would bring it back.
       await page.locator("#confirmProfileNameButton").click();
-      await page.evaluate(() => { void getJson("/api/quote-sessions"); });
+      await page.waitForFunction(() => !state.profileSaveBusy);
+      await page.evaluate(async () => { await getJson("/api/quote-sessions"); });
       await refusedOnce(page);
       seen.push(await popup(page));
       if (seen.at(-1)) await page.locator("#stepMessagePopupClose").click();
@@ -870,18 +1027,7 @@ async function samePerson() {
   await testCase("aSignOutStillUnderWayDoesNotTakeTheChange", async (page) => {
     const { id, other } = await twoWindows(page);
     await missesTheSignOut(page);
-    let answer = null;
-    let answered = null;
-    const revoked = new Promise((resolve) => { answered = resolve; });
-    await other.route("**/logout", async (route) => {
-      const response = await route.fetch();
-      const held = new Promise((resolve) => { answer = resolve; });
-      answered();
-      await held;
-      await route.fulfill({ response });
-    });
-    await other.locator("#topbarLogoutLink").click();
-    await revoked;
+    const answer = await logoutUnderWay(other);
     await typeCustomer(page, CHANGED);
     await page.waitForFunction(() => state.authenticationRecoveryRequested, null, { timeout: 15000 }).catch(() => {});
     await page.waitForTimeout(1500);
@@ -892,6 +1038,93 @@ async function samePerson() {
     await settled(page);
     const saved = await savedCustomer(id);
     return { ok: ends === "Signed out page" && saved === CHANGED, detail: { ends, saved } };
+  });
+
+  // Row 120. This window stayed open over a first Logout, after which the browser no longer shows it the other windows' locks.
+  // What is changed here while a second Logout is under way waits for the next sign-in all the same.
+  await testCase("aSecondSignOutStillUnderWayDoesNotTakeTheChange", async (page) => {
+    const { id, other } = await twoWindows(page);
+    await halfTypeName(page);
+    await signOutIn(other);
+    await signInAt(other);
+    await page.locator("#cancelProfileNameButton").click();
+    await run.openPanel(page, "customer");
+    await settled(page);
+    await missesTheSignOut(page);
+    const answer = await logoutUnderWay(other);
+    await typeCustomer(page, CHANGED);
+    await page.waitForFunction(() => state.authenticationRecoveryRequested, null, { timeout: 15000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    const meanwhile = new URL(page.url()).pathname;
+    answer();
+    await other.waitForURL("**/signed-out", { timeout: 20000 });
+    const ends = await reachesSignIn(page);
+    await signInAt(page);
+    await settled(page);
+    const saved = await savedCustomer(id);
+    return { ok: meanwhile === "/" && ends === "Signed out page" && saved === CHANGED, detail: { meanwhile, ends, saved } };
+  });
+
+  // Row 120. A Logout in the other window that fails is no sign-out: a sign-in that has ended meanwhile goes to the sign-in form.
+  // One whose window is closed halfway never says how it ended: this window goes on once the longest sign-out would be over.
+  await testCase("aSignOutThatFailsOrNeverEndsElsewhereHoldsNobody", async (page) => {
+    const { id, other } = await twoWindows(page);
+    const fails = await logoutUnderWay(other, (route) => json(503, { status: "failed", errors: ["Synthetic outage"] })(route));
+    await nextSessionAnswers(page, json(401, { status: "auth_required" }));
+    await page.evaluate(() => { void getJson("/api/session"); });
+    await page.waitForTimeout(700);
+    const waits = new URL(page.url()).pathname;
+    fails();
+    const failed = { said: await popup(other), ends: await reachesSignIn(page) };
+    await other.locator("#stepMessagePopupClose").click();
+    await other.unroute("**/logout");
+    await signInAt(page);
+    await run.openDashboardQuote(page, id);
+    await run.openPanel(page, "customer");
+    await settled(page);
+    // Under the new sign-in, so the server takes its Logout at the first try.
+    await other.reload();
+    await LogoutPage.booted(other);
+    await page.evaluate(() => { Logout.ELSEWHERE_LIMIT_MS = 2000; });
+    await logoutUnderWay(other);
+    await typeCustomer(page, CHANGED);
+    await other.close();
+    const ends = await reachesSignIn(page);
+    await signInAt(page);
+    await settled(page);
+    const saved = await savedCustomer(id);
+    return { ok: waits === "/" && failed.said.includes("You are still signed in") && failed.ends === "sign-in form" && ends === "Signed out page" && saved === CHANGED, detail: { waits, failed, ends, saved } };
+  });
+
+  // Row 114. A pricing reference picked on Upload, which Next has not taken: a new sign-in stays on its quote with the pick, as a
+  // refresh does. First with all else saved, then with a change beside it that is not.
+  await testCase("aPickedPricingReferenceIsThereAfterANewSignIn", async (page) => {
+    await run.addPricingReference(SECOND_REFERENCE);
+    await page.reload();
+    await LogoutPage.booted(page);
+    await cases.finishedQuote(page);
+    const id = await quoteId(page);
+    const signsInAgain = async () => {
+      await page.context().clearCookies();
+      await page.evaluate(() => { void getJson("/api/quote-sessions"); });
+      const ends = await reachesSignIn(page);
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await signInAt(page);
+      await settled(page);
+      return { ends, ...await page.evaluate(() => ({ view: state.activeAppView, quote: state.quoteSessionId, picked: elements.profileSelect.selectedOptions[0]?.textContent,
+        own: state.pricingReferenceId, asked: !elements.resetDraftConfirmModal.hidden, said: stepMessagePopup.isOpen() })) };
+    };
+    await run.openPanel(page, "images");
+    const own = await page.evaluate(() => state.pricingReferenceId);
+    await page.locator("#profileSelect").selectOption({ label: SECOND_REFERENCE });
+    const allSaved = await signsInAgain();
+    const stays = (seen) => seen.ends === "sign-in form" && seen.view === "quote" && seen.quote === id && seen.picked === SECOND_REFERENCE && seen.own === own && !seen.asked && !seen.said;
+    if (!stays(allSaved)) return { ok: false, detail: { allSaved } };
+    // On Upload: the later steps wait for Next to take the pick.
+    await typeUnsaved(page, CHANGED, "#knownDetails");
+    const withAChange = await signsInAgain();
+    const saved = (await run.record(id)).draft_state.quoteDetails.project.known_details;
+    return { ok: stays(withAChange) && saved === CHANGED, detail: { allSaved, withAChange, saved } };
   });
 
   // A window with nothing unsaved, closed or put in the background once the other one signed out: the browser stays cleared.
