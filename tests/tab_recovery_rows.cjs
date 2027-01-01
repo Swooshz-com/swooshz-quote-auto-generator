@@ -12,6 +12,7 @@ function extract(name) {
   const match = new RegExp(`^(?:async function ${name}\\(|function ${name}\\(|class ${name} \\{|const ${name} = )`, "m").exec(source);
   assert.ok(match, `Missing production declaration ${name}`);
   const start = match.index;
+  if (match[0].endsWith("= ") && source.startsWith("new Map(", start + match[0].length)) return source.slice(start, source.indexOf(");\n", start) + 2);
   // A function's body opens after its parameter list, which may hold a `= {}` default.
   let from = start;
   if (match[0].endsWith("(")) {
@@ -32,6 +33,9 @@ function extract(name) {
   }
   throw new Error(`Unclosed production declaration ${name}`);
 }
+
+// What the page knows a 3D file by: its kind, and whether only the server holds it (#447).
+const DESIGN_RULES = ["DESIGN_FILE_TYPES", "referenceFileType", "isDesignReference", "isHeldDesign", "referenceFileIsHere"];
 
 function constant(name) {
   const match = new RegExp(`^const ${name} = (.+);$`, "m").exec(source);
@@ -261,7 +265,7 @@ const cases = {
       const renderFiles = () => shown.push("files");
       const renderHeaderLogoPreview = () => shown.push("logo");
       const syncControlStates = () => shown.push("controls");
-      ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
+      ${[...DESIGN_RULES, "isPlainObject", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
       return new DraftFileContents();
     `);
     const page = (fields = {}) => {
@@ -340,7 +344,7 @@ const cases = {
           server.saves += 1;
           return { ok: true, data: { status: "saved", quote_session: { session_id: payload.session_id, draft_version: version(server.saves), pricing_ledger: { rows: {} } } } };
         };
-        ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "validQuoteDraftVersion", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents",
+        ${[...DESIGN_RULES, "isPlainObject", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "validQuoteDraftVersion", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents",
           "recoveryDraftFingerprint", "recoveryDraftValueFingerprint", "setRecoveryAcknowledgedDraft", "rememberRecoveryAcknowledgedDraft", "forgetRecoveryAcknowledgedDraft",
           "quoteSessionDraftComparisonKey", "rememberConfirmedQuoteSessionDraft", "rememberSavedDraftAsAcknowledged", "rememberPricingSelectionAcknowledgement", "confirmServerLoadedQuoteSessionDraft",
           "quoteCommercialReviewRequired", "recoveryAcknowledgement", "draftApartFromPricingReview", "onlyPricingReviewChangedDraft",
@@ -433,7 +437,7 @@ const cases = {
     const run = new Function("state", `
       const normalizedContentFingerprint = (value) => String(value || "");
       const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url);
-      ${["safeQuoteSessionId", "referenceFileHasPayload", "DraftFileContents"].map(extract).join("\n")}
+      ${[...DESIGN_RULES, "safeQuoteSessionId", "referenceFileHasPayload", "DraftFileContents"].map(extract).join("\n")}
       return new DraftFileContents();
     `);
     const owed = (change, refreshed = () => {}) => {
@@ -484,7 +488,7 @@ const cases = {
       const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
       const [renderFiles, renderHeaderLogoPreview, syncControlStates] = Array(3).fill(() => {});
       const getJson = (_url, options) => { server.reads += 1; server.limited = options.signal instanceof AbortSignal; return server.answer; };
-      ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
+      ${[...DESIGN_RULES, "isPlainObject", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
       const appIsBusy = () => Boolean(server.busy);
       const queueQuoteSessionDraftStateSave = () => { server.savesStarted += 1; };
       // The app's own wiring, with the app's own rule for a late answer.
@@ -579,7 +583,7 @@ const cases = {
       const sessionFileRecordsFromDraft = () => state.images.filter((image) => image.data_url);
       const [renderFiles, renderHeaderLogoPreview, syncControlStates] = [() => { server.drawn += 1; }, () => {}, () => {}];
       const getJson = (_url, { signal }) => { server.reads += 1; return server.answer(signal); };
-      ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "fingerprintedServerFiles", "DraftFileContents"].map(extract).join("\n")}
+      ${[...DESIGN_RULES, "isPlainObject", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "fingerprintedServerFiles", "DraftFileContents"].map(extract).join("\n")}
       return new DraftFileContents({ saveWaitMs: 200, readLimitMs: 10, askAgainMs: 1, onLateAnswer: () => { server.sent += 1; }, ...server.waits });
     `);
     const marked = (name, extra) => picture(name, { content_fingerprint: `mark of ${name}`, ...extra });
@@ -669,7 +673,7 @@ const cases = {
       const contentFingerprintFromDataUrl = async (value) => "fingerprint of " + value;
       const [renderFiles, renderHeaderLogoPreview, syncControlStates] = Array(3).fill(() => {});
       const getJson = (_url, { signal }) => server.read(signal);
-      ${["isPlainObject", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
+      ${[...DESIGN_RULES, "isPlainObject", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
       return new DraftFileContents({ onNoAnswer: () => server.told.push((Date.now() - server.start) / 1000) });
     `);
     const page = () => {
@@ -789,7 +793,7 @@ const cases = {
     const run = new Function("state", `
       const normalizedContentFingerprint = (value) => String(value || "");
       const sessionFileRecordsFromDraft = () => [...state.images, state.headerLogo].filter((entry) => entry?.data_url);
-      ${["safeQuoteSessionId", "referenceFileHasPayload", "DraftFileContents"].map(extract).join("\n")}
+      ${[...DESIGN_RULES, "safeQuoteSessionId", "referenceFileHasPayload", "DraftFileContents"].map(extract).join("\n")}
       return new DraftFileContents();
     `);
     const sent = (change = () => {}, held = [file("image-1", "AQ=="), logo("old-logo", "AA==")]) => {
@@ -837,7 +841,7 @@ const cases = {
 
   // PR 554 G2 H1: a draft naming two files of which the server holds the second: each keeps its own content or none.
   serverFilesByName(input) {
-    const program = ["normalizedContentFingerprint", "referenceFileType", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches",
+    const program = [...DESIGN_RULES, "normalizedContentFingerprint", "referenceFileHasPayload", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches",
       "dashboardDraftLogoSessionFileKey", "dashboardDraftPayloadIsReferenceFile", "mergeDashboardDraftImagesWithAvailablePayloads"].map(extract).join("\n");
     return new Function("input", `${constant("MAX_REFERENCE_IMAGES")}\n${program}
       return mergeDashboardDraftImagesWithAvailablePayloads({ images: input.images }, input.files).images.map((image) => [image.name, image.data_url || ""]);`)(input);

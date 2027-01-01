@@ -113,7 +113,7 @@ test("Enter or a file says that the operator is done, the end of the input does 
   }
 });
 
-// The app with its stand-in helper, AI and page, and what a run of the check on it says.
+// The app with its stand-in helper and AI, and what a run of the check on it says.
 class App {
   static async start() {
     const base = await fs.mkdtemp(path.join(os.tmpdir(), "sqag-design-file-"));
@@ -166,8 +166,7 @@ class App {
       failed: result?.steps.filter((entry) => entry.status === "fail").map((entry) => `${entry.name}: ${entry.error}`).join(" | ") || result?.error || stderr };
   }
 
-  // Signed in as the admin: saves the one price list a live feature run finds here, and the page file the app serves, which
-  // has the stand-in for a page that takes a .blend.
+  // Signed in as the admin: saves the one price list a live feature run finds here, and the page file the app serves.
   async readyForLiveRun() {
     const browser = await chromium.launch();
     try {

@@ -99,7 +99,7 @@ async function check(mode, kept = {}) {
   };
   vm.createContext(c);
   vm.runInContext(startupReads + readiness + extract('workspaceViewIsFromEarlierSignIn') + extract('basisChatReplyWaits') + extract('copyKeptForSignIn')
-    + filesGoneReason + extract('referenceFileHasPayload') + extract('filesGoneFromQuote') + extract('sayFilesGone') + extract('sayNewQuoteWasLeft') + boot, c);
+    + filesGoneReason + extract('referenceFileHasPayload') + extract('isHeldDesign') + extract('referenceFileIsHere') + extract('filesGoneFromQuote') + extract('sayFilesGone') + extract('sayNewQuoteWasLeft') + boot, c);
   const result = c.boot();
   if (mode === 'pending') {
     await new Promise(setImmediate);
