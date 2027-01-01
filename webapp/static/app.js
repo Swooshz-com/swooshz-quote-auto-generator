@@ -29532,7 +29532,7 @@ async function boot() {
   } else {
     // An action that could not go on is on the Dashboard already and has said why: showing it again would close that.
     if (!goesOn) showDashboard({ load: false });
-    await loadQuoteDashboard({ preserveViewState: !leftQuote, ...(listMayChange ? {} : { read: readEarly }) });
+    await loadQuoteDashboard({ preserveViewState: goesOn || !leftQuote, ...(listMayChange ? {} : { read: readEarly }) });
   }
   // What the restored copy holds beyond the server's is saved now, not only with the next change (#209).
   if (state.activeAppView === "quote" && refusedQuoteSave.own().unsent && !quoteSaveConflict.held()) queueQuoteSessionDraftStateSave({ sessionStateSaved: true, delay: 0 });
