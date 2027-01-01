@@ -9,7 +9,7 @@
   "test_long_quote_browser: added up from the times of its tests in those runs, when one file held them otherwise",
   "test_long_quote_kept_browser: added up from the times of its tests in those runs, when one file held them otherwise",
   "test_prices_kept_browser: 1.3 x its time on a developer's PC, until its first CI run",
-  "test_signed_out_elsewhere_browser: its time in those runs, plus what its new cases took on a PC"
+  "test_signed_out_elsewhere_browser: its time in those runs, plus what its new cases took on a PC; test_copy_opens_browser the same, for its new sign-in cases"
  ],
  "leg_budget_seconds": 900,
  "file_budget_seconds": 300,
@@ -88,7 +88,7 @@
   "tests/test_copied_lines_prices_browser.py": 158.7,
   "tests/test_copied_quote_state.py": 0.2,
   "tests/test_copy_live_objects_to_rehearsal.py": 0.6,
-  "tests/test_copy_opens_browser.py": 106.5,
+  "tests/test_copy_opens_browser.py": 145.0,
   "tests/test_count_undecided_confirmed_quotes.py": 5.1,
   "tests/test_current_files_browser.py": 95.0,
   "tests/test_current_workbook_receipt.py": 0.3,

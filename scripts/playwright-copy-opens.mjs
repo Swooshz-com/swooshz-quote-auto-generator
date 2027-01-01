@@ -471,6 +471,35 @@ async function signedOut(checks) {
     checks.expect([copies.filter((id) => id !== copy), await checks.said(), await page.evaluate(() => state.dashboardOperation)], [[], "", null], `a copy ${which} was taken up again`);
     await leave(checks);
   }
+
+  // The copy waits for its prices when the sign-in ends, and its read fails once after the new sign-in: the Dashboard shows it
+  // without a total, and says why where staff see it.
+  const screen = page.viewportSize();
+  const failedReads = {
+    "answers 500": [{ width: 1366, height: 768 }, (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"status":"failed","errors":["Synthetic"]}' })],
+    "is cut off": [{ width: 390, height: 844 }, (route) => route.abort("connectionreset")],
+  };
+  for (const [how, [size, fail]] of Object.entries(failedReads)) {
+    copies.length = 0;
+    await endAt(page, PRICES, isPost, press);
+    const [copy] = copies;
+    await page.route(`**/api/quote-sessions/${copy}`, fail, { times: 1 });
+    await page.setViewportSize(size);
+    await signIn(page, run.server.baseUrl);
+    await settled(checks);
+    const reason = await page.evaluate(() => {
+      const shown = [...document.querySelectorAll(".dashboard-restore-message")].find((entry) => entry.getClientRects().length);
+      const box = shown?.getBoundingClientRect();
+      const inSight = Boolean(box) && [box.top + 2, box.bottom - 2].every((y) => shown.contains(document.elementFromPoint(box.left + box.width / 2, y)));
+      return { view: state.activeAppView, open: state.dashboardActiveSessionId, text: shown?.textContent || "", inSight };
+    });
+    checks.expect([reason.view, reason.open, / Code: [A-Z_]+\.$/.test(reason.text), reason.inSight, await kept(page)], ["dashboard", copy, true, true, []],
+      `a copy whose read ${how} at ${size.width} wide does not say why in sight (${reason.text})`);
+    await page.setViewportSize(screen);
+    await run.api(page, "DELETE", `/api/quote-sessions/${copy}`);
+    await checks.flow.refresh();
+    await leave(checks);
+  }
 }
 
 // The sign-in ends while the copy is made, and the copy is not to go on: the page asks nothing for it and shows nothing of it.
