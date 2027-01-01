@@ -284,6 +284,19 @@ test("the first Ctrl+C lets a check end by itself, a second one ends it at once"
   assert.deepEqual([said, exit], [["ready", "stopping"], 130]);
 });
 
+test("after Ctrl+C no step starts, and the step in hand says so whatever it noticed first", async () => {
+  for (const before of [true, false]) {
+    const stop = new AbortController();
+    const press = () => stop.abort(new Error("stopped by hand"));
+    let asked = 0;
+    // The app's health is the first thing a check asks for. Here the browser goes with the same Ctrl+C.
+    const playwright = { request: { newContext: async () => { asked += 1; press(); throw new Error("the browser is gone"); } } };
+    if (before) press();
+    const result = await rehearsalCheck.runChecks({ profile: "reopen", baseUrl: "http://127.0.0.1:9", stop: stop.signal }, playwright);
+    assert.deepEqual([asked, result.result, result.steps.map((entry) => [entry.name, entry.error])], [before ? 0 : 1, "fail", [["health", "stopped by hand"]]]);
+  }
+});
+
 test("a refused analysis is named in the result, and no refusal passes", () => {
   const refused = (status, result) => rehearsalCheck.analysisFailure({ status, result })?.stepFacts;
   const reference = "ERR-2184A95F";
