@@ -35,7 +35,7 @@ const scenarioOf = (lines) => ({ complete_quantities: true, raw: {
 } });
 const TWO_SIZES = `The AI gave more than one size for "${CREW}": 1 lot and 3 days. Click its quantity and type the right one with its unit.`;
 const NO_UNIT = `The AI gave no unit for "${POSTS}": 1200. Click its quantity and type the right one with its unit.`;
-const asks = (text) => `The size of "${text}" is not clear from the files. Click its quantity and type the right one with its unit.`;
+const asks = (text) => `The analysis gave no one clear size for "${text}". Click its quantity and type the right one with its unit.`;
 const result = {};
 
 const same = (actual, expected, message) => assert(JSON.stringify(actual) === JSON.stringify(expected), message, { actual, expected });

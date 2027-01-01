@@ -212,7 +212,7 @@ const cases = {
     const findings = () => plain(app.currentAnalysisFindings()).map((finding) => finding.id);
     lines(other, line);
     for (output of [false, true]) {
-      assert.strictEqual(app.basisConfirmBlockReason(), 'The size of "Bar stool" is not clear from the files. Click its quantity and type the right one with its unit.');
+      assert.strictEqual(app.basisConfirmBlockReason(), 'The analysis gave no one clear size for "Bar stool". Click its quantity and type the right one with its unit.');
     }
     assert.deepStrictEqual([findings(), app.firstUnresolvedBasisLineRef()?.lineIndex], [["asked-quantity-stool", "other"], 1]);
     // An undecided line is said first, and is the one Confirm goes to.

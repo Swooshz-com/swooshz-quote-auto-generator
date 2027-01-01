@@ -896,6 +896,9 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      - **A redrawn list**, as above, and no other message on any quote.
      - **An app too old for the check:** the step has no `samples` and an error
        such as "is not a function" or "is not defined", so it measured nothing.
+       Another sign, only for an app built before pull request 867, which made
+       the check stricter: "serialised too much data" and no other message, on a
+       quote with priced Output rows.
        Measure those clicks with the candidate's own scripts: Pass A with
        `--click-budget` from the candidate's checkout, without `--live-quotes`,
        which its scripts do not know, its result in a file of its own. That click
@@ -1530,10 +1533,13 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      judged and sent by one guard, which refuses a write that is not to one of
      the run's own items and then stops the run. Exit code 0 is a pass, 1 a
      failure or something left behind, 2 a run that did not start.
-   - **If it was stopped half way** (a crash, a closed laptop), run the line it
-     printed first. It needs no OK, works after a rollback too, and can be run
-     again until it reports nothing left. If it says that an item may still
-     appear (its save was never answered), run it once more before step 9:
+   - **Ctrl+C** stops it after the step in hand, and it then takes its items away
+     itself. A second Ctrl+C ends it at once.
+   - **If it was stopped half way** (a crash, a closed laptop, a second Ctrl+C),
+     run the line it printed first. It needs no OK, works after a rollback too,
+     and can be run again until it reports nothing left. If it says that an item
+     may still appear (its save was never answered), run it once more before step
+     9:
 
      ```powershell
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD -- node scripts\live-feature-run.mjs clean --run "_logs\live-run\<tag>\items.jsonl"
