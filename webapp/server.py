@@ -27756,7 +27756,7 @@ class ItemsNamedByTheReply:
         capitals, stops, commas, brackets and hyphens in its name, or the unit in front of it; a sign can ("<3m", ">3m", "-5").
         Any dash is a hyphen, as `possibleMatchTexts` in app.js reads it."""
         remarks = [remark[:MAX_PROMPT_CATALOG_DESCRIPTION_CHARS] for remark in item["remarks"][:MAX_PROMPT_CATALOG_ALIASES]]
-        plain = re.sub("[\u2010-\u2015\u2212]", "-", clean_text(item["pricing_reference_description"]))
+        plain = re.sub("[\u2010-\u2015\u2212\ufe63\uff0d]", "-", clean_text(item["pricing_reference_description"]))
         name = re.sub(r"(?:[\s.,;:'\"()\[\]]|-(?!\d)|(?<=\w)-)+", " ", plain.casefold()).strip()
         return [item["section"], catalog_item_unit_hint(item), without_leading_unit(name), remarks]
 
@@ -31556,9 +31556,10 @@ def staff_booth_rescale_note(rescale: Any, staff_kept: int = 0) -> str:
     )
 
 
-# An area unit the customer text cleaner does not read: right after its number ("72m2", "72sq m"), or "m\u00b2" anywhere.
+# An area whose unit the customer text cleaner does not read: right after its number ("72m2", "72sq m"), "m\u00b2" anywhere, or
+# written out ("72 square metres"). Every form of `BOOTH_AREA_UNIT` but a "2" that stands apart ("height 4m 2").
 UNREAD_AREA_UNIT_RE = re.compile(
-    rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?P<space>\s*)(?P<unit>m(?:2|\s*\^2|\s*\u00b2)|sq\.?\s*m)(?!\w)", re.IGNORECASE)
+    rf"{BOOTH_SIZE_NUMBER_START}{BOOTH_SIZE_NUMBER}(?P<space>\s*)(?P<unit>(?!m\s+2){BOOTH_AREA_UNIT})(?!\w)", re.IGNORECASE)
 
 
 def is_square_metres(unit: Any) -> bool:

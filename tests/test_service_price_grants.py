@@ -463,7 +463,9 @@ class ServicePriceGrantsTest(unittest.TestCase):
                 ("the AI excluded it", excluded, item(), "Workspace printed graphics", TO_BE_DISCUSSED),
                 ("the AI excluded it and gave it no id", no_id, item(), "Workspace printed graphics", TO_BE_DISCUSSED),
                 ("its words do", canned((b2[0], b2[1] + " by others", *b2[2:]), b4), item(),
-                 "Workspace printed graphics - By others", TO_BE_DISCUSSED),
+                 "Workspace printed graphics by others", TO_BE_DISCUSSED),
+                ("its words do of a part, so the draft keeps the item", canned((b2[0], b2[1] + ", frame by others", *b2[2:]), b4), item(),
+                 "Workspace printed graphics - Frame by others", TO_BE_DISCUSSED),
                 ("the item is named so", canned((b2[0], named["description"], *b2[2:]), b4), named, named["description"], "240.0")):
             with self.subTest(case=name), self.flow(draft, (row, COUNTER)) as flow:
                 flow.price()
