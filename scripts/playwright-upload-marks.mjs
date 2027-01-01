@@ -160,6 +160,17 @@ async function focus(checks) {
   checks.expect([await focused(), (await cards(page)).length], ["BODY", 1], "the keyboard after the file itself is removed");
 }
 
+// The cards and the upload box while the open quote may only be read, as the server says for another person's quote.
+const onlyRead = (page) => page.evaluate(() => {
+  const draw = (viewOnly) => {
+    state.quoteViewOnly = viewOnly;
+    renderFiles();
+  };
+  draw(true);
+  const seen = [window.readCards(), elements.dropTitle.textContent];
+  draw(false);
+  return seen;
+});
 const names = async (page) => (await cards(page)).map(([name]) => name);
 const line = (page) => page.locator("#imageUploadStatus").textContent();
 const box = (page) => page.evaluate(() => [elements.dropTitle.textContent, elements.imageInput.disabled]);
@@ -199,14 +210,9 @@ async function missing(checks) {
   await flow.refresh();
   checks.expect([await cards(other), await box(other)], [crosses, ["Add more reference files", false]], "the missing files after a refresh");
   await checks.closeMessage();
-  checks.expect(await other.evaluate(() => {
-    state.quoteViewOnly = true;
-    uploadCards.mark();
-    const seen = window.readCards().map(([, mark]) => mark);
-    state.quoteViewOnly = false;
-    uploadCards.mark();
-    return seen;
-  }), all("none", 8), "a quote staff may only read has a cross");
+  const [read, title] = await onlyRead(other);
+  checks.expect([read.map(([, mark]) => mark), read.some(([, , words]) => words === MISSING), title], [all("none", 8), false, "Maximum reference files added"],
+    "a quote staff may only read asks for its missing files");
 
   const at = (name) => eight.indexOf(name);
   const back = async (files, words) => {
@@ -272,6 +278,8 @@ async function waiting(checks) {
   const lost = ["stand.pdf", "side-view.png"].map((name) => [name, "cross", MISSING]);
   checks.expect([await seen(), (await cards(page)).slice(2)], [[...small, ["stand.pdf", "cross"], ["side-view.png", "cross"]], lost], "files whose wait a refresh ended");
   checks.expect(await savedNames(checks, id), two, "the quote's files after the refresh");
+
+  checks.expect((await onlyRead(page))[0].map(([name, mark]) => [name, mark]), small, "a quote staff may only read shows files that were never added");
 
   // They belong to this quote: another one does not show them, nor lose them.
   await reopen(other);

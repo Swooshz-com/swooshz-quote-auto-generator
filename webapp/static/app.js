@@ -4953,9 +4953,10 @@ class FilesWaiting {
   // { name, type, size, sessionId, lost, choice }, of every quote: another one opened meanwhile changes nothing here.
   files = [];
 
+  // None on a quote that may only be read: staff cannot add them there.
   here() {
     const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
-    return this.files.filter((file) => file.sessionId === sessionId);
+    return state.quoteViewOnly ? [] : this.files.filter((file) => file.sessionId === sessionId);
   }
 
   show() {
