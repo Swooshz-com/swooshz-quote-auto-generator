@@ -802,6 +802,71 @@ async function asksAgain() {
       && gaps.every((gap, index) => gap >= [300, 600, 1200, 3000][index]) && saved === CHANGED, detail: { refused, stays, ends, saved } };
   });
 
+  // The same window goes on asking while staff type, letter by letter, in a box that the quote has only once it is done: a
+  // custom currency, a price, a size. None of the questions takes what stands in it so far.
+  await testCase("aQuestionNeverTakesWhatStaffAreTyping", async (page) => {
+    const { id, other } = await twoWindows(page);
+    const cells = page.locator('#pricingMatchesBody [data-output-edit-field="unit_price_override"]');
+    const cell = '#pricingMatchesBody [data-output-editor-field="unit_price_override"]';
+    await run.openPanel(page, "images");
+    await settled(page);
+    await typeUnsaved(page, CHANGED, "#knownDetails");
+    await page.evaluate(() => SignInElsewhere.ASK_AGAIN_MS.fill(400));
+    await noRoomForTheCopy(page);
+    let asked = 0;
+    page.on("request", (request) => { asked += new URL(request.url()).pathname === "/api/session"; });
+    await signOutIn(other);
+    await refusedOnce(page);
+    await page.locator("#stepMessagePopupClose").click();
+    // What stands in the box once the window has asked three times more, or "closed".
+    const typed = async (selector, words) => {
+      const from = asked;
+      if (!await page.locator(selector).fill("", { timeout: 3000 }).then(() => true, () => false)) return "closed";
+      for (const letter of words) {
+        await page.keyboard.type(letter);
+        await page.waitForTimeout(100);
+      }
+      for (const until = Date.now() + 10000; Date.now() < until && asked < from + 3;) await page.waitForTimeout(100);
+      return asked < from + 3 ? "not asked" : page.evaluate((each) => document.querySelector(each)?.value ?? "closed", selector);
+    };
+    const own = await page.locator("#quoteCurrency").inputValue();
+    await page.locator("#quoteCurrency").selectOption(await page.evaluate(() => CUSTOM_CURRENCY_VALUE));
+    const currency = await typed("#quoteCurrencyCustom", "JP");
+    await page.locator("#quoteCurrency").selectOption(own);
+    await run.openPanel(page, "output");
+    await cells.first().dblclick();
+    const price = await typed(cell, "1234567");
+    await page.keyboard.press("Enter");
+    await run.openPanel(page, "basis");
+    await page.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
+    const size = await typed("#basisReviewSurface .basis-quantity-input", "1234567");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => window.roomAgain());
+    const ends = await reachesSignIn(page);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    if (ends !== "Signed out page") return { ok: false, detail: { currency, price, size, ends } };
+    await signInAt(page);
+    await settled(page);
+    const { quoteDetails, outputRows } = (await run.record(id)).draft_state;
+    const saved = [quoteDetails.project.known_details, Number(outputRows[0].unit_price_override)];
+    return { ok: currency === "JP" && price === "1234567" && size === "1234567" && saved.join() === `${CHANGED},1234567`, detail: { currency, price, size, ends, saved } };
+  });
+
+  // The first question is another matter: the window is about to leave, so what stands in an open cell goes with it.
+  await testCase("anOpenCellGoesWithAWindowThatLeaves", async (page) => {
+    const { id, other } = await twoWindows(page);
+    await run.openPanel(page, "output");
+    await settled(page);
+    await page.locator('#pricingMatchesBody [data-output-edit-field="unit_price_override"]').first().dblclick();
+    await page.locator('#pricingMatchesBody [data-output-editor-field="unit_price_override"]').fill("77");
+    await signOutIn(other);
+    const ends = await reachesSignIn(page);
+    await signInAt(page);
+    await settled(page);
+    const price = Number((await run.record(id)).draft_state.outputRows[0].unit_price_override);
+    return { ok: ends === "Signed out page" && price === 77, detail: { ends, price } };
+  });
+
   // Row 89. The AI is at work when the window is signed out, and the window cannot leave, as the browser has no room for its
   // copy. Each time it goes on it says that the answer still waits, also once staff have closed the last word of it, and one
   // press reads it without asking the AI again.

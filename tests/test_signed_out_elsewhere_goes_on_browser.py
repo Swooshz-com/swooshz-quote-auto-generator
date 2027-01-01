@@ -23,6 +23,8 @@ CHECKS = {
         'aRefusalAfterTheSameSignInDoesNotStopTheWindow',
         'aWindowTypedInWhileItsCopyIsStoredLeaves',
         'aWindowWithoutRoomForItsCopyLeavesOnceThereIsSome',
+        'aQuestionNeverTakesWhatStaffAreTyping',
+        'anOpenCellGoesWithAWindowThatLeaves',
         'aWaitingAnalysisIsSaidEachTimeAndReadOnce',
         'aWaitingReReplyIsSaidEachTimeAndReadOnce',
         'theSignInMessageComesBackAtEachTry',

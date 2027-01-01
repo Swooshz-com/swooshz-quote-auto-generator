@@ -21185,7 +21185,8 @@ async function recoverRequiredAuthentication(status, data = {}, { unasked = fals
     return true;
   }
   // Each try of staff says that a sign-in is needed, also when they closed the last one's. This page's own say it once.
-  signInMessageIsWanted ||= !unasked || !state.authenticationRecoveryRequested;
+  const asksAgain = unasked && state.authenticationRecoveryRequested;
+  signInMessageIsWanted ||= !asksAgain;
   if (authenticationRecoveryPromise) { await authenticationRecoveryPromise; return true; }
   // Keep the rejected-session write barrier after a blocked checkpoint, while
   // allowing local edits and an explicit retry through the existing Dashboard.
@@ -21216,6 +21217,8 @@ async function recoverRequiredAuthentication(status, data = {}, { unasked = fals
         && !state.quoteBasisSections.length && !state.activeJob && !activeOutputEditor && !state.browserRecoveryFileOperations
         && !["clientName", "projectTitle", "showName", "projectNumber"].some(name => String(elements[name]?.value || "").trim());
       if (cleanBoot) state.authenticationRecoveryBoot = true;
+      // The first time this page is about to leave. A page that stayed asks again and again, which takes nothing that staff are typing.
+      else if (asksAgain && entryIsOpen()) throw new Error("An entry is open.");
       else if (!state.isBooting && !appIsBusy()) keepOpenEntries();
       if (!cleanBoot && (state.isBooting || !scope || entryIsHalfDone() || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
       clearQuoteSessionDraftSaveTimer();
@@ -22269,6 +22272,12 @@ function recoveryEntryNotKept(copy) {
 function recoveryReMessage({ reMessage, quoteSessionId }) {
   return isPlainObject(reMessage) && typeof reMessage.text === "string" && reMessage.text.trim() && reMessage.sessionId
     && reMessage.sessionId === safeQuoteSessionId(quoteSessionId || "") ? reMessage : null;
+}
+
+// Staff have a box open that the quote has only once it is done, which keepOpenEntries would close: an Output cell, a size, or a
+// custom currency still without its three letters.
+function entryIsOpen() {
+  return Boolean(activeOutputEditor || openBasisQuantityBox() || unusedCurrencyReason());
 }
 
 // What staff are typing as the page is left counts as entered, as when they click elsewhere.
