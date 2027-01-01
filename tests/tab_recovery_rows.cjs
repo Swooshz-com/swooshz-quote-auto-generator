@@ -71,7 +71,7 @@ const cases = {
     ].map(extract).join("\n");
     const run = new Function("state", "quoteSessionDraftComparisonKey", `
       let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
-      const ownQuoteSaves = { page: "page-1" }, halfTypedReMessage = { now: () => null }, entryNotKept = null;
+      const ownQuoteSaves = { page: "page-1" }, halfTypedReMessage = { now: () => null }, entryNotKept = null, filesWaiting = { files: [] };
       ${program}
       const draftKey = JSON.stringify({ quoteBasisSections: [], lineItems: [] });
       rememberRecoveryAcknowledgedDraft(state.quoteSessionId, state.pricingDraftVersion, draftKey);
@@ -491,6 +491,7 @@ const cases = {
       ${[...DESIGN_RULES, "isPlainObject", "dashboardDraftImageFileFieldsMatch", "dashboardDraftImagePayloadMatches", "safeQuoteSessionId", "referenceFileHasPayload", "ensureContentFingerprint", "DraftFileContents"].map(extract).join("\n")}
       const appIsBusy = () => Boolean(server.busy);
       const queueQuoteSessionDraftStateSave = () => { server.savesStarted += 1; };
+      const uploadCards = { mark() {} };
       // The app's own wiring, with the app's own rule for a late answer.
       ${extract("draftFileContents")}
       return draftFileContents;

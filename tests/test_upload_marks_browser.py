@@ -13,6 +13,8 @@ class UploadMarksBrowserTest(BrowserParts, unittest.TestCase):
     test_a_saved_file_has_a_large_tick_for_two_seconds_and_then_a_small_one = part("saved")
     test_the_files_of_a_refused_save_have_a_cross_until_they_are_saved = part("refused")
     test_the_keyboard_stays_on_a_files_remove_button_when_the_pictures_arrive = part("focus")
+    test_a_missing_file_is_added_again_in_its_own_place_also_at_eight_files = part("missing")
+    test_a_file_that_still_waits_has_its_card_at_once = part("waiting")
 
 
 if __name__ == "__main__":

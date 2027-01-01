@@ -25297,6 +25297,7 @@ function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
 const browserTabRecovery = { touch() {} };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
 let entryNotKept = null;
+const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 const MAX_REFERENCE_IMAGES = 8;
@@ -27517,6 +27518,7 @@ assert.strictEqual(elements.quoteTaxRate.value, "8");
 
         script = r"""
 let committedOutputCurrency="";
+const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
 const fs = require("fs");
 const assert = require("assert");
 const source = fs.readFileSync("webapp/static/app.js", "utf8");
@@ -27701,6 +27703,7 @@ assert.strictEqual(workflowStage, "needs_images");
 
         script = r"""
 let committedOutputCurrency="";
+const uploadCards = { mark() {} };
 function commitActiveOutputEditor(){return "unchanged";}
 function renderMessages() {}
 const fs = require("fs");
@@ -28366,6 +28369,7 @@ function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
 let entryNotKept = null;
+const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function currentBrowserRecoveryScope() { return "scope"; }
@@ -28675,6 +28679,7 @@ function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
 let entryNotKept = null;
+const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function currentBrowserRecoveryScope() { return "scope"; }
@@ -28960,6 +28965,7 @@ function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
 let entryNotKept = null;
+const filesWaiting = { files: [], here: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 function persistSessionFiles() { return Promise.resolve(); }
