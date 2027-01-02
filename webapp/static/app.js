@@ -31428,14 +31428,16 @@ class QuoteTemplatesSettings {
     if (!template) return;
     this.renderList();
     const url = `${QT_API}/default`;
-    const { ok, data } = ownAnswer(url, await this.api.post(url, { template_id: id }), (answer) => answer.status === "saved" && answer.default_template_id === id);
-    if (!ok) {
-      this.setBanner(this.el("qtListStatus"), "Not changed.", this.failureText(data));
-      this.focusRow(id);
-      return;
-    }
-    await this.loadList();
-    this.setBanner(this.el("qtListStatus"), "Default changed.", `"${template.name}" is now the workspace default. Pricing references without their own template use it.`);
+    const { ok, status, data, unread } = ownAnswer(url, await this.api.post(url, { template_id: id }), (answer) => answer.status === "saved" && answer.default_template_id === id);
+    // No answer from the app, or its own failure part way: the list says whether it was changed (#306).
+    const inDoubt = !ok && !data?.page_unloading && (unread || status >= 500);
+    if (ok || inDoubt) await this.loadList();
+    const read = this.list.status === "ready";
+    const say = (title, text) => this.setBanner(this.el("qtListStatus"), title, text);
+    if (ok || (inDoubt && read && this.list.defaultId === id)) {
+      say("Default changed.", `"${template.name}" is now the workspace default. Pricing references without their own template use it.`);
+    } else if (inDoubt && !read) say("May have been saved.", this.failureWith("The list could not be read to check.", data));
+    else say("Not changed.", this.failureText(data));
     this.focusRow(id);
   }
 
