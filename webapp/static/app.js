@@ -6864,7 +6864,7 @@ class DraftFileContents {
     // The files a save was refused with for a limit, or for one that cannot be read, which the server does not hold.
     this.refused = { sessionId: "", keys: new Set() };
     // The files that saves without an answer sent since the server last said what it holds, so it may hold them: the keys of
-    // each list. whole: the keys are all that one save sent.
+    // each list. whole: the keys are all that one save sent, and not what a page opened again can tell of it.
     this.unheard = [];
   }
 
@@ -6902,8 +6902,18 @@ class DraftFileContents {
   }
 
   // This tab's copy came back with a change the server lacks, which may be a file: which list the server holds is not known.
-  noteUnsavedCopy() {
+  // unheard: a save from before got no answer, and may have taken the files there.
+  noteUnsavedCopy({ unheard = false } = {}) {
     this.server = { ...this.server, files: null, said: false };
+    if (unheard) this.unheard.push({ keys: new Set(this.namedKeys()), whole: false });
+    this.onStanding();
+  }
+
+  // The server said that it has no such quote: the first save never arrived, so it has none of the files (#390 row 69). Not
+  // a list of its files: the next save is still the first one, with its whole list.
+  noteNoQuote() {
+    this.server = { ...this.server, sessionId: safeQuoteSessionId(state.quoteSessionId || ""), none: true };
+    this.unheard = [];
     this.onStanding();
   }
 
@@ -7011,9 +7021,10 @@ class DraftFileContents {
     return this.serverSaid() ? this.server.files.find((held) => this.keyOf(held) === this.keyOf(file)) : undefined;
   }
 
-  // The server said which files it holds for the open quote, and this is not one of them.
+  // The server said which files it holds for the open quote, and this is not one of them, or that it has no such quote.
   serverLacks(file) {
-    return this.serverSaid() && !this.heldRecord(file);
+    const { none, sessionId } = this.server;
+    return (none === true && sessionId === safeQuoteSessionId(state.quoteSessionId || "")) || (this.serverSaid() && !this.heldRecord(file));
   }
 
   // How a file of the quote stands, for its card on Upload: "saved" when the server said it holds it and nothing of it is
@@ -7027,7 +7038,7 @@ class DraftFileContents {
     if (referenceFileIsHere(file) || this.picturesAreComing()) {
       return this.refused.sessionId === safeQuoteSessionId(state.quoteSessionId || "") && this.refused.keys.has(this.keyOf(file)) ? "missing" : "";
     }
-    return this.heldRecord(file) ? "" : "missing";
+    return this.heldRecord(file) || this.mayBeHeld(file) ? "" : "missing";
   }
 
   // The missing files of the quote whose contents are not here either, so only the same file chosen again brings them back.
@@ -8788,7 +8799,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   else {
     forgetRecoveryAcknowledgedDraft();
     if (!options.sessionId) {
-      draftFileContents.noteUnsavedCopy();
+      draftFileContents.noteUnsavedCopy({ unheard: Boolean(ownQuoteSaves.unanswered()) });
       // What it holds beyond the server's copy is not known, so the next save sends the whole quote, also for a tick (#209).
       refusedQuoteSave.hold({});
     }
@@ -8886,15 +8897,25 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   if (!validQuoteDraftVersion(version) && !(version === "create" && own)) return;
   const clean = !ownQuoteSaves.changeIsUnheard() && recoveryCleanDraftVersion() === version;
   const recoveryEpoch = browserRecoveryEpoch;
-  const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
+  const ask = () => getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
     { persistSession: false, sessionId, expectedStatus: 404, headers: OwnQuoteSaves.headers(own) });
+  const isGone = ({ status: answer, data: body }) => answer === 404 && body?.error === "Not found";
+  let said = await ask();
+  // The first save may be on its way still, from the page this one was a moment ago, and its files are said to be gone below.
+  if (version === "create" && isGone(said) && draftFileContents.unloaded().length) {
+    await new Promise((resolve) => { window.setTimeout(resolve, draftFileContents.askAgainMs); });
+    said = await ask();
+  }
+  const { ok, status, data } = said;
   if (recoveryEpoch !== browserRecoveryEpoch || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || state.pricingDraftVersion !== version) return;
   const hold = (reason) => {
     requireQuoteDraftReopen(reason);
     state.activeAppView = "quote";
   };
-  if (status === 404 && data?.error === "Not found") {
-    // Only the app itself says so, and only of a quote saved before; on the Dashboard nothing is at stake.
+  if (isGone(said)) {
+    // Only the app itself says so. Of a quote whose first save never arrived it means that its files are only here; of one
+    // saved before nothing is at stake on the Dashboard.
+    if (version === "create") draftFileContents.noteNoQuote();
     if (version === "create" || state.activeAppView !== "quote") return;
     if (!clean || entryNotKept || basisChatReplyWaits(state.basisChat, state.activeJob)) {
       hold("NOT_FOUND");

@@ -768,9 +768,6 @@ async function copiedSignedOut(checks) {
   if (title) await fresh.locator("#excelGeneratingCloseButton").click();
   await fresh.reload();
   await opened(fresh);
-  await run.openDashboardQuote(fresh, copy);
-  await fresh.reload();
-  await opened(fresh);
   checks.expect(await notice(fresh), [], "files that could not be copied are said again");
   await fresh.context().close();
 

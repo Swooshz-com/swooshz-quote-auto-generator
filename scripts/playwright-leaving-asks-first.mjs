@@ -394,6 +394,81 @@ async function lostPictures() {
   }, { expectedStarts: 0 });
 }
 
+// The first save of a new quote gets no answer, and the browser loses its picture too. Opened again, the quote says so only when
+// the server itself says that it has no such quote (#390 row 69).
+async function firstSaves() {
+  const SAVES = "**/api/quote-sessions";
+  const QUOTE = "**/api/quote-sessions/quote-*";
+  const isSave = (route) => route.request().method() === "POST";
+  // Next on a new quote with a picture, then this page opens again. save: what becomes of the save.
+  const losesPicture = async (page, save) => {
+    await newQuote(page);
+    await page.evaluate(() => { persistSessionFiles = () => new Promise(() => {}); });
+    await upload(page);
+    await filesShown(page, 1);
+    await page.locator("#knownDetails").fill(DETAILS);
+    await page.route(SAVES, (route) => (isSave(route) ? save(route) : route.fallback()));
+    const sent = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/quote-sessions"));
+    await page.locator("#sideNextButton").click();
+    await sent;
+  };
+  const unanswered = (page) => page.waitForFunction(() => ownQuoteSaves.unanswered() && !quoteSessionDraftSavePromise && !appIsBusy(), null, { timeout: 15000 });
+  const opensAgain = async (page) => {
+    const seen = await reopened(page);
+    return { ...seen, marks: await page.evaluate(() => [...document.querySelectorAll("#fileList .file-item")].map((card) => card.querySelector(".file-mark")?.dataset.standing || "")) };
+  };
+  const quiet = (seen, files) => seen.view === "quote" && seen.details === DETAILS && seen.files === files && !seen.said && !seen.marks.includes("missing");
+
+  await testCase("aFirstSaveThatNeverArrivedSaysItsPictureIsGone", async (page) => {
+    await losesPicture(page, (route) => route.abort("connectionreset"));
+    await unanswered(page);
+    // While the server cannot tell, nothing is known.
+    await page.route(QUOTE, (route) => route.fulfill({ status: 503, json: { status: "failed", errors: ["Synthetic"] } }));
+    const failing = await opensAgain(page);
+    await page.unroute(QUOTE);
+    await page.route(QUOTE, (route) => route.abort("connectionreset"));
+    const unreachable = await opensAgain(page);
+    await page.unroute(QUOTE);
+    const seen = await opensAgain(page);
+    // The same picture chosen again takes its place, and the quote is saved with it.
+    await page.keyboard.press("Escape");
+    await page.unroute(SAVES);
+    await upload(page);
+    await page.waitForFunction(() => state.images.every(referenceFileHasPayload) && validQuoteDraftVersion(state.pricingDraftVersion) && !draftFileContents.listIsOwed(), null, { timeout: 15000 }).catch(() => {});
+    const again = await opensAgain(page);
+    // A second picture is lost the same way: the server has the quote, without it.
+    await page.evaluate(() => { persistSessionFiles = () => new Promise(() => {}); });
+    await page.route(SAVES, (route) => (isSave(route) ? route.abort("connectionreset") : route.fallback()));
+    await upload(page, "second-render.png", 500);
+    await unanswered(page);
+    const second = await opensAgain(page);
+    return { ok: second.said === PICTURE_GONE && second.marks.join() === "saved,missing" && quiet(failing, 0) && quiet(unreachable, 0) && seen.details === DETAILS && seen.files === 0 && seen.said === PICTURE_GONE && seen.marks.join() === "missing"
+      && quiet(again, 1) && again.marks.join() === "saved", detail: { failing, unreachable, seen, again, second } };
+  }, { expectedStarts: 0 });
+
+  await testCase("aFirstSaveWhoseAnswerWasLostSaysNothing", async (page) => {
+    await losesPicture(page, async (route) => { await route.fetch(); await route.abort("connectionreset"); });
+    await unanswered(page);
+    const seen = await opensAgain(page);
+    return { ok: quiet(seen, 1), detail: { seen } };
+  }, { expectedStarts: 0 });
+
+  // The page is loaded again while the save is on its way: the server has the quote a moment after it was asked.
+  await testCase("aFirstSaveStillOnItsWaySaysNothing", async (page) => {
+    let arrive;
+    await losesPicture(page, (route) => { arrive = () => route.fetch(); });
+    const answers = [];
+    await page.route(QUOTE, async (route) => {
+      const response = await route.fetch();
+      answers.push(response.status());
+      if (answers.length === 1) await arrive();
+      await route.fulfill({ response });
+    });
+    const seen = await opensAgain(page);
+    return { ok: answers[0] === 404 && quiet(seen, 1), detail: { answers, seen } };
+  }, { expectedStarts: 0 });
+}
+
 async function closedTabs() {
   // On no Dashboard, and its tab is gone: Logout says where it is, and New Quote opens it again, once, also right after the
   // tab was closed.
@@ -1061,7 +1136,7 @@ async function bell() {
   }, { expectedStarts: 0 });
 }
 
-const PARTS = { newQuotes: async () => { await leavingNewQuotes(); await pickedReferences(); }, closedTabs, lostPictures, openTabs, copiedTabs, reMessages, settings: async () => { await settingsEdits(); await bell(); } };
+const PARTS = { newQuotes: async () => { await leavingNewQuotes(); await pickedReferences(); }, closedTabs, lostPictures, firstSaves, openTabs, copiedTabs, reMessages, settings: async () => { await settingsEdits(); await bell(); } };
 try {
   const part = PARTS[process.argv[2]];
   if (!part) throw new Error("no such part: " + process.argv[2]);

@@ -432,7 +432,10 @@ async function closeTab({ flow }, tab, page) {
   const id = await tab.evaluate(() => browserTabRecovery.id);
   await tab.close();
   flow.page = page;
-  await page.waitForFunction(async (one) => await browserTabRecovery.find(one) !== "open", id);
+  // Asked in a loop: waitForFunction takes an async answer for a yes.
+  await page.evaluate(async (one) => {
+    for (const until = Date.now() + 15000; await browserTabRecovery.find(one) === "open" && Date.now() < until;) await new Promise((resolve) => { setTimeout(resolve, 20); });
+  }, id);
 }
 
 async function openOnUpload({ run }, tab, id) {
