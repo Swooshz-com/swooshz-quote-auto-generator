@@ -31,6 +31,9 @@ export function reportedUsd(total) {
 }
 
 export class AiBudget {
+  // The paid call that was let go and whose cost is not booked yet.
+  #sent = null;
+
   constructor({ ok, capUsd, entries = [] }) {
     if (ok !== true) throw new AiCapError("paid AI needs --ai-ok (the owner's OK for this run)");
     if (!Number.isFinite(capUsd) || capUsd <= 0 || capUsd > AI_CAP_MAX_USD) {
@@ -51,9 +54,19 @@ export class AiBudget {
     if (round(this.spentUsd + reserveUsd) > this.capUsd) {
       throw new AiCapError(`${label}: US$${this.spentUsd} spent, a reserve of US$${reserveUsd} would pass the US$${this.capUsd} cap`);
     }
+    this.#sent = label;
+  }
+
+  // The run ends here. A paid call it did not wait for counts as one whose cost was not reported.
+  end() {
+    if (this.#sent === null) return;
+    this.entries.push({ label: this.#sent, usd: null, source: "the run ended before its cost was read" });
+    this.#sent = null;
+    this.closed = true;
   }
 
   record(label, usd, source) {
+    this.#sent = null;
     this.entries.push({ label, usd: usd === null ? null : round(usd), source });
     if (usd === null) {
       this.closed = true;
