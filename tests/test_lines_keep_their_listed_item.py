@@ -669,6 +669,15 @@ class ListedLinesTest(ListedLines):
                 self.assertEqual((light.get("pricing_keyword") or "", light.get("effective_unit_price")), ("", None))
                 # Confirm of the priced rows, and the Excel: each keeps what staff gave it.
                 self.assertEqual([amount for _words, _size, amount in self.made_again()], list(amounts))
+                # A quote saved while the fault was there, its lines without the name: Confirm still leaves the rows as staff priced them.
+                lost = copy.deepcopy(self.request)
+                for line in (line for section in lost["quote_basis_sections"] for line in section["lines"] if line["id"] in first):
+                    for key in ("pricing_keyword", "catalog_description", "pricing_reference_description", "catalog_unit_price"):
+                        line.pop(key, None)
+                    line.update(text="Blue", tag="Custom", custom_pricing=True, custom_confirmed=True)
+                kept = self.path.call("POST", "/api/line-items/normalize", self.path.saved(existing.WebappServerTest()._ledger_sync(lost)))
+                self.assertEqual([(row["pricing_authority"]["variant"], row.get("effective_unit_price")) for row in kept["line_items"] if row["source_basis_line_id"] in first],
+                                 [(kind, price.get("price"))] * 2)
 
     def test_a_line_whose_words_rule_the_shorter_item_out_is_still_priced_later(self):
         # Where the longer item's labels hold its whole name, the words rule the shorter one out, as they did before.

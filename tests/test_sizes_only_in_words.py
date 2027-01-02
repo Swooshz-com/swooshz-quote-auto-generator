@@ -18,7 +18,7 @@ READ = {"whole": ("[ Reed arch ] - 28 nos", "reed", "[ Reed arch ]", 28, "nos"),
 ASKED = {"length": ("28 m lit arch", "", "nos"), "two": ("[ Reed arch ] - 2 nos + 3 nos", "reed", "nos"), "each": ("[ Reed arch ] - 3 nos per wall", "reed", "nos"), "other": ("[ Carpet tile ] - 28 nos", "tile", "sqm")}
 ONE = {"shelves": ("[ Info counter ] - With 2 nos shelves", "desk", "nos"), "doors": ("[ Info counter ] - White, with 2 sets of doors", "desk", "nos"), "spots": ("[ Info counter ] - C/w 3 pcs spotlights", "desk", "nos"),
        "keys": ("Cabinet with 2 sets of keys", "", "nos"), "speakers": ("LED TV 55 inch with 2 units speakers", "", "nos"), "high": ("[ Reed arch ] - 3m high", "reed", "nos"), "size": ("3m x 3m gazebo", "", "nos"),
-       "half": ("1.8m counter", "", "nos"), "tier": ("2-tier shelf", "", "nos"), "named": ("5pcs cutlery set", "set", "nos")}
+       "tall": ("3m high arch", "", "nos"), "half": ("1.8m counter", "", "nos"), "tier": ("2-tier shelf", "", "nos"), "named": ("5pcs cutlery set", "set", "nos")}
 
 
 class SizesOnlyInWordsTest(own.ListedLines):
@@ -99,8 +99,10 @@ class TheStepsBeforeTest(unittest.TestCase):
         self.assertEqual((size, len(asked), list(reply["_asked_sizes"]), reply[webapp.PREDICTED_SIZE_LINE_IDS_KEY]), ((1, "nos", True), 1, ["carpet"], []))
 
     def test_the_booth_floor_still_takes_the_booth_size(self):
-        size, _asked, reply = self.sized("28 m of it, laid flat")
-        self.assertEqual((size, reply["_asked_sizes"]), ((36, "sqm", False), {}))
+        for words in ("28 m of it, laid flat", "28nos of it, laid flat"):
+            with self.subTest(words):
+                size, _asked, reply = self.sized(words)
+                self.assertEqual((size, reply["_asked_sizes"]), ((36, "sqm", False), {}))
 
     def test_a_count_that_is_read_needs_no_second_look_and_is_no_estimate(self):
         size, asked, reply = self.sized("28nos cork arch", pricing_keyword="")

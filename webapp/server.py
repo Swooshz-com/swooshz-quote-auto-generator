@@ -33233,7 +33233,8 @@ def ask_staff_about_unread_counts(parsed: dict[str, Any], payload: Any, missing:
         words = clean_text(line.get("text") or line.get("line") or line.get("description"))
         detail = (bracketed_catalog_reference_parts(words) or ("", words))[1]
         number = next(iter(ReviseNumber.all_in(detail)), None) if detail[:1].isdecimal() else None
-        if (number and not starts_with_a_listed_name(words, catalog) and number.counts and not number.measures and number.across is None and number.value > 1 and number.value % 1 == 0
+        if (number and not starts_with_a_listed_name(words, catalog)
+                and number.counts and not number.measures and number.across is None and number.value > 1 and number.value % 1 == 0
                 and (number.counts.startswith("count:") or not entry or number.counts == pricing_unit_quantity_basis(unit))):
             give_raw_draft_line_size(parsed, section, line, quantity, unit, catalog)
             mark_size_as_asked((line, *raw_draft_line_items_by_basis_line(parsed).get(clean_text(line.get("id")), [])), quantity, unit)
