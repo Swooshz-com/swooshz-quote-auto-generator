@@ -270,6 +270,32 @@ class CheckerTest(unittest.TestCase):
         entries = WhatsNewSource(today=lambda: newest - dt.timedelta(days=2)).entries()
         self.assertEqual(entries[0].date, newest.isoformat())
 
+    # What a line says of the app, and the limit it has to name with it (#198 row 17): without it the line says more than
+    # the app does.
+    LIMITS = (
+        ("Prices you typed stay", "unless the currency changed"),
+        ("Each ends with a short code", "hints beside a field have none"),
+        ("you see both taxes", "Not if you typed the tax yourself or can only view the quote"),
+        ("Press Re on that line within 10 minutes", "unless you changed or left the quote first"),
+        ("Exactly half a cent now always rounds up", "A line an older quote already holds keeps its amount"),
+        ("choose the quote template for each pricing reference", "A built-in pricing reference has no choice"),
+        ("Download Excel on an unchanged quote", "after a change to the quote, its company profile or its quote template, and at the "
+                                                 "first press after an app update"),
+        ("A changed pricing reference counts", "once you choose it on Customer and confirm again"),
+    )
+
+    def test_a_line_of_the_repository_file_names_the_limit_of_what_it_says(self):
+        notes = json.loads(whats_new.DEFAULT_PATH.read_bytes())
+        lines = [f"{one['text']} {one.get('note', '')}" for update in notes["entries"] for place in update["places"]
+                 for one in place["changes"]]
+        for says, limit in self.LIMITS:
+            for line in (line for line in lines if says in line):
+                with self.subTest(says):
+                    self.assertIn(limit, line)
+        # Never again: the reference does not count by itself, and this sentence read as if staff get no new file.
+        self.assertFalse([line for line in lines if "pricing reference or quote template, and you get a new one" in line
+                          or "So does the first press after an app update" in line])
+
     def test_bad_file_fails_naming_the_place_only(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "notes.json"
@@ -639,6 +665,32 @@ class ReleaseEntryTest(unittest.TestCase):
         self.git("update-ref", "-d", f"refs/replace/{deleted}")
         with self.subTest("replace refs kept under another name"):
             self.assertEqual(self.check(deleted, GIT_REPLACE_REF_BASE="refs/elsewhere/"), refusal)
+
+    def graft(self, commit):
+        """The clone's own graft file: Git shows the commit without its parents."""
+        grafts = self.repo / ".git" / "info" / "grafts"
+        grafts.parent.mkdir(exist_ok=True)
+        grafts.write_text(f"{commit}\n", encoding="ascii", newline="\n")
+        self.assertEqual(self.git("log", "--format=%H", commit), commit)
+
+    def test_a_graft_file_in_the_clone_does_not_hide_the_candidates_history(self):
+        self.pin(self.release_without_the_panel("2026-11-26T00:00:00+00:00"))
+        self.git("checkout", "-q", "-f", "-b", "deleted", self.live)
+        self.git("rm", "-q", "webapp/whats_new.json")
+        deleted = self.commit("2026-12-05T00:00:00+00:00")
+        self.graft(deleted)
+        self.assertEqual(self.check(deleted), (1, "Release notes refused: webapp/whats_new.json in the candidate could not be "
+                                                  "read. Put the file back before building."))
+
+    def test_a_graft_file_in_the_clone_does_not_hide_lives_history(self):
+        self.git("rm", "-q", "webapp/whats_new.json")
+        lost = self.commit("2026-12-02T00:00:00+00:00")
+        self.pin(lost)
+        candidate = self.commit("2026-12-05T00:00:00+00:00", entries=[entry("2026-12-05"), entry("2026-11-20")])
+        self.graft(lost)
+        code, line = self.check(candidate)
+        self.assertEqual(code, 1, line)
+        self.assertIn("the commit live runs no longer has webapp/whats_new.json, but its history does", line)
 
     def signed(self, commit):
         """The same commit with a signature, as GitHub's merge commits have one."""

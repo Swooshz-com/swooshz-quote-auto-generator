@@ -31,7 +31,7 @@
             },
             {
               "text": "If a quote's pricing reference changed, a message gives the steps.",
-              "note": "Choose it on Customer, press Next, and Confirm Quotation Basis brings in the new prices. Prices you typed stay. If the pricing reference was deleted, choose another one: the quote must then be analysed again."
+              "note": "Choose it on Customer, press Next, then Confirm Quotation Basis for the new prices. Prices you typed stay, unless the currency changed: you are asked for them again. If the reference was deleted, choose another and analyse the quote again."
             }
           ]
         },
@@ -96,7 +96,7 @@
             },
             {
               "text": "Errors you can fix say what is wrong and what to do.",
-              "note": "Each ends with a short code you can give to support."
+              "note": "Each ends with a short code you can give to support. The short hints beside a field have none."
             },
             {
               "text": "Reset Draft asks first on every step.",
@@ -164,7 +164,7 @@
           "changes": [
             {
               "text": "If the pricing reference's tax changed, you see both taxes.",
-              "note": "On a quote that already has lines, with where to change it. No total changes by itself."
+              "note": "On a quote that already has lines, with where to change it. No total changes by itself. Not if you typed the tax yourself or can only view the quote."
             },
             {
               "text": "An exchange rate that is 0, below 0 or empty is refused.",
@@ -236,7 +236,7 @@
             },
             {
               "text": "If the connection drops, Re keeps the reply.",
-              "note": "Press Re on that line within 10 minutes to read it. Your message is not sent twice."
+              "note": "Press Re on that line within 10 minutes to read it, unless you changed or left the quote first. Your message is not sent twice."
             }
           ]
         },
@@ -271,7 +271,7 @@
             },
             {
               "text": "Exactly half a cent now always rounds up.",
-              "note": "On the screen, in the Excel and PDF, and for tax. An older quote's total can be 1 cent higher."
+              "note": "On the screen, in the Excel and PDF, and for tax. A line an older quote already holds keeps its amount, but the quote's tax and total can be 1 cent higher."
             },
             {
               "text": "Every address line and a long client name now print whole.",
@@ -288,7 +288,7 @@
           "changes": [
             {
               "text": "Admins: choose the quote template for each pricing reference.",
-              "note": "In Pricing Reference, Manage. It saves as soon as you pick it. \"Default\" follows the workspace default."
+              "note": "In Pricing Reference, Manage. It saves as soon as you pick it. \"Default\" follows the workspace default. A built-in pricing reference has no choice."
             },
             {
               "text": "Admins: Quote date and Project title are two blocks now.",
@@ -322,7 +322,7 @@
             },
             {
               "text": "Download Excel on an unchanged quote now gives you the file already made.",
-              "note": "Change the quote, its company profile, pricing reference or quote template, and you get a new one. So does the first press after an app update."
+              "note": "You get a new one after a change to the quote, its company profile or its quote template, and at the first press after an app update. A changed pricing reference counts once you choose it on Customer and confirm again."
             }
           ]
         }
