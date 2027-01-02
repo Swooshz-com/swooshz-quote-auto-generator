@@ -24610,8 +24610,11 @@ function copiedOutputRow(source, answer) {
     ["pricing_basis_amount", "approved_quote_amount"].forEach((field) => { if (source[field] != null) row[field] = source[field]; });
     // The grant is for the line and its catalogue item; the words it was first given for are its source's.
     const own = source.pricing_authority;
+    // A typed price or Included given while the row still named an item the pricing reference lost stays: only that name went.
+    const itemGone = given.variant !== "catalog" && Boolean(source.pricing_keyword) && !item
+      && pricingAuthorityContextMatches(given, { ...row, pricing_keyword: source.pricing_keyword });
     row.pricing_authority = given.variant === "catalog" && own?.variant === "catalog" && own.catalog_item_id === given.catalog_item_id
-      ? { ...given, context: own.context } : given;
+      ? { ...given, context: own.context } : itemGone ? { ...given, context: pricingAuthorityContext(row) } : given;
   } else {
     if (copiedRowHasCataloguePrice(source)) row.status = "unmatched";
     row.pricing_authority = buildPricingAuthority(given?.variant === "none" ? "none" : "historical", row);
@@ -27249,7 +27252,9 @@ function uncountedTypedRows() {
   const settled = new Set(rows.filter((row) => ["manual", "included"].includes(normalizePricingAuthority(row.pricing_authority, row)?.variant)).map(HeldOutput.idOf));
   return [...new Map(rows.filter((row) => {
     const id = HeldOutput.idOf(row), chosen = lines.get(id)?.keyword;
-    return typedPriceInOtherCurrency(row) && lines.has(id) && !settled.has(id) && (!chosen || chosen === String(row.pricing_keyword || ""));
+    // A row without an item also where its line still names one the pricing reference lost (#209).
+    return typedPriceInOtherCurrency(row) && lines.has(id) && !settled.has(id) && (!chosen || chosen === String(row.pricing_keyword || "")
+      || (!row.pricing_keyword && !pricingReferenceCatalogItem(currentPricingReference(), chosen)));
   }).map((row) => [HeldOutput.idOf(row), row])).values()];
 }
 
