@@ -117,7 +117,8 @@ class ServiceUnsureLinesTest(unittest.TestCase):
             body = json.loads(request.data)
             asked = body["input"][0]["content"][0]["text"].split("Context JSON: ", 1)
             said = reply if sizes is None or not asked[0].startswith("Quantity prediction") else {"quantities": [
-                {"id": line["id"], "quantity": sizes[line["text"]][0], "unit": sizes[line["text"]][1]} for line in json.loads(asked[1])["lines"]]}
+                {"id": line["id"], "quantity": sizes[line["text"]][0], "unit": sizes[line["text"]][1]} for line in json.loads(asked[1])["lines"]
+                if line["text"] in sizes]}
             return FixtureHttpResponse(responses_envelope(body["model"], json.dumps(said)))
 
         self.printed = {}
@@ -206,6 +207,25 @@ class ServiceUnsureLinesTest(unittest.TestCase):
         self.assertEqual(lines["floor"]["price_status"], "deferred")
         row = next(row for row in record.json("priced_json")["line_items"] if row["source_basis_line_id"] == "floor")
         self.assertEqual((row["description"], row["quantity"], row["unit"]), (CARPET, 1, "nos"))
+
+    def test_a_range_or_the_pieces_of_a_set_gives_no_amount(self):
+        # #446 rows 95 and 98: the first number in the words was the quantity: 4 and 3 nos at 300.00 each.
+        storage = self.world.fixture.storage
+        reference = storage.pricing_reference_detail(self.reference_id, source="company")
+        storage.save_pricing_reference({**reference, "items": [*reference["items"], existing.with_required_pricing_metadata({
+            "id": "sofa", "section": "Graphics", "description": "Sofa", "unit_hint": "nos", "internal_cost": 150, "markup_multiplier": 2})]})
+        named = {"range": "sofa", "set": "sofa", "joined": "sofa", "plain": "sofa"}
+        words = {"range": "4 nos to 6 sofa", "set": "3 pcs sofa set", "joined": "3pcs sofa set", "plain": "2 nos sofa, grey"}
+        # Asked again, the AI gives no size, and then another number than the words start with.
+        for sizes in ({}, {words["range"]: (5, "nos"), words["set"]: (1, "nos"), words["joined"]: (1, "nos")}):
+            with self.subTest(sizes=sizes):
+                reply = canned_reply(PLATFORM, *((line_id, text, None, "") for line_id, text in words.items()))
+                for entry in (*reply["quote_basis_sections"][0]["lines"][1:], *reply["line_items"][1:]):
+                    entry["pricing_keyword"] = named[entry.get("id") or entry["source_basis_line_id"]]
+                _record, _money, lines = self.quote(reply, sends=2, sizes=sizes)
+                self.assertEqual({line_id: (lines[line_id]["price_status"] == "priced", self.printed[line_id]["amount"] in {"", "Price to be discussed"}) for line_id in words},
+                                 {"range": (False, True), "set": (False, True), "joined": (False, True), "plain": (True, False)})
+                self.assertEqual(self.printed["plain"]["amount"], "600.00")
 
     @staticmethod
     def with_a_price(row):
