@@ -504,18 +504,9 @@ async function long() {
   const id = await flow.quoteId();
   await flow.toDashboard();
   await referenceChanged(flow, id, { currency: "EUR" });
+  // The message opens on a phone, with no change of size after it.
+  await page.setViewportSize({ width: 320, height: 568 });
   same(await confirm("told"), "basis", "Confirm says nothing on a long quote");
-  const told = [];
-  for (const [width, height] of [[1280, 900], [1366, 768]]) {
-    await page.setViewportSize({ width, height });
-    told.push(await page.evaluate(() => {
-    const [popup, words, close] = ["#stepMessagePopup", "#stepMessagePopupMessages", "#stepMessagePopupClose"].map((one) => document.querySelector(one));
-    const inside = (box) => box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth;
-    return { named: words.innerText.split("SGD 500.00").length - 1, more: words.innerText.includes(" and 20 more, so they no longer count."), inside: [popup, close].map((one) => inside(one.getBoundingClientRect())) };
-    }));
-  }
-  // The first 20 by name, then how many more: 40 would take the message off the screen.
-  same(told, Array(2).fill({ named: 20, more: true, inside: [true, true] }), "the message on a long quote cannot be read and closed");
   // On a phone it is taller than the screen: its X stays in reach, and the keys scroll the words to their end (#430).
   for (const [width, height] of [[320, 568], [390, 844], [667, 375]]) {
     await page.setViewportSize({ width, height });
@@ -544,6 +535,17 @@ async function long() {
     await page.waitForFunction(() => document.querySelector("#stepMessagePopupMessages").scrollTop === 0);
     await page.evaluate(() => document.activeElement.blur());
   }
+  const told = [];
+  for (const [width, height] of [[1280, 900], [1366, 768]]) {
+    await page.setViewportSize({ width, height });
+    told.push(await page.evaluate(() => {
+    const [popup, words, close] = ["#stepMessagePopup", "#stepMessagePopupMessages", "#stepMessagePopupClose"].map((one) => document.querySelector(one));
+    const inside = (box) => box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth;
+    return { named: words.innerText.split("SGD 500.00").length - 1, more: words.innerText.includes(" and 20 more, so they no longer count."), inside: [popup, close].map((one) => inside(one.getBoundingClientRect())) };
+    }));
+  }
+  // The first 20 by name, then how many more: 40 would take the message off the screen.
+  same(told, Array(2).fill({ named: 20, more: true, inside: [true, true] }), "the message on a long quote cannot be read and closed");
   await page.setViewportSize({ width: 1280, height: 900 });
   same(await confirm("after"), "output", "a second Confirm did not go on");
   await rows("???");

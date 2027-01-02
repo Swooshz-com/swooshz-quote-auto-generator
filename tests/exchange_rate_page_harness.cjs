@@ -15,7 +15,7 @@ const ignored = new Proxy(function () {}, {
 const field = (value, kept = (next) => next) => ({ kept: value, get value() { return this.kept; }, set value(next) { this.kept = kept(String(next ?? "")); }, bubble: "", setCustomValidity(text) { this.bubble = text; }, reportValidity() {}, setAttribute() {} });
 const CODES = ["SGD", "AUD", "CNY", "EUR", "GBP", "IDR", "MYR", "THB", "USD", "__CUSTOM__"];
 const fields = {
-  quoteCurrency: field("SGD", (next) => (CODES.includes(next) ? next : "")), quoteCurrencyCustom: field(""), quoteExchangeRateField: field(""),
+  quoteCurrency: field("SGD", (next) => (CODES.includes(next) ? next : "")), quoteCurrencyCustom: Object.assign(field(""), { dataset: {} }), quoteExchangeRateField: field(""),
   quoteExchangeRate: field("1", (next) => (/^-?\d*\.?\d+(?:e[-+]?\d+)?$/i.test(next) ? next : "")),
   profileSelect: field(""), quoteTaxLabel: field("GST"), quoteTaxRate: field("9"), taxLabel: field("GST"), taxRate: field("9"), pricingMatchesBody: null,
 };
