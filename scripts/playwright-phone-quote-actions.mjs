@@ -553,6 +553,45 @@ const cases = {
   },
 };
 
+// The fields above the list: up to 760 px wide Search, Sort by, Date range and Status, and From and To of a custom range, are as
+// wide as their card, as Show and Range together are (#443, row 90). From 761 px on each keeps its place in the row, at most
+// 280 px wide. Measured on a touch phone and in a computer's window.
+const fields = async () => {
+  for (const touch of [true, false]) {
+    const { page } = await Phone.open({ width: 390, height: 844 }, { touch });
+    const phone = new Phone(page, { width: 390, height: 844 });
+    await page.locator("#dashboardDateFilter").selectOption("custom");
+    const wrong = [];
+    for (const width of [320, 375, 390, 430, 600, 760, 761, 1280, 1440]) {
+      await page.setViewportSize({ width, height: 844 });
+      await phone.still();
+      const found = await page.evaluate(() => {
+        const size = (node) => node.getBoundingClientRect();
+        const inner = (node) => { const [box, style] = [size(node), getComputedStyle(node)]; return [box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft), box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)]; };
+        const label = (id) => document.getElementById(id).closest("label");
+        const ends = (node) => { const { left, right } = size(node); return [left, right]; };
+        const toolbar = document.querySelector(".dashboard-list-toolbar");
+        const range = document.querySelector("#dashboardCustomDateRange");
+        const tracks = (node) => getComputedStyle(node).gridTemplateColumns.split(" ").map(parseFloat);
+        return { card: inner(toolbar), range: inner(range), page: document.documentElement.scrollWidth - innerWidth, single: tracks(document.querySelector(".dashboard-controls")).length === 1,
+          columns: getComputedStyle(document.querySelector(".dashboard-controls")).display === "contents" ? tracks(toolbar).slice(1, 5) : tracks(document.querySelector(".dashboard-controls")),
+          four: ["dashboardSearchInput", "dashboardSortSelect", "dashboardDateFilter", "dashboardStatusFilter"].map((id) => [ends(label(id)), ends(document.getElementById(id))]),
+          two: ["dashboardDateStartInput", "dashboardDateEndInput"].map((id) => [ends(label(id)), ends(document.getElementById(id))]),
+          below: [ends(label("dashboardPageSizeSelect"))[0], ends(label("dashboardRangeSelect"))[1]] };
+      });
+      const near = (one, other) => one.every((end, at) => Math.abs(end - other[at]) < 0.6);
+      const fills = (boxes, card) => boxes.every((ends) => ends.every((box) => near(box, card)));
+      if (found.page > 0) wrong.push({ width, touch, why: "the page is too wide", found });
+      if (width <= 760 && !(found.single && fills(found.four, found.card) && fills(found.two, found.range) && near(found.below, found.card))) wrong.push({ width, touch, why: "a field ends before its card", found });
+      const wide = ([left, right]) => right - left;
+      if (width > 760 && !(found.columns.length === 4 && found.four.every((ends, at) => ends.every((box) => Math.abs(wide(box) - Math.min(280, found.columns[at])) < 0.6)))) wrong.push({ width, touch, why: "a field moved on a wider screen", found });
+      if (touch) result.cases[`fields ${width}`] = { picture: await phone.picture(`fields-${width}`) };
+    }
+    assert(!wrong.length, "the Dashboard's fields are not as wide as they should be", wrong);
+    await page.context().close();
+  }
+};
+
 // On a computer, and on a narrow window that is no phone, a quote still has its panel and a second click ticks it.
 const computer = async () => {
   for (const viewport of [COMPUTER, { width: 900, height: 420 }, { width: 800, height: 900 }]) {
@@ -577,7 +616,7 @@ try {
   const waiting = Object.entries(cases).flatMap(([name, check]) => Object.entries(PHONES).map(([size, viewport]) => [`${name} ${size}`, async () => {
     const phone = await Phone.open(viewport);
     try { return await check(phone); } catch (error) { await phone.picture(`failed-${name}`); throw error; } finally { await phone.page.context().close(); }
-  }])).concat([["computer", computer]]).filter(([name]) => !only.length || only.includes(name.split(" ")[0]));
+  }])).concat([["computer", computer], ["fields", fields]]).filter(([name]) => !only.length || only.includes(name.split(" ")[0]));
   // A few cases at a time, each in a browser context of its own. Every case runs, so one failure does not hide another.
   await Promise.all(Array.from({ length: AT_ONCE }, async () => {
     while (waiting.length) {

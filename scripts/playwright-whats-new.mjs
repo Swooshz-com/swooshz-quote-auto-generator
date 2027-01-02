@@ -5,7 +5,8 @@
 // 1340 px in both views. B9: blocked storage. B10: notes still loading, on first load and on retry. B11: a read that is
 // never answered. B12: places and changes open and close. B13: an older update is read when it is pressed. B14: sizes,
 // scrolling and motion with everything open. B15: the bell and the panel by touch, on two tablets and two phones, upright and
-// on their side. B16: the sign-in ended while the page stayed open.
+// on their side. B16: the sign-in ended while the page stayed open. B17: the box round an update's places. B18: the button
+// at the bottom in each view, by pointer and by keyboard.
 // Synthetic data, loopback only, no paid AI.
 import { signIn } from "./internal-password-browser-test.mjs";
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
@@ -97,6 +98,7 @@ const view = (page) => page.evaluate(() => {
     title: document.querySelector("#whatsNewTitle").textContent,
     summary: summary.hidden ? "" : summary.textContent,
     footer: footer.hidden ? "" : document.querySelector("#whatsNewViewButton").innerText.replace(/\s+/g, " ").trim(),
+    mark: ["whatsNewBackMark", "whatsNewForwardMark"].filter((id) => document.getElementById(id).getClientRects().length).join(),
     places: [...panel.querySelectorAll(".whats-new-place")].map((node) => ({
       id: node.dataset.whatsNewPlace, name: node.querySelector(".whats-new-place-name").textContent,
       count: node.querySelector(".whats-new-place-count").firstChild.textContent, open: node.querySelector(".whats-new-place-button").getAttribute("aria-expanded"),
@@ -125,6 +127,10 @@ const lines = (updates, fresh) => updates.map((one, index) => {
   const [year, month, day] = date.split("-").map(Number);
   return { date, when: `${day} ${["Nov", "Dec"][month - 11]} ${year}`, count: changes === 1 ? "1 change" : `${changes} changes`, isNew: index < fresh };
 });
+// The one line for each update, from any view: an older update goes back by the latest.
+const toList = async (page) => {
+  for (let presses = 0; presses < 2 && (await view(page)).title !== "Older updates"; presses += 1) await page.locator("#whatsNewViewButton").click();
+};
 const focused = (page) => page.evaluate(() => document.activeElement?.id || document.activeElement?.dataset.whatsNewDate || "");
 
 const open = async (page) => {
@@ -189,7 +195,7 @@ try {
     assert(seen.title === "Updated 20 Dec 2026" && seen.summary === "1 change" && same(seen.places, closedPlaces(NEWER)), "B2: the newer update is not shown", seen);
 
     // B3. Older updates: one line for every update, newest first, in the same panel; a line opens that update in the
-    // same folds; Older updates goes back to the list at that line, and Back to the latest to the newest.
+    // same folds; Back to the latest goes to the newest from the list and from an older update.
     await again.locator("#whatsNewViewButton").click();
     seen = await view(again);
     assert(seen.open && seen.title === "Older updates" && seen.summary === "One line for each. Press one to read it."
@@ -202,9 +208,7 @@ try {
     await again.waitForFunction(() => document.querySelector(".whats-new-place"));
     seen = await view(again);
     assert(seen.title === "Updated 26 Nov 2026" && seen.summary === "2 changes" && same(seen.places, closedPlaces(OLDER[0]))
-      && seen.footer === "Older updates" && await focused(again) === "whatsNewCloseButton", "B3: a line did not open its update", seen);
-    await again.locator("#whatsNewViewButton").click();
-    assert((await view(again)).title === "Older updates" && await focused(again) === OLDER[0].date, "B3: going back is not at the line pressed", { focus: await focused(again) });
+      && seen.footer === "Back to the latest" && await focused(again) === "whatsNewCloseButton", "B3: a line did not open its update", seen);
     await again.locator("#whatsNewViewButton").click();
     seen = await view(again);
     assert(seen.title === "Updated 20 Dec 2026" && seen.footer === "Older updates" && same(seen.places, closedPlaces(NEWER)), "B3: Back to the latest did not return", seen);
@@ -857,7 +861,7 @@ try {
         assert(seen.notice === ERROR_TEXT && !seen.dot && !seen.places.length, `B11: ${name}: the panel still waits after 30 seconds`, seen);
         // Asked again with the clock stopped, so the read starts at a known moment and its limit can be timed from there.
         // The clock runs on until it stops and cannot be stopped in its past, so it stops a minute ahead, at once: a step
-        // that takes longer fails by Playwright's own limit.
+        // that takes over a minute fails with "Cannot fast-forward to the past". Playwright sets no limit of its own here.
         await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 60000);
         await page.locator("#whatsNewCloseButton").click();
         await open(page);
@@ -944,24 +948,23 @@ try {
     olderReads = [];
     const page = await freshPage({ address: "198.51.100.13" });
     const press = (one) => page.locator(`.whats-new-update[data-whats-new-date="${one.date}"]`).click();
-    const footer = () => page.locator("#whatsNewViewButton").click();
     const settled = (one) => page.waitForFunction((date) => ["ready", "error"].includes(whatsNewPanel.older.get(date)?.status), one.date);
     await open(page);
-    await footer();
+    await toList(page);
     assert(!olderReads.length, "B13: an older update was asked for before it was pressed", olderReads);
     let release = hold();
     await press(OLDER[0]);
     let seen = await view(page);
-    assert(seen.title === "Updated 26 Nov 2026" && seen.summary === "2 changes" && seen.notice === "Loading updates" && !seen.places.length && seen.footer === "Older updates",
+    assert(seen.title === "Updated 26 Nov 2026" && seen.summary === "2 changes" && seen.notice === "Loading updates" && !seen.places.length && seen.footer === "Back to the latest",
       "B13: an older update still on its way does not say so", seen);
     // Gone on to another line before the first answer came.
-    await footer();
+    await toList(page);
     await press(OLDER[1]);
     release();
     await Promise.all([settled(OLDER[0]), settled(OLDER[1])]);
     seen = await view(page);
     assert(seen.title === "Updated 18 Nov 2026" && same(seen.places, closedPlaces(OLDER[1])) && !seen.notice, "B13: a late answer changed what is read", seen);
-    await footer();
+    await toList(page);
     await press(OLDER[0]);
     seen = await view(page);
     assert(same(seen.places, closedPlaces(OLDER[0])) && same(olderReads, [OLDER[0].date, OLDER[1].date]), "B13: an update already read was asked for again", { seen, olderReads });
@@ -975,7 +978,7 @@ try {
       ["a 401 of something else", { status: 401, body: JSON.stringify({ error: "Unauthorized" }) }, [LATEST], ERROR_TEXT + " Code: INTERNAL_ERROR."],
       ["a 401 page", { status: 401, body: "<html><body>Unauthorized</body></html>" }, [LATEST], ERROR_TEXT + " Code: INTERNAL_ERROR."],
     ]) {
-      await footer();
+      await toList(page);
       reply = answer;
       served = updates;
       await press(OLDER[2]);
@@ -985,7 +988,7 @@ try {
     }
     reply = null;
     served = [LATEST, ...OLDER];
-    await footer();
+    await toList(page);
     await press(OLDER[2]);
     await page.waitForFunction(() => document.querySelector(".whats-new-place"));
     assert(same((await view(page)).places, closedPlaces(OLDER[2])), "B13: the next press did not bring the update");
@@ -995,7 +998,8 @@ try {
 
   // B16. The sign-in ended while the page stayed open: a press on an older update takes staff to the sign-in, from the
   // Dashboard and from a quote, whose work is there again after it. Where the page cannot leave yet it says so, the panel
-  // is back at its lines and the next press asks again. The read at the start, which nobody asked for, takes nobody there.
+  // is back at its lines and the next press asks again. The read at the start, which nobody asked for, takes nobody there; a
+  // press on the bell after it does.
   // The server itself refuses each read here.
   for (const [index, width] of [1340, 375].entries()) {
     served = [LATEST, ...OLDER];
@@ -1057,12 +1061,28 @@ try {
     reply = { status: refused.status, body: await refused.text() };
     await page.reload();
     await ready(page);
-    await open(page);
-    await page.waitForFunction(() => !whatsNewPanel.loading);
-    const seen = await view(page);
-    assert(new URL(page.url()).pathname === "/" && seen.notice === "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected. Code: AUTH_REQUIRED."
-      && !await page.evaluate(() => state.authenticationRecoveryRequested), "B16: the read at the start went to the sign-in by itself", { url: page.url(), seen });
+    assert(new URL(page.url()).pathname === "/" && !await page.evaluate(() => state.authenticationRecoveryRequested),
+      "B16: the read at the start went to the sign-in by itself", { url: page.url() });
+    // The server's own refusal from here on. A page that cannot leave says so, and its next press on the bell asks again.
+    await page.unroute(NOTES_ROUTE);
     reply = null;
+    await page.context().clearCookies();
+    await page.evaluate(() => {
+      const { setItem } = Storage.prototype;
+      window.storageWorksAgain = () => { Storage.prototype.setItem = setItem; };
+      Storage.prototype.setItem = () => { throw new Error("Synthetic: the browser's storage is full"); };
+    });
+    await open(page);
+    await page.waitForFunction(() => !whatsNewPanel.loading, null, { timeout: 15000 });
+    const seen = await view(page);
+    const said = await page.locator("#stepMessagePopup").innerText();
+    assert(new URL(page.url()).pathname === "/" && seen.notice === "Updates could not be loaded.Close this and try again in a moment. Your quotes are not affected. Code: AUTH_REQUIRED."
+      && said.includes("Sign in is required."), "B16: after a failed first read, a page that cannot leave does not say so", { url: page.url(), seen, said });
+    await page.evaluate(() => window.storageWorksAgain());
+    await page.keyboard.press("Escape");
+    await open(page).catch(() => {}); // the page may leave while the panel opens
+    const there = await page.waitForURL((url) => url.pathname === "/login", { timeout: 15000 }).then(() => true, () => false);
+    assert(there, "B16: the bell after a failed first read did not go to the sign-in", there || await view(page));
     await page.context().close();
   }
   passed("B16-sign-in-ended-while-open");
@@ -1113,7 +1133,6 @@ try {
     await page.waitForFunction(() => document.querySelector(".whats-new-place"));
     seen = await view(page);
     assert(seen.open && seen.title === "Updated 26 Nov 2026" && same(seen.places, closedPlaces(OLDER[0])), `B15 ${device} ${width}: a tap on an older update does not show it`, seen);
-    await tapFooter();
     seen = await tapFooter();
     assert(seen.open && seen.title === "Updated 10 Dec 2026", `B15 ${device} ${width}: a tap on Back to the latest does not go back`, seen);
     await tapClose();
@@ -1155,6 +1174,136 @@ try {
     await page.context().close();
   }
   passed("B15-bell-by-touch");
+
+  // B17. One box round one update's places, the latest's and an older one's: every place is in it and nothing else, nothing
+  // is wider than the panel, and what the keyboard is on shows its whole ring inside it. The list of updates has no box.
+  {
+    served = [LATEST, ...OLDER];
+    const page = await freshPage({ address: "198.51.100.17" });
+    const problems = [];
+    const boxed = () => page.evaluate(() => {
+      const body = document.querySelector("#whatsNewBody");
+      const boxes = [...document.querySelectorAll("#whatsNewPanel .whats-new-places")];
+      const places = [...document.querySelectorAll("#whatsNewPanel .whats-new-place")];
+      if (boxes.length !== 1) return { boxes: boxes.length, places: places.length };
+      const [box] = boxes;
+      const style = getComputedStyle(box);
+      const probe = document.createElement("i");
+      probe.style.color = "var(--line-strong)";
+      body.append(probe);
+      const line = getComputedStyle(probe).color;
+      probe.remove();
+      const round = (node) => { const { left, right, top, bottom } = node.getBoundingClientRect(); return { left, right, top, bottom }; };
+      const [out, around] = [round(box), round(body)];
+      const buttons = places.map((place) => place.querySelector(".whats-new-place-button"));
+      const corner = (node, names) => names.map((name) => parseFloat(getComputedStyle(node)[name]));
+      return { boxes: 1, places: places.length, inside: places.length === box.children.length && places.every((place) => place.parentElement === box), alone: body.children.length === 1,
+        border: ["Top", "Right", "Bottom", "Left"].every((side) => style[`border${side}Width`] === "1px" && style[`border${side}Style`] === "solid" && style[`border${side}Color`] === line),
+        radius: parseFloat(style.borderTopLeftRadius), room: [out.left - around.left, around.right - out.right].map(Math.round),
+        lines: places.map((place) => getComputedStyle(place).borderBottomWidth),
+        corners: [...corner(buttons[0], ["borderTopLeftRadius", "borderTopRightRadius"]), ...corner(buttons.at(-1), ["borderBottomLeftRadius", "borderBottomRightRadius"])],
+        out: places.filter((place) => { const at = round(place); return at.left < out.left + 1 || at.right > out.right - 1 || at.top < out.top + 1 || at.bottom > out.bottom - 1 + 0.01; }).length,
+        wide: [document.documentElement, ...document.querySelectorAll("#whatsNewPanel, #whatsNewPanel *")].filter((node) => !node.closest("svg, .sr-only") && node.clientWidth && node.scrollWidth > node.clientWidth).map((node) => node.className || node.tagName) };
+    });
+    const isBoxed = (found, count) => found.boxes === 1 && found.places === count && found.inside && found.alone && found.border && found.radius === 8
+      && same(found.room, [16, 16]) && same(found.lines, [...Array(count - 1).fill("1px"), "0px"]) && found.corners.every((radius) => radius === 7) && !found.out && !found.wide.length;
+    // By Tab through everything that can be pressed, all of it open: the ring is drawn inside its own button, which lies in the
+    // box, and no part of it is scrolled or cut away.
+    const rings = async () => {
+      await page.evaluate(() => document.querySelectorAll('#whatsNewBody [aria-expanded="false"]').forEach((button) => button.click()));
+      await page.locator("#whatsNewCloseButton").focus();
+      const count = await page.locator("#whatsNewBody button").count();
+      const cut = [];
+      for (let at = 0; at < count; at += 1) {
+        await page.keyboard.press("Tab");
+        const ring = await page.evaluate(() => {
+          const button = document.activeElement;
+          const [style, at, body] = [getComputedStyle(button), button.getBoundingClientRect(), document.querySelector("#whatsNewBody").getBoundingClientRect()];
+          const box = button.closest(".whats-new-places");
+          const around = box?.getBoundingClientRect();
+          return { id: button.id || button.getAttribute("aria-controls"), drawn: style.outlineStyle === "solid" && style.outlineWidth === "2px" && style.outlineOffset === "-2px",
+            inBox: Boolean(box) && getComputedStyle(box).overflow === "visible" && at.left >= around.left + 1 && at.right <= around.right - 1,
+            inView: at.top >= body.top - 1 && at.bottom <= body.bottom + 1 };
+        });
+        if (!ring.drawn || !ring.inBox || !ring.inView) cut.push(ring);
+      }
+      return { count, cut };
+    };
+    for (const [width, height] of [[1440, 900], [390, 844], [320, 568]]) {
+      await page.setViewportSize({ width, height });
+      for (const [name, one] of [["latest", LATEST], ["older", OLDER[0]], ["older with one place", OLDER[1]]]) {
+        await open(page);
+        if (one !== LATEST) {
+          await toList(page);
+          const list = await page.evaluate(() => document.querySelectorAll(".whats-new-places").length);
+          if (list) problems.push({ width, name: "the list", list });
+          await page.locator(`.whats-new-update[data-whats-new-date="${one.date}"]`).click();
+          await page.waitForFunction(() => document.querySelector(".whats-new-place"));
+        }
+        const closed = await boxed();
+        if (!isBoxed(closed, one.places.length)) problems.push({ width, name, closed });
+        const shot = path.join(run.runRoot, `whats-new-box-${name.replaceAll(" ", "-")}-${width}.png`);
+        result.screenshots[`box ${name} ${width}`] = shot;
+        await page.screenshot({ path: shot });
+        const walked = await rings();
+        if (!walked.count || walked.cut.length) problems.push({ width, name, walked });
+        const all = await boxed();
+        if (all.out || all.wide?.length || !all.inside) problems.push({ width, name, all });
+        await page.locator("#whatsNewCloseButton").click();
+      }
+    }
+    assert(!problems.length, "B17: an update's places do not stand in one box", problems);
+    await page.context().close();
+    passed("B17-one-box-round-an-updates-places");
+  }
+
+  // B18. The button at the bottom: Older updates with the mark that points on, on the latest only; Back to the latest with the
+  // mark that points back on the list and on an older update, also while that one loads, and it goes to the latest. The focus
+  // is at the top of the panel after each press.
+  {
+    served = [LATEST, ...OLDER];
+    const page = await freshPage({ address: "198.51.100.18" });
+    const ON = { footer: "Older updates", mark: "whatsNewForwardMark" };
+    const BACK = { footer: "Back to the latest", mark: "whatsNewBackMark" };
+    const at = async (title, { footer, mark }, where) => {
+      const seen = await view(page);
+      assert(seen.title === title && seen.footer === footer && seen.mark === mark && await focused(page) === "whatsNewCloseButton", `B18: ${where}`, seen);
+    };
+    const line = page.locator(`.whats-new-update[data-whats-new-date="${OLDER[0].date}"]`);
+    const ways = { pointer: (button) => button.click(), Enter: (button) => button.press("Enter"), Space: (button) => button.press("Space") };
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const [way, press] of Object.entries(ways)) {
+        const where = `${width} px, ${way}`;
+        const button = page.locator("#whatsNewViewButton");
+        await open(page);
+        await at("Updated 10 Dec 2026", ON, `${where}: the latest`);
+        await press(button);
+        await at("Older updates", BACK, `${where}: the list`);
+        await press(button);
+        await at("Updated 10 Dec 2026", ON, `${where}: back from the list`);
+        await press(button);
+        await press(line);
+        await page.waitForFunction(() => document.querySelector(".whats-new-place"));
+        await at("Updated 26 Nov 2026", BACK, `${where}: an older update`);
+        await press(button);
+        await at("Updated 10 Dec 2026", ON, `${where}: back from an older update`);
+        assert(same((await view(page)).places, closedPlaces(LATEST)), `B18: ${where}: the latest is not shown after an older update`);
+        await page.keyboard.press("Escape");
+      }
+    }
+    await open(page);
+    await toList(page);
+    const release = hold();
+    await page.locator(`.whats-new-update[data-whats-new-date="${OLDER[2].date}"]`).click();
+    await at("Updated 6 Nov 2026", BACK, "an older update on its way");
+    await page.locator("#whatsNewViewButton").click();
+    release();
+    await page.waitForFunction((date) => whatsNewPanel.older.get(date)?.status === "ready", OLDER[2].date);
+    await at("Updated 10 Dec 2026", ON, "back from an older update on its way, whose answer came later");
+    await page.context().close();
+    passed("B18-the-way-back-to-the-latest");
+  }
 
   // The real route: the repository's own notes file, read after sign-in, every place and note of every update opened.
   // B14, on the same page with all of it open: nothing scrolls sideways, only the panel's body scrolls, everything to
@@ -1199,7 +1348,7 @@ try {
       if (!(moving > 0.1 && still < 0.001)) problems.push({ moving, still });
       assert(!problems.length, "B14: the open panel scrolls sideways, scrolls inside a scroll, has small buttons or moves", problems);
       for (const entry of file.entries.slice(1)) {
-        await page.locator("#whatsNewViewButton").click();
+        await toList(page);
         await page.locator(`.whats-new-update[data-whats-new-date="${entry.date}"]`).click();
         await page.waitForFunction(() => document.querySelector(".whats-new-place"));
         assert(same(await shown(), written(entry)), "an older real update is not every change of its entry", await view(page));
