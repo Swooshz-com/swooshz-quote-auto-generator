@@ -174,6 +174,52 @@ async function refused(checks) {
     "a quote that was changed elsewhere has ticks");
 }
 
+// A save gets no answer, and the next one is refused for another file. What the server may hold since has no cross: nothing is known
+// of it. Files that went along with every one of these saves were refused with the last one, so they have theirs.
+async function unanswered(checks) {
+  const { page, flow } = checks;
+  await saveFromUpload(checks);
+  await until(page, "small");
+  await page.evaluate(() => { PdfPageCount.of = async () => 0; }); // only the server finds that a PDF has too many pages
+  // The next save gets no answer. arrives: whether the server stores it all the same.
+  const withoutAnswer = async (arrives, change) => {
+    let seen;
+    const gone = new Promise((resolve) => { seen = resolve; });
+    const route = async (one) => {
+      if (!isSave(one.request())) return one.fallback();
+      if (arrives) checks.expect((await one.fetch()).ok(), true, "the save that gets no answer is not stored");
+      await one.abort("connectionreset");
+      return seen();
+    };
+    await page.route(`**${LIST}`, route);
+    await change();
+    await gone;
+    await page.unroute(`**${LIST}`, route);
+    await comesTrue(page, () => !elements.excelGeneratingModal.hidden);
+    await page.locator("#excelGeneratingCloseButton").click();
+  };
+  const id = await flow.quoteId();
+  const [render] = await names(page);
+
+  await withoutAnswer(true, async () => choose(page, await picture(checks, "stored.png", 320)));
+  checks.expect([await marks(page), await savedNames(checks, id)], [["small", "none"], [render, "stored.png"]], "a picture whose save got no answer");
+  await choose(page, pdf("long.pdf", 97));
+  checks.expect([await until(page, "cross"), (await cards(page)).map(([name, mark]) => [name, mark])], [true, [[render, "small"], ["stored.png", "none"], ["long.pdf", "cross"]]],
+    "a picture that is stored is called missing");
+  checks.expect((await cards(page))[1][2].startsWith("image/png - "), true, "a picture that may be stored has other words than its size");
+  await checks.closeMessage();
+  await page.locator('[aria-label="Remove long.pdf"]').click();
+  checks.expect([await until(page, "small"), await marks(page)], [true, all("small", 2)], "the stored picture once the server has answered");
+  await flow.idle();
+
+  // Never stored: the save was lost on its way, and the same files are then refused.
+  await withoutAnswer(false, async () => choose(page, pdf("long.pdf", 97), await picture(checks, "side-view.png", 330)));
+  checks.expect(await marks(page), [...all("small", 2), ...all("none", 2)], "files whose save was lost");
+  await page.evaluate(() => queueQuoteSessionDraftStateSave({ sessionStateSaved: true, delay: 0 }));
+  checks.expect([await until(page, "cross"), await marks(page), await savedNames(checks, id)], [true, [...all("small", 2), ...all("cross", 2)], [render, "stored.png"]],
+    "files the server refused have no cross after a save that was lost");
+}
+
 // The pictures of a quote arrive while the keyboard is on a file's Remove button: it stays there.
 async function focus(checks) {
   const { page, flow, run } = checks;
@@ -518,4 +564,4 @@ async function closedNew(checks) {
   checks.expect([await cards(tab), await checks.said()], [[], ""], "the closed tab's new quote opens again and again");
 }
 
-await new FinishedQuoteChecks("upload-marks").runPart({ saved, refused, focus, missing, waiting, closed, closedNew });
+await new FinishedQuoteChecks("upload-marks").runPart({ saved, refused, unanswered, focus, missing, waiting, closed, closedNew });

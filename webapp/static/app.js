@@ -6819,6 +6819,9 @@ class DraftFileContents {
     this.copy = { sessionId: "", sourceSessionId: "", designs: [] };
     // The files a save was refused with for a limit, or for one that cannot be read, which the server does not hold.
     this.refused = { sessionId: "", keys: new Set() };
+    // The files that saves without an answer sent since the server last said what it holds, so it may hold them: the keys of
+    // each list. whole: the keys are all that one save sent.
+    this.unheard = [];
   }
 
   // This quote is a copy of another and not saved yet: its first save names the source, so the server knows its files
@@ -6833,8 +6836,21 @@ class DraftFileContents {
     this.copy = { ...this.copy, designs: [] };
     if (!files) return;
     const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
-    this.refused = { sessionId, keys: new Set(files.filter((file) => !this.heldRecord(file)).map(this.keyOf)) };
+    // An earlier list with all of these files broke the same limit, so it was not stored either.
+    const keys = files.map(this.keyOf);
+    this.unheard = this.unheard.filter((sent) => !sent.whole || !keys.every((key) => sent.keys.has(key)));
+    this.refused = { sessionId, keys: new Set(files.filter((file) => !this.heldRecord(file) && !this.mayBeHeld(file)).map(this.keyOf)) };
     this.onStanding();
+  }
+
+  // A save that sent this list got no answer.
+  noteUnheardSave(files) {
+    if (files) this.unheard.push({ keys: new Set(files.map(this.keyOf)), whole: true });
+  }
+
+  // A save without an answer may have taken this file to the server, which has said nothing of it since.
+  mayBeHeld(file) {
+    return this.unheard.some(({ keys }) => keys.has(this.keyOf(file)));
   }
 
   copySourceFor(sessionId) {
@@ -6868,6 +6884,7 @@ class DraftFileContents {
   // saved: a save with this list was accepted, so none of an earlier, refused one is left out any more.
   noteServerFiles(sessionId, files, { saved = false } = {}) {
     if (saved) this.refused = { sessionId: "", keys: new Set() };
+    this.unheard = [];
     const said = Array.isArray(files);
     const { headerLogo } = state;
     const logoIsLost = said && headerLogo && !referenceFileHasPayload(headerLogo) && !files.some((file) => this.keyOf(file) === this.keyOf(headerLogo));
@@ -7723,11 +7740,16 @@ class OwnQuoteSaves {
     return { before, sent: this.sent, headers: OwnQuoteSaves.headers(this.sent) };
   }
 
-  // No answer, or a server failure: the save may be there, so it stays unanswered. Refused, it never will be. One that went
-  // through is settled by accepted(), once the page has read its version.
-  answered(sending, { ok, status, data } = {}) {
-    if (this.sent !== sending.sent || data?.fetch_failed || data?.request_superseded || !status || status === 408 || status >= 500
-      || (ok && data?.status !== "unsaved")) return;
+  // The server answered that it did not store a save. With no answer, or a server failure, the save may be there.
+  static isRefused({ ok, status, data } = {}) {
+    return !(data?.fetch_failed || data?.request_superseded || !status || status === 408 || status >= 500 || (ok && data?.status !== "unsaved"));
+  }
+
+  // A save that may be there stays unanswered. Refused, it never will be. One that went through is settled by accepted(), once
+  // the page has read its version.
+  answered(sending, result = {}) {
+    const { status, data } = result;
+    if (this.sent !== sending.sent || !OwnQuoteSaves.isRefused(result)) return;
     this.sent = sending.before.sent;
     this.kept = sending.before.kept;
     this.store();
@@ -22516,6 +22538,7 @@ async function saveCurrentQuoteSession(options = {}) {
       && unchangedDraftLedgerMatches(session, expectedVersion));
     if (!validAcknowledgement) {
       const { limit_message: limit, quote_too_long: tooLong } = quoteSessionSaveFailureFrom(result);
+      if (!OwnQuoteSaves.isRefused(result)) draftFileContents.noteUnheardSave(payload.draft_files);
       draftFileContents.noteRefusedSave(limit && !tooLong ? payload.draft_files : null);
       return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
     }
