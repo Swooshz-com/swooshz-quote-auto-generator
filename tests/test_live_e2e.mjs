@@ -2,6 +2,7 @@
 // manifest, the paid-AI cap and the read-only guard of the walk.
 // Run: node --test tests/test_live_e2e.mjs (CI: npm run playwright:rehearsal-check).
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
@@ -9,6 +10,7 @@ import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { startForCtrlC } from "./ctrl_c.mjs";
 import { AI_CAP_MAX_USD, AiBudget, AiCapError, loadBudget, reportedUsd, saveBudget } from "../scripts/lib/ai-budget.mjs";
 import { derivedReasons, ManifestError, REASON_CODES, targetsDocument, validateManifest, walkTargets } from "../scripts/lib/live-cases.mjs";
 import { assertNoWriteAttempted, basisPageChecks, browserGuard, comparedFiles, compareWithPassA, DB_GUARD_MAX_AGE_MS, exportFacts, goneFromLive, loadRunInputs, needsDbGuard, parseArgs, requireCompared, readDbGuard, quoteSaveWaitMs, readPassAFiles, savedAck, saveStub, showAllSessions, UsageError } from "../scripts/rehearsal-check.mjs";
@@ -251,12 +253,48 @@ test("an unreported AI cost stops every later paid call", () => {
   const budget = new AiBudget({ ok: true, capUsd: 1 });
   assert.throws(() => budget.record("analysis", null, "quote ai_spend"), /did not report/);
   assert.throws(() => budget.admit("again"), /not reported/);
+  // A run that ends while a paid call is out cannot say what it cost either. One with none out owes nothing.
+  const stopped = new AiBudget({ ok: true, capUsd: 1 });
+  stopped.admit("first");
+  stopped.record("first", 0.06, "quote ai_spend");
+  stopped.end();
+  assert.equal(stopped.summary().within_cap, true);
+  stopped.admit("second");
+  stopped.end();
+  stopped.end();
+  assert.deepEqual([stopped.summary().within_cap, stopped.entries.map((entry) => [entry.label, entry.usd])], [false, [["first", 0.06], ["second", null]]]);
   for (const [total, usd] of [
     [{ status: "none", display: null }, 0], [{ status: "reported", display: "USD 0.05" }, 0.05],
     [{ status: "reported", display: "< USD 0.01" }, 0.01], [{ status: "reported", display: "USD 1,234.50" }, 1234.5],
     [{ status: "partial", display: "USD 0.05" }, null], [{ status: "unavailable", display: null }, null],
     [{ status: "reported", display: "free" }, null], [undefined, null],
   ]) assert.equal(reportedUsd(total), usd, JSON.stringify(total));
+});
+
+test("the first Ctrl+C lets a check end by itself, a second one ends it at once", { timeout: 30000 }, async () => {
+  const code = `import { onCtrlC } from ${JSON.stringify(new URL("../scripts/lib/ctrl-c.mjs", import.meta.url).href)};
+    onCtrlC(() => console.log("stopping")); setTimeout(() => {}, 20000); console.log("ready");`;
+  const { child, ctrlC } = startForCtrlC(["--input-type=module", "-e", code], {});
+  const said = [];
+  child.stdout.setEncoding("utf8").on("data", (text) => {
+    said.push(...text.trim().split(/\s+/));
+    ctrlC();
+  });
+  const [exit] = await once(child, "exit");
+  assert.deepEqual([said, exit], [["ready", "stopping"], 130]);
+});
+
+test("after Ctrl+C no step starts, and the step in hand fails at once, whatever it waits for", { timeout: 10000 }, async () => {
+  for (const before of [true, false]) {
+    const stop = new AbortController();
+    const press = () => stop.abort(new Error("stopped by hand"));
+    let asked = 0;
+    // The app's health is the first thing a check asks for. Here no answer ever comes.
+    const playwright = { request: { newContext: () => { asked += 1; press(); return new Promise(() => {}); } } };
+    if (before) press();
+    const result = await rehearsalCheck.runChecks({ profile: "reopen", baseUrl: "http://127.0.0.1:9", stop: stop.signal }, playwright);
+    assert.deepEqual([asked, result.result, result.steps.map((entry) => [entry.name, entry.error])], [before ? 0 : 1, "fail", [["health", "stopped by hand"]]]);
+  }
 });
 
 test("a refused analysis is named in the result, and no refusal passes", () => {

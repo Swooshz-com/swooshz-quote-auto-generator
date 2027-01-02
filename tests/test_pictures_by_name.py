@@ -215,6 +215,18 @@ class PicturesByNameTest(unittest.TestCase):
         self.open_quote(later, status=503)  # the logo is gone too
         self.open_quote(status=503)
 
+    def test_a_picture_still_kept_in_its_record_needs_recovery_also_when_the_pictures_come_later(self):
+        """Files are in object storage, so a record that holds a picture's contents was never moved there: the page must not
+        open the quote as if that picture were only on its way."""
+        with self.fixture.storage.connection() as connection:
+            records = json.loads(connection.execute("select draft_files_json from sqag_quote_sessions where session_id = ?", (self.quote.session,)).fetchone()["draft_files_json"])
+            self.assertEqual([record["session_file_key"] for record in records if record["file_role"] == "reference"], ["render-1", "render-2"])
+            records[0]["data_url"] = self.data_url
+            connection.execute("update sqag_quote_sessions set draft_files_json = ? where session_id = ?", (json.dumps(records), self.quote.session))
+            connection.commit()
+        self.open_quote({"X-SQAG-Pictures": "later"}, status=503)
+        self.open_quote(status=503)
+
     def test_files_kept_in_the_database_or_on_disk_follow_the_same_rule(self):
         records = [self.file("render-1", artifact_kind="kind", sha256="0" * 64), self.file("old", file_role=""), self.file("logo-1", file_role="quote_company_logo")]
         self.assertEqual([s.picture_without_contents(record) for record in records],

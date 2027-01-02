@@ -565,7 +565,7 @@ const context = vm.createContext({
     excelGeneratingModal: { classList: { add() {} } }, saveAsNewQuoteButton: { focus() {} },
     reopenQuoteButton: {}, excelGeneratingCloseButton: { focus() {} },
   },
-  genericFailureMessages: () => ["generic"], ownQuoteSaves: {}, document: { activeElement: null },
+  genericFailureMessages: () => ["generic"], ownQuoteSaves: {}, draftFileContents: { onStanding() {} }, document: { activeElement: null },
   recoveryAcknowledgement: () => null, forgetRecoveryAcknowledgedDraft() {},
   // Codes on messages have their own test (tests/test_error_codes.py); here a message is only its words.
   withErrorCode: (text) => text, withErrorCodes: (texts) => texts, errorCodeFrom: () => "INTERNAL_ERROR",
