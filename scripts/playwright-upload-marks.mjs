@@ -415,46 +415,58 @@ async function waiting(checks) {
   checks.expect(await cards(page), [], "the next new quote has the file of the one before");
 }
 
+// Another tab of the same browser, on the Dashboard. The checks go on in it.
+async function openTab({ page, flow, run }) {
+  const tab = await page.context().newPage();
+  tab.on("pageerror", (error) => run.pageErrors.push(error.message));
+  await tab.goto(run.server.baseUrl);
+  flow.page = tab;
+  await flow.loaded();
+  await canReadCards(tab);
+  await flow.listHere();
+  return tab;
+}
+
+// The tab is gone, and the page that goes on can tell.
+async function closeTab({ flow }, tab, page) {
+  const id = await tab.evaluate(() => browserTabRecovery.id);
+  await tab.close();
+  flow.page = page;
+  await page.waitForFunction(async (one) => await browserTabRecovery.find(one) !== "open", id);
+}
+
+async function openOnUpload({ run }, tab, id) {
+  await run.openDashboardQuote(tab, id);
+  await run.openPanel(tab, "images");
+}
+
+const standings = async (tab) => (await cards(tab)).map(([name, mark]) => [name, mark]);
+// What the page says over the quote, and whether it holds it back from saving.
+const says = async (checks, tab) => [await tab.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingTitle.textContent)),
+  await tab.evaluate(() => quoteSaveConflict.held()), await checks.said()];
+const QUIET = ["", false, ""];
+
 // The tab is closed while a file is read, or its copy is about to go: the file's card is red where staff open the quote next,
 // once, and the quote itself counts as saved all the time.
 async function closed(checks) {
-  const { page, flow, run } = checks;
-  const context = page.context();
+  const { page, flow } = checks;
   const LOST = ["stand.pdf", "cross", MISSING];
   await saveFromUpload(checks, [pdf("floor-plan.pdf")]);
   const id = await flow.quoteId();
   const small = (await cards(page)).map(([name]) => [name, "small"]);
-  const openTab = async () => {
-    const tab = await context.newPage();
-    tab.on("pageerror", (error) => run.pageErrors.push(error.message));
-    await tab.goto(run.server.baseUrl);
-    flow.page = tab;
-    await flow.loaded();
-    await canReadCards(tab);
-    await flow.listHere();
-    return tab;
-  };
-  const open = async (tab) => {
-    await run.openDashboardQuote(tab, id);
-    await run.openPanel(tab, "images");
-  };
+  const open = (tab) => openOnUpload(checks, tab, id);
   const readsStand = async (tab) => {
     await choose(tab, pdf("stand.pdf", 2));
     await comesTrue(tab, () => window.readCards().length === 3);
   };
-  const standings = async (tab) => (await cards(tab)).map(([name, mark]) => [name, mark]);
-  // What the page says over the quote, and whether it holds it back from saving.
-  const says = async (tab) => [await tab.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingTitle.textContent)),
-    await tab.evaluate(() => quoteSaveConflict.held()), await checks.said()];
-  const QUIET = ["", false, ""];
 
   // A tab that is still open keeps its file, and nothing says that the quote has changes there.
   await flow.toDashboard();
   await opensWaiting(checks, id);
   await readsStand(page);
-  let tab = await openTab();
+  let tab = await openTab(checks);
   await open(tab);
-  checks.expect([await standings(tab), await says(tab)], [small, QUIET], "the quote beside a tab that still reads a file");
+  checks.expect([await standings(tab), await says(checks, tab)], [small, QUIET], "the quote beside a tab that still reads a file");
   await flow.toDashboard();
 
   // Closed, its last save stored but not answered: the next Modify quote shows the card, in the version somebody else saved
@@ -470,18 +482,18 @@ async function closed(checks) {
   await open(tab);
   checks.expect([await standings(tab), (await cards(tab)).at(-1), await tab.locator("#knownDetails").inputValue()],
     [[...small, ["stand.pdf", "cross"]], LOST, "Changed on another computer"], "the file of a closed tab is forgotten");
-  checks.expect([await says(tab), (await checks.quote(id)).draft_version], [QUIET, theirs], "a file that was not added makes the saved quote count as changed");
+  checks.expect([await says(checks, tab), (await checks.quote(id)).draft_version], [QUIET, theirs], "a file that was not added makes the saved quote count as changed");
 
   // It stops no save, and once staff take the card away no tab asks for it again.
   await tab.locator("#knownDetails").fill("Changed here");
   await comesTrue(tab, () => Boolean(quoteSessionDraftSaveTimer || quoteSessionDraftSavePromise));
   await flow.idle();
-  checks.expect([(await checks.quote(id)).draft_state.quoteDetails.project.known_details, await says(tab)], ["Changed here", QUIET], "a red card stops a save");
+  checks.expect([(await checks.quote(id)).draft_state.quoteDetails.project.known_details, await says(checks, tab)], ["Changed here", QUIET], "a red card stops a save");
   await tab.locator('[aria-label="Remove stand.pdf"]').click();
   await tab.close();
-  tab = await openTab();
+  tab = await openTab(checks);
   await open(tab);
-  checks.expect([await standings(tab), await says(tab)], [small, QUIET], "a card that staff took away comes back");
+  checks.expect([await standings(tab), await says(checks, tab)], [small, QUIET], "a card that staff took away comes back");
 
   // Nor for a file the quote got meanwhile, from another computer.
   await flow.toDashboard();
@@ -489,10 +501,10 @@ async function closed(checks) {
   await readsStand(tab);
   await tab.close();
   await changedElsewhere(checks, id, (other) => choose(other, pdf("stand.pdf", 2)));
-  tab = await openTab();
+  tab = await openTab(checks);
   await open(tab);
   await until(tab, "small");
-  checks.expect([await standings(tab), await says(tab)], [[...small, ["stand.pdf", "small"]], QUIET], "a file that was added meanwhile is asked for");
+  checks.expect([await standings(tab), await says(checks, tab)], [[...small, ["stand.pdf", "small"]], QUIET], "a file that was added meanwhile is asked for");
   await tab.locator('[aria-label="Remove stand.pdf"]').click();
   await flow.idle();
 
@@ -510,10 +522,10 @@ async function closed(checks) {
   await flow.refresh();
   await canReadCards(tab);
   await open(tab);
-  checks.expect([await standings(tab), await says(tab)], [[...small, ["stand.pdf", "cross"]], QUIET], "an empty new quote takes the card of the quote before with it");
+  checks.expect([await standings(tab), await says(checks, tab)], [[...small, ["stand.pdf", "cross"]], QUIET], "an empty new quote takes the card of the quote before with it");
 
   // Logout in another tab asks nothing for it, and the same person finds it after signing in again.
-  const other = await openTab();
+  const other = await openTab(checks);
   checks.expect((await new LogoutPage(other).press()).signedOut, true, "Logout asks about a file that was not added to a saved quote");
   await other.close();
   flow.page = tab;
@@ -522,6 +534,101 @@ async function closed(checks) {
   await canReadCards(tab);
   if (await tab.evaluate(() => state.activeAppView) === "dashboard") await open(tab);
   checks.expect(await standings(tab), [...small, ["stand.pdf", "cross"]], "signing out in another tab takes the card away");
+}
+
+const red = (name) => [name, "cross"];
+// Chooses a PDF whose read never ends.
+async function onlyReads(tab, name) {
+  await tab.evaluate(() => { File.prototype.arrayBuffer = () => new Promise(() => {}); });
+  await choose(tab, pdf(name));
+  await tab.locator(`[aria-label="Remove ${name}"]`).waitFor();
+}
+// The quote's known details on the page and on the server.
+const knownDetails = async (checks, tab, id) => [await tab.locator("#knownDetails").inputValue(), (await checks.quote(id)).draft_state.quoteDetails.project.known_details];
+
+// Closed tabs of one quote: its words that no save took come back first, and of a copy whose quote is saved only the names of
+// the files that were not added. The tab that opens the quote keeps its own red cards.
+async function closedTabs(checks) {
+  const { page, flow } = checks;
+
+  // This tab has a red card of another quote.
+  await saveFromUpload(checks);
+  const other = await flow.quoteId();
+  const [[picture]] = await cards(page);
+  await flow.toDashboard();
+  await saveFromUpload(checks);
+  const id = await flow.quoteId();
+  await flow.toDashboard();
+  const ownCard = async (how) => {
+    await openOnUpload(checks, page, other);
+    checks.expect(await standings(page), [[picture, "small"], red("own.pdf")], `the red card of this tab's other quote ${how}`);
+    await flow.toDashboard();
+  };
+  await openOnUpload(checks, page, other);
+  await onlyReads(page, "own.pdf");
+  await flow.refresh();
+  await flow.toDashboard();
+  await ownCard("after a refresh");
+
+  // Closed while it only reads a PDF, with the quote saved: nothing but the card comes, and the page does not load again for it.
+  const tab = await openTab(checks);
+  await openOnUpload(checks, tab, id);
+  await onlyReads(tab, "first.pdf");
+  await closeTab(checks, tab, page);
+  await page.evaluate(() => { window.sameLoad = true; });
+  await openOnUpload(checks, page, id);
+  checks.expect([await standings(page), await says(checks, page), await page.evaluate(() => window.sameLoad === true)],
+    [[[picture, "small"], red("first.pdf")], QUIET, true], "the file of a closed tab whose quote is saved");
+  await flow.toDashboard();
+  await ownCard("goes with a closed tab's card");
+
+  // An older closed tab has words that no save took, a newer one only a red card.
+  const older = await openTab(checks);
+  await openOnUpload(checks, older, id);
+  const newer = await openTab(checks);
+  await openOnUpload(checks, newer, id);
+  await older.route(`**${LIST}`, (one) => (isSave(one.request()) ? one.abort() : one.fallback()));
+  await older.locator("#knownDetails").fill("Words of the older tab");
+  await comesTrue(older, () => Boolean(state.quoteSaveUnanswered));
+  await closeTab(checks, older, newer);
+  await onlyReads(newer, "second.pdf");
+  await closeTab(checks, newer, page);
+  await openOnUpload(checks, page, id);
+  await flow.idle();
+  checks.expect([await knownDetails(checks, page, id), await standings(page), await says(checks, page)],
+    [["Words of the older tab", "Words of the older tab"], [[picture, "small"], red("first.pdf"), red("second.pdf")], QUIET], "two closed tabs of one quote");
+
+  // Once staff take the cards away, no closed tab brings them again.
+  for (const name of ["first.pdf", "second.pdf"]) await page.locator(`[aria-label="Remove ${name}"]`).click();
+  await flow.toDashboard();
+  await openOnUpload(checks, page, id);
+  checks.expect(await standings(page), [[picture, "small"]], "a card that staff took away comes back from a closed tab");
+  await flow.toDashboard();
+  await ownCard("goes with a closed tab's words");
+}
+
+// A tab with a red card is closed during its analysis, and the quote is changed on another computer: it opens as it is now.
+async function closedAnalysis(checks) {
+  const { page, flow, run } = checks;
+  await saveFromUpload(checks);
+  const id = await flow.quoteId();
+  const [[picture]] = await cards(page);
+  await onlyReads(page, "stand.pdf");
+  await flow.refresh();
+  // The analysis goes on all the time, for every tab.
+  await page.context().route("**/api/jobs/*", (one) => (one.request().method() === "GET" ? one.fulfill({ status: 200, json: { status: "running", job: { status: "running" } } }) : one.fallback()));
+  await page.locator("#sideNextButton").click();
+  await page.locator("#analysisConfirmStartButton").click();
+  checks.expect(await comesTrue(page, () => safeSessionJson()?.activeJob?.type === "draft" && safeSessionJson().activeJob.phase === "running"), true, "the tab's copy has no analysis");
+  const tab = await openTab(checks);
+  await closeTab(checks, page, tab);
+  await changedElsewhere(checks, id, (elsewhere) => elsewhere.locator("#knownDetails").fill("Changed on another computer"));
+  await run.openDashboardQuote(tab, id);
+  await flow.idle();
+  checks.expect([await says(checks, tab), await knownDetails(checks, tab, id)],
+    [QUIET, ["Changed on another computer", "Changed on another computer"]], "a tab closed during its analysis");
+  await run.openPanel(tab, "images");
+  checks.expect(await standings(tab), [[picture, "small"], red("stand.pdf")], "the file of a tab closed during its analysis");
 }
 
 // The same for a new quote that was never saved: New Quote opens it again.
@@ -564,4 +671,4 @@ async function closedNew(checks) {
   checks.expect([await cards(tab), await checks.said()], [[], ""], "the closed tab's new quote opens again and again");
 }
 
-await new FinishedQuoteChecks("upload-marks").runPart({ saved, refused, unanswered, focus, missing, waiting, closed, closedNew });
+await new FinishedQuoteChecks("upload-marks").runPart({ saved, refused, unanswered, focus, missing, waiting, closed, closedTabs, closedAnalysis, closedNew });

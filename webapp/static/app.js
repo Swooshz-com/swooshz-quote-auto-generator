@@ -5020,10 +5020,35 @@ class FilesWaiting {
     return this.files.map(({ name, type, size, sessionId }) => ({ name, type, size, sessionId }));
   }
 
-  restore({ filesWaiting: files }) {
-    const named = (Array.isArray(files) ? files : []).filter((file) => isPlainObject(file) && typeof file.name === "string" && file.name);
-    this.files = named.map(({ name, type, size, sessionId }) => (
+  // The files that a stored copy names, each lost by now.
+  static ofCopy(copy) {
+    const named = (Array.isArray(copy?.filesWaiting) ? copy.filesWaiting : []).filter((file) => isPlainObject(file) && typeof file.name === "string" && file.name);
+    return named.map(({ name, type, size, sessionId }) => (
       { name, type: String(type || ""), size: Number(size) || 0, sessionId: safeQuoteSessionId(sessionId || ""), lost: true }));
+  }
+
+  // These files and those that only the others name. One of a new quote without an id belongs to the copy it is in.
+  static joined(files, others) {
+    const isSame = (a, b) => a.name === b.name && a.size === b.size && a.sessionId === b.sessionId;
+    return [...files, ...others.filter((other) => other.sessionId && !files.some((file) => isSame(file, other)))];
+  }
+
+  // The copy of another tab that this tab takes over, with the files this tab's own copy names beside it.
+  static besideOwn(copy, own) {
+    if (own?.browserRecoveryScope !== copy.browserRecoveryScope) return copy;
+    const named = FilesWaiting.ofCopy(copy);
+    const files = FilesWaiting.joined(named, FilesWaiting.ofCopy(own));
+    return files.length > named.length ? { ...copy, filesWaiting: files } : copy;
+  }
+
+  restore(copy) {
+    this.files = FilesWaiting.ofCopy(copy);
+  }
+
+  // The files that another tab's copy names are asked for here from now on, without the rest of that copy.
+  takeFrom(copy) {
+    this.files = FilesWaiting.joined(this.files, FilesWaiting.ofCopy(copy));
+    saveSessionState();
   }
 }
 
@@ -5617,15 +5642,17 @@ function emptyQuoteCompanyFields() {
 class BrowserTabRecovery {
   // quoteRecordKeys: the records that go with a quote copy, the copy itself (quoteRecordKey) included.
   // isHeldQuote(record, tabId): the quote record holds work its quote lacks; the idle clean-up keeps it.
+  // besideOwn(record, own): a closed tab's quote record as this tab, whose own record it replaces, takes it over.
   // isHalfDone(scope): this page holds something under that sign-in that no record has.
   // onSignIn(scope): a page of this browser opened under this sign-in's scope. onSignOut(scope): one signed out of it.
   // onSignOutStep(tabId, step): that tab's Logout has "started", "failed" or "signed out".
-  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, isHalfDone = () => false, onSignIn = () => {}, onSignOut = () => {}, onSignOutStep = () => {}, windowRef = window, now = () => Date.now() }) {
+  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, besideOwn = (record) => record, isHalfDone = () => false, onSignIn = () => {}, onSignOut = () => {}, onSignOutStep = () => {}, windowRef = window, now = () => Date.now() }) {
     this.recordKeys = recordKeys;
     this.legacyKeys = legacyKeys;
     this.quoteRecordKey = quoteRecordKey;
     this.quoteRecordKeys = quoteRecordKeys;
     this.isHeldQuote = isHeldQuote;
+    this.besideOwn = besideOwn;
     this.isHalfDone = isHalfDone;
     this.onSignIn = onSignIn;
     this.onSignOut = onSignOut;
@@ -5744,6 +5771,7 @@ class BrowserTabRecovery {
   takeQuoteOf(tabId) {
     const storage = this.window.localStorage;
     const taken = [];
+    const { value: own } = BrowserTabRecovery.readRecord(storage, this.key(this.quoteRecordKey));
     try {
       if (storage.getItem(`${this.quoteRecordKey}:${tabId}`) === null) return false;
       for (const name of this.quoteRecordKeys) {
@@ -5754,6 +5782,9 @@ class BrowserTabRecovery {
         taken.push([name, value]);
         storage.setItem(this.key(name), value);
       }
+      const { value: record } = BrowserTabRecovery.readRecord(storage, this.key(this.quoteRecordKey));
+      const both = own && record ? this.besideOwn(record, own) : record;
+      if (both !== record) storage.setItem(this.key(this.quoteRecordKey), JSON.stringify(both));
     } catch {
       // Without room for it here, the copy stays the closed tab's.
       try { taken.forEach(([name, value]) => { storage.removeItem(this.key(name)); storage.setItem(`${name}:${tabId}`, value); }); } catch { /* Best-effort. */ }
@@ -5761,6 +5792,18 @@ class BrowserTabRecovery {
     }
     this.removeTabRecords(tabId);
     return true;
+  }
+
+  // Another tab's quote copy without this key of it; the rest stays for the browser's "Reopen closed tab".
+  dropFromCopyOf(tabId, name) {
+    try {
+      const storage = this.window.localStorage;
+      const key = `${this.quoteRecordKey}:${tabId}`;
+      const { value } = BrowserTabRecovery.readRecord(storage, key);
+      if (value?.[name] === undefined) return;
+      delete value[name];
+      storage.setItem(key, JSON.stringify(value));
+    } catch { /* The copy stays as it was. */ }
   }
 
   removeTabRecords(tabId) {
@@ -6101,6 +6144,7 @@ const browserTabRecovery = new BrowserTabRecovery({
   quoteRecordKeys: [QUOTE_SESSION_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
   isHalfDone: (scope) => scope === currentBrowserRecoveryScope() && entryIsHalfDone(),
   isHeldQuote: (record, tabId) => savedQuoteCopyIsUnsaved(record, tabId) || newQuoteCopyHasWork(record),
+  besideOwn: FilesWaiting.besideOwn,
   onSignIn: (scope) => {
     if (scope === currentBrowserRecoveryScope()) signInElsewhere.signedIn();
     else if (currentBrowserRecoveryScope()) leaveForAnotherSignIn(scope);
@@ -24252,22 +24296,33 @@ async function readReferencesToOpenQuote() {
 
 // A tab closed before its last change to a quote was saved left the change in its browser copy: this tab takes the newest copy
 // that isWanted(record, tabId) over, so the change is saved, or said if the quote changed since (#209). A copy whose work did
-// reach the server goes, unless a file was not added there.
+// reach the server goes.
 // onlyIfSure: a copy whose tab may still be open stays where it is.
-async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
-  let copies = [];
+// namesFiles(record, tabId): of this copy only the names of the files that were not added come to this tab (#429).
+async function openClosedTabCopy(isWanted, { onlyIfSure = false, namesFiles = () => false } = {}) {
+  let copies = [], naming = [];
   try {
     copies = browserTabRecovery.otherTabCopies(isWanted);
+    naming = browserTabRecovery.otherTabCopies((record, tabId) => !isWanted(record, tabId) && namesFiles(record, tabId));
   } catch { /* A browser that refuses its storage kept no copy. */ }
-  if (!copies.length) return false;
+  if (!copies.length && !naming.length) return false;
   let loadsAgain = false;
   state.quoteSessionRestoreBusy = true;
   setDashboardLoadingState(true, dashboardOperationLoadingOptions({ type: "modify" }));
   try {
+    // First, as this tab takes its own files with it when it loads again for a copy.
+    for (const { tabId, record } of naming) {
+      if (!await browserTabRecovery.claimClosed(tabId, { onlyIfSure })) continue;
+      filesWaiting.takeFrom(record);
+      browserTabRecovery.dropFromCopyOf(tabId, "filesWaiting");
+      browserTabRecovery.letGoOfClosed();
+    }
     for (const copy of copies) {
       if (!await browserTabRecovery.claimClosed(copy.tabId, { onlyIfSure })) continue;
-      if (!recoveryCopyMissesFile(copy.record) && await askAboutOtherTabCopy(copy) === "saved") removeOtherTabCopy(copy.tabId);
-      else if (browserTabRecovery.takeOver(copy.tabId)) {
+      if (await askAboutOtherTabCopy(copy) === "saved") {
+        filesWaiting.takeFrom(copy.record);
+        removeOtherTabCopy(copy.tabId);
+      } else if (browserTabRecovery.takeOver(copy.tabId)) {
         loadsAgain = true;
         break;
       }
@@ -24299,9 +24354,10 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   const isResume = options.resume === true;
   if (!safeSessionId || (!isResume && appIsBusy()) || state.quoteSessionRestoreBusy) return false;
-  const isUnsavedCopy = (record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId
-    && (savedQuoteCopyIsUnsaved(record, tabId) || (isOpenSavedQuoteCopy(record) && recoveryCopyMissesFile(record)));
-  if (!isResume && state.activeAppView === "dashboard" && await openClosedTabCopy(isUnsavedCopy)) return true;
+  const isOfQuote = (record) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId;
+  const isUnsavedCopy = (record, tabId) => isOfQuote(record) && savedQuoteCopyIsUnsaved(record, tabId);
+  const namesFiles = (record) => isOfQuote(record) && isOpenSavedQuoteCopy(record) && recoveryCopyMissesFile(record);
+  if (!isResume && state.activeAppView === "dashboard" && await openClosedTabCopy(isUnsavedCopy, { namesFiles })) return true;
   const operation = isResume ? normalizeDashboardOperation(options.operation || state.dashboardOperation || {}) : saveDashboardOperation({ type: "modify", sourceSessionId: safeSessionId });
   if (!operation) return false;
   state.dashboardOperation = operation;

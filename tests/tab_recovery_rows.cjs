@@ -71,7 +71,7 @@ const cases = {
     ].map(extract).join("\n");
     const run = new Function("state", "quoteSessionDraftComparisonKey", `
       let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
-      const ownQuoteSaves = { page: "page-1" }, halfTypedReMessage = { now: () => null }, entryNotKept = null, filesWaiting = { files: [] };
+      const ownQuoteSaves = { page: "page-1" }, halfTypedReMessage = { now: () => null }, entryNotKept = null, filesNotCopied = null, filesWaiting = { files: [] };
       ${program}
       const draftKey = JSON.stringify({ quoteBasisSections: [], lineItems: [] });
       rememberRecoveryAcknowledgedDraft(state.quoteSessionId, state.pricingDraftVersion, draftKey);
@@ -137,7 +137,7 @@ const cases = {
     };
     const localStorage = syntheticStorage(entries);
     const window = { localStorage, sessionStorage: syntheticStorage() };
-    const declarations = ["isPlainObject", "safeQuoteSessionId", "BrowserTabRecovery", ...(source.includes("class OwnQuoteSaves {") ? ["OwnQuoteSaves"] : []),
+    const declarations = ["isPlainObject", "safeQuoteSessionId", "BrowserTabRecovery", "FilesWaiting", ...(source.includes("class OwnQuoteSaves {") ? ["OwnQuoteSaves"] : []),
       ...["recoveryRecordIsHeld", "recoveryRecordHasUnsavedDraft", "recoveryCopyMissesFile", "isOpenSavedQuoteCopy", "savedQuoteCopyIsUnsaved", "recoveryEntryNotKept", "recoveryReMessage", "recoveryCopyFingerprint", "newQuoteHasWork", "newQuoteCopyHasWork"]
         .filter((name) => source.includes(`function ${name}(`))].map(extract).join("\n");
     const run = new Function("window", "now", "selfId", `

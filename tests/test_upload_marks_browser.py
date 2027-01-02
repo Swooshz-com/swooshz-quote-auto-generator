@@ -17,6 +17,8 @@ class UploadMarksBrowserTest(BrowserParts, unittest.TestCase):
     test_a_missing_file_is_added_again_in_its_own_place_also_at_eight_files = part("missing")
     test_a_file_that_still_waits_has_its_card_at_once = part("waiting")
     test_a_file_whose_tab_was_closed_is_missing_where_the_quote_opens_next = part("closed")
+    test_closed_tabs_give_their_words_first_and_their_missing_files_by_name_only = part("closedTabs")
+    test_a_quote_whose_tab_was_closed_during_its_analysis_opens_as_it_is_now = part("closedAnalysis")
     test_a_new_quote_left_in_a_closed_tab_comes_back_with_its_missing_file = part("closedNew")
 
 
