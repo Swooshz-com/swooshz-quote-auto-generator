@@ -379,7 +379,7 @@ async function tagged() {
   await idle(page);
   await flow.checkExcelIsOutput(await flow.excel());
 
-  // X and the tick decide such a line too, and still do after a reload: its words are saved without the tag.
+  // X and the tick decide such a line too, and still do after a reload: its words are saved without the tags.
   await run.openPanel(page, "basis");
   await (await run.basisControl(page, "carpet", '.basis-line-tag-button[data-basis-tag="Exclude"]')).click();
   await idle(page);
@@ -389,7 +389,7 @@ async function tagged() {
   await run.openDashboardQuote(page, quoteId);
   await run.openPanel(page, "basis");
   result.tagged.pressed = await page.evaluate(() => Object.fromEntries(basisSections().flatMap((section) => section.lines).map((line) => [line.id, [line.tag, line.text]])));
-  same([result.tagged.pressed.carpet, result.tagged.pressed.spotlight], [["Exclude", "Note: sqm synthetic carpet tile"], ["Include", "nos. synthetic spotlight 6 inch"]],
+  same([result.tagged.pressed.carpet, result.tagged.pressed.spotlight], [["Exclude", "sqm synthetic carpet tile"], ["Include", "nos. synthetic spotlight 6 inch"]],
     "X or the tick did not last on a line whose words start with a tag");
   await confirmToOutput(page);
   same((await page.evaluate(() => state.outputRows.map((row) => row.source_basis_line_id))).filter((id) => words[id]).sort(), ["door", "spotlight"],
