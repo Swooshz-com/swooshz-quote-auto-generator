@@ -228,7 +228,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `... could not be confirmed as deleted. ... no longer in the list: ....` | 1 | Its code is added where it is shown |
 | `... file... skipped because the maximum is ....` | 1 | Its code is added where it is shown |
 | `... sits beside the block above it, so it cannot come first below the top section. Move it down.` | 1 | A field to correct, marked where it is |
-| `... this quote's pricing reference is no longer available. ... This clears the Quote Basis and Output, so analyse again after it.` | 1 | Its code is added where it is shown |
+| `... this quote's pricing reference is no longer available. ... This clears the Quote Basis and Output, so analyse again after it....` | 1 | Its code is added where it is shown |
 | `... unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `..., so its old price was not put back. Change the line with Re, exclude it, or confirm again and enter its price in Output.` | 1 | Its code is added where it is shown |
 | `..., so their old prices were not put back. Change the lines with Re, exclude them, or confirm again and enter their prices in Output.` | 1 | Its code is added where it is shown |

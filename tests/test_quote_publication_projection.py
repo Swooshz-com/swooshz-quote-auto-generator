@@ -722,6 +722,67 @@ class PublicationProjectionTest(unittest.TestCase):
                 self.assertTrue(self.metadata()["exports"]["xlsx"]["stale"])
                 self.assertEqual(self.request(links[0])[0], 404)
 
+    def change_version(self, change):
+        """What the record of the quote's run holds, changed by hand: nothing in the app does this."""
+        key = (self.workspace, self.metadata()["publication"]["run_id"])
+        with self.storage.connection() as connection:
+            row = connection.execute("select metadata_json from sqag_quote_publication_versions where workspace_id = ? and run_id = ?", key).fetchone()
+            version = json.loads(row["metadata_json"])
+            change(version["publication"])
+            connection.execute("update sqag_quote_publication_versions set metadata_json = ? where workspace_id = ? and run_id = ?", (json.dumps(version), *key))
+            connection.commit()
+
+    def forget_the_runs_profile(self):
+        """As a run from before runs kept a copy of their company profile."""
+        guard = "sqag_generation_evidence_guard_delete"
+        with self.storage.connection() as connection:
+            guarded = connection.execute("select sql from sqlite_master where type = 'trigger' and name = ?", (guard,)).fetchone()["sql"]
+            connection.execute(f"drop trigger {guard}")
+            forgotten = connection.execute("delete from sqag_generation_evidence where workspace_id = ? and run_id = ?", (self.workspace, self.metadata()["publication"]["run_id"]))
+            self.assertTrue(forgotten.rowcount)
+            connection.execute(guarded)
+            connection.commit()
+        self.assertEqual(self.storage.historical_publication_profile(self.metadata()), {})
+
+    def test_a_run_that_names_another_company_profile_or_pricing_reference_gives_no_file(self):
+        """The quote and its own proof agree, and the record of its run says otherwise (#167 row 21)."""
+        for mode in ("database", "object"):
+            with self.subTest(mode=mode), self.own_pricing_reference(mode):
+                _job_id, first, content = self.publish()
+                links, proof = self.links(first), self.metadata()["publication"]["proof"]
+                for part, key, other in (("profile", "id", "company:another-profile"), ("profile", "source", "profile"),
+                                         ("pricing_reference", "id", "another-reference"), ("pricing_reference", "source", "bundled")):
+                    with self.subTest(part=part, key=key):
+                        self.change_version(lambda publication: publication["proof"][part].update({key: other}))
+                        for answer in (self.storage.get_quote_session(self.session_id), self.storage.list_quote_sessions()[0]):
+                            self.assertEqual([answer["exports"][kind][link] for kind, link in (("xlsx", "url"), ("pdf", "url"), ("pdf", "view_url"))], [None] * 3)
+                        self.assertEqual([self.request(url)[0] for url in links], [404] * 3)
+                    self.change_version(lambda publication: publication.update(proof=copy.deepcopy(proof)))
+                    self.assert_issued_files(links, content, "the run's record as it was")
+
+    def test_a_run_that_names_the_same_ones_gives_its_files_whatever_else_its_record_lacks(self):
+        """Each older shape of a finished quote keeps its files, also after both were changed in Settings (#167 row 21)."""
+        def older_proof(publication):
+            for field in ("quote_template", "admitted_draft_version", "app_release", "other_inputs_digest", "rich_text_digest"):
+                publication["proof"].pop(field, None)
+        shapes = {
+            "no profile kept by the run": self.forget_the_runs_profile,
+            "a proof from before it named the template and the release": lambda: self.change_version(older_proof),
+            "other digests": lambda: self.change_version(lambda publication: [publication["proof"][part].update(digest="0" * 64) for part in ("profile", "pricing_reference")]),
+            "no proof in the run's record": lambda: self.change_version(lambda publication: publication.pop("proof")),
+        }
+        for mode in ("database", "object"):
+            for shape, make in shapes.items():
+                with self.subTest(mode=mode, shape=shape), self.own_pricing_reference(mode):
+                    _job_id, first, content = self.publish()
+                    make()
+                    self.assert_issued_files(self.links(first), content, shape)
+                    self.change_an_item()
+                    self.save_profile_again()
+                    self.assert_issued_files(self.links(first), content, f"{shape}, and both changed in Settings")
+                    self.delete_reference()
+                    self.assert_issued_files(self.links(first), content, f"{shape}, and the pricing reference deleted")
+
     def test_invalid_query_and_wrong_kind_deny_before_artifact_fetch(self):
         for mode in ("local", "database", "object"):
             with self.subTest(mode=mode), self.case(mode):

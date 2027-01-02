@@ -4229,6 +4229,16 @@ function anotherPricingReferenceListed(deleted) {
     .some((reference) => reference?.id !== id || reference?.source !== source);
 }
 
+// The issued files the Dashboard still has, by the server's last answer on this quote, and what removes them (#167 row 23).
+function issuedFilesReviewText() {
+  const session = dashboardSessionById(state.quoteSessionId) || {};
+  const files = [["xlsx", "Excel"], ["pdf", "PDF"]].filter(([kind]) => {
+    const { exists, url, stale } = quoteSessionExport(session, kind);
+    return exists && url && !stale;
+  }).map(([, name]) => name);
+  return files.length ? ` The Dashboard still has this quote's issued ${files.join(" and ")}; choosing a pricing reference and pressing ${uploadNextName()} removes ${files.length > 1 ? "them" : "it"}.` : "";
+}
+
 // Why the quote waits for a pricing review and what ends it (#250). The list then shows no reference until staff choose
 // one, and the new prices arrive only at Confirm. A quote they can only view gives no steps: they cannot change its reference.
 function quoteCommercialReviewText(review = state.quoteCommercialReview) {
@@ -4236,13 +4246,13 @@ function quoteCommercialReviewText(review = state.quoteCommercialReview) {
   // A new quote in a workspace without a pricing reference took no prices that could have changed.
   if (!state.pricingReferences?.length && !review?.blocked_identity?.id && !state.pricingReferenceId) return MISSING_PRICING_REFERENCES_MESSAGE;
   if (review?.reason_code === "pricing_reference_digest_mismatch") {
-    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Upload step, choose the pricing reference, then press ${uploadNextName()}. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.`;
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Upload step, choose the pricing reference, then press ${uploadNextName()}. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.${issuedFilesReviewText()}`;
   }
   if (review?.reason_code === "pricing_reference_unavailable") {
     const steps = anotherPricingReferenceListed(review.blocked_identity)
       ? `On the Upload step, choose another pricing reference, then press ${uploadNextName()}.`
       : "Ask an admin to add a pricing reference, then open this quote in a new tab and choose it on the Upload step.";
-    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} this quote's pricing reference is no longer available. ${steps} This clears the Quote Basis and Output, so analyse again after it.`;
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} this quote's pricing reference is no longer available. ${steps} This clears the Quote Basis and Output, so analyse again after it.${issuedFilesReviewText()}`;
   }
   return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
 }
@@ -8963,6 +8973,7 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
     if (own?.older) hold("CONNECTION_LOST");
     return;
   }
+  mergeDashboardQuoteSession({ ...session, has_draft_state: true });
   if (session.draft_version === version) {
     // The same draft: the server's files fill in those this browser could not give.
     await draftFileContents.takeServerFiles(session, sessionId);
@@ -8976,7 +8987,6 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
     const pickedRate = { [state.exchangeRateBoxKey]: elements.quoteExchangeRate.value };
     const pickWasGone = pickedReferenceGoneIsSaid();
     if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote", openPanel: state.activeSidePanel }) === true) {
-      mergeDashboardQuoteSession({ ...session, has_draft_state: true });
       rememberRestoredQuoteSessionBaseline(sessionId);
       state.activeAppView = view;
       if (pickWasGone) sayPickedReferenceIsGone();

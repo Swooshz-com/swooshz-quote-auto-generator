@@ -29641,7 +29641,7 @@ const classSource = (name) => source.slice(source.indexOf(`class ${name} {`), so
 const draftFileContentsSource = classSource("OwnQuoteSaves") + classSource("DraftFileContents") + "const draftFileContents = new DraftFileContents();";
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
-  "adoptServerQuoteCommercialReview", "quoteCommercialReviewText", "newQuoteNotMadeMessage", "blockedAnalysisReason", "showDraftNotSaved", "showDraftRefused", "analysisJobFailureMessage", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
+  "adoptServerQuoteCommercialReview", "quoteCommercialReviewText", "issuedFilesReviewText", "dashboardSessionById", "quoteSessionExport", "newQuoteNotMadeMessage", "blockedAnalysisReason", "showDraftNotSaved", "showDraftRefused", "analysisJobFailureMessage", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
   "errorCodeFrom", "withErrorCode", "withErrorCodes", "failureMessage", "quoteSessionSaveFailureCode", "quoteHeldCode", "quoteHeldMessage",
   "newClientErrorReference", "stringifyPricingReferenceJson", "replyWasCut", "jsonFromResponse", "fetchPostJsonResponse", "fetchAnswer", "postJsonFetchFailure",
   "refreshSessionToken", "postJson", "logClientEvent", "ensureClientQuoteSessionId", "mergeDashboardQuoteSession",

@@ -27,6 +27,63 @@ async function refused(checks) {
   checks.expect([changed.draft_state.quoteDetails.project.known_details, changed.commercials.grand_total], ["Changed synthetic details", null], "what staff changed is not saved");
 }
 
+// What the message of a changed or deleted price list says of the files the Dashboard still has, and that it is so (#167 row 23).
+const saysIssued = (names, them) => new RegExp(` The Dashboard still has this quote's issued ${names}; choosing a pricing reference and pressing Next removes ${them}\\. Code: PRICING_REFERENCE_UNAVAILABLE\\.$`);
+async function issuedFiles(checks, id) {
+  const { exports: { xlsx, pdf } } = await checks.quote(id);
+  return [xlsx, pdf].map((file) => Boolean(file.exists && file.url));
+}
+
+async function issued(checks) {
+  const { flow } = checks;
+  const words = saysIssued("Excel and PDF", "them");
+  const both = await checks.finished();
+  await flow.pdf();
+  await flow.toDashboard();
+  await checks.open(both, "output");
+  await checks.changeReference();
+  await checks.page.locator("#sideDownloadButton").click();
+  await checks.saidSomething(words, "a changed price list does not say where the Excel and the PDF are");
+  await flow.refresh();
+  await checks.saidSomething(words, "after a refresh it does not say where they are");
+  checks.expect(await issuedFiles(checks, both), [true, true], "the Dashboard does not have the files the message names");
+  await flow.openBrowser();
+  await checks.open(both);
+  await checks.page.waitForFunction(() => !appIsBusy() && !elements.stepMessagePopup.hidden, null, { timeout: 60000 });
+  checks.expect(words.test(await checks.said()), true, "the quote opened again does not say where they are");
+  await flow.chooseReferenceAgain();
+  checks.expect([await checks.said(), await issuedFiles(checks, both)], ["", [false, false]], "the files stay after the choice and Next, or the message does");
+}
+
+// A quote without any file, then one with its Excel alone whose price list is deleted, and another list chosen for it.
+async function issuedLess(checks) {
+  const { flow, run } = checks;
+  await checks.priced();
+  await flow.idle();
+  await checks.changeReference();
+  await checks.page.locator("#sideDownloadButton").click();
+  const said = await checks.saidSomething(/pricing reference changed/, "a quote without files does not say why it waits");
+  checks.expect(/Dashboard|issued/.test(said), false, `a quote without files speaks of them: ${said}`);
+
+  await flow.openBrowser();
+  const id = await checks.finished();
+  const addAsAnother = await checks.deleteReference();
+  await checks.page.locator("#sideViewPdfButton").click();
+  await checks.saidSomething(saysIssued("Excel", "it"), "a deleted price list does not say where the Excel is");
+  await addAsAnother("another-reference");
+  await flow.refresh();
+  await checks.saidSomething(saysIssued("Excel", "it"), "with another price list to choose it does not say where the Excel is");
+  await run.openPanel(checks.page, "images");
+  await checks.page.locator("#profileSelect").selectOption("company::another-reference");
+  await checks.page.locator("#sideNextButton").click();
+  await checks.page.locator("#confirmQuoteDependencyChangeButton").waitFor({ timeout: 30000 });
+  checks.expect(await issuedFiles(checks, id), [true, false], "the Excel is gone before staff said to go on");
+  await checks.page.locator("#confirmQuoteDependencyChangeButton").click();
+  await checks.page.locator("#analysisConfirmStartButton").waitFor({ timeout: 30000 });
+  await flow.idle();
+  checks.expect([await checks.said(), await issuedFiles(checks, id)], ["", [false, false]], "the Excel stays after another price list and Next, or the message does");
+}
+
 // Quotes finished on the release before, by its own page and server, under each Sort by. That page saved the rows in the
 // order they were shown in. Among them: a quote in another currency with a PDF, photos, a title cut at a space, a
 // crossed-out line, a deleted row, typed prices, a reworded row and a copy.
@@ -262,4 +319,4 @@ async function profile(checks) {
   checks.expect((await checks.quote(ids[0])).quote_company_profile.display_name, "Synthetic Quote Company", "a quote is shown under a company it never used");
 }
 
-await new FinishedQuoteChecks("finished-quote-kept").runPart({ refused, release, lost, old, signedOut, profile, listChanged, listDeleted, profileDeleted });
+await new FinishedQuoteChecks("finished-quote-kept").runPart({ refused, issued, issuedLess, release, lost, old, signedOut, profile, listChanged, listDeleted, profileDeleted });

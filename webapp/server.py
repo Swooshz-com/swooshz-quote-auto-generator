@@ -17029,14 +17029,32 @@ class DatabaseSqagStorage:
         }
 
     def _current_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
-        """The quote's published proof, while its files are the ones it was issued with: by the quote's own text and
-        the company profile its run recorded."""
+        """The quote's published proof, while its files are the ones it was issued with: by the quote's own text, the
+        company profile its run recorded, and the profile and pricing reference the run's published version names."""
         proof = self._own_publication_proof(metadata)
         if proof is None:
             return None
         recorded = self.historical_publication_profile(metadata)
-        issued = recorded == proof["profile"] if recorded else self._names_the_issued_profile(metadata)
+        if recorded:  # only ever from a version whose proof is the quote's own
+            issued = recorded == proof["profile"]
+        else:
+            issued = self._names_the_issued_profile(metadata) and self._version_names_the_same(metadata["publication"]["run_id"], proof)
         return proof if issued else None
+
+    def _version_names_the_same(self, run_id: str, proof: dict[str, Any]) -> bool:
+        """Whether the published version of this run names the company profile and the pricing reference of this proof.
+        Only the names count: a digest may be of an older kind, and a quote from before versions were kept has none."""
+        version = self._publication_version_row(run_id)
+        try:
+            kept = json.loads(version["metadata_json"])["publication"]["proof"] if version else None
+        except (KeyError, TypeError, ValueError):
+            kept = None
+        if not isinstance(kept, dict):
+            return True  # names nothing, so nothing else
+        return all(
+            isinstance(kept.get(part), dict) and all(kept[part].get(key) == proof[part].get(key) for key in ("id", "source"))
+            for part in ("profile", "pricing_reference")
+        )
 
     def _own_publication_proof(self, metadata: dict[str, Any]) -> dict[str, Any] | None:
         """What the quote's own text says of its proof."""

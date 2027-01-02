@@ -13,6 +13,7 @@ class FinishedQuoteKeptBrowserTest(BrowserParts, unittest.TestCase):
     script = "playwright-finished-quote-kept.mjs"
 
     test_a_refused_button_leaves_the_quote_finished = part("refused")
+    test_the_message_says_where_the_issued_files_are = part("issued", "issuedLess")
     test_a_quote_of_the_release_before_stays_finished_under_each_sort = part("release")
     test_a_page_that_did_not_know_of_the_change_leaves_the_quote_finished = part("lost")
     test_an_analysis_too_old_to_follow_leaves_the_quote_finished = part("old")

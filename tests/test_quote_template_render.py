@@ -1205,6 +1205,25 @@ class NumberRoomTest(unittest.TestCase):
         self.assertIn("1234567.0", self.shrunk_in(definition, lines))
         self.assertNotIn("1234.0", self.shrunk_in(definition, lines))
 
+    def total_shrinks(self, width, size):
+        """Whether a bold total of 1,345,678.03 is set to shrink, in a quote with amounts of that size and an Estimate column that wide."""
+        definition = copy.deepcopy(STANDARD_RAW)
+        columns = definition["grid"]["columns"]
+        columns[3]["width"] += columns[4]["width"] - width
+        columns[4]["width"] = width
+        for block in definition["blocks"]:
+            if block["type"] in ("item_table", "totals"):
+                block.setdefault("style", {})["size_pt"] = size
+        lines = synthetic_lines(2)
+        lines[0].amount, lines[1].amount = 1234467.0, 100.0  # 1,345,678.03 with the 9 % GST
+        return "1345678.03" in self.shrunk_in(definition, lines)
+
+    def test_a_bold_total_under_8_points_that_excel_draws_wider_shrinks(self):
+        """Excel's screen showed this total as ### in 7 and 7.5 point type, in a column its letters just fit (#167 row 29)."""
+        self.assertEqual([self.total_shrinks(width, size) for width, size in ((9.5, 7), (10, 7.5), (11, 7.5))], [True] * 3)
+        self.assertEqual([self.total_shrinks(width, size) for width, size in ((11, 7), (11.5, 7.5))], [False] * 2, "room enough for it")
+        self.assertEqual([self.total_shrinks(width, 8) for width in (10, 10.5, 11)], [True, False, False], "8 points and up as before")
+
     def test_a_long_terms_heading_keeps_its_line_breaks(self):
         terms = [f"Term {number}" for number in range(1, 11)]
         self.assertEqual(self.shrunk(1, payment_terms=terms, terms_heading="Terms of payment " * 20), {"10.00"})
