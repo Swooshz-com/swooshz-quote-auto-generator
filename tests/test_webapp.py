@@ -32502,7 +32502,7 @@ eval([
   "basisRowIsFromAnalysis",
   "withoutEndedPrices", "copiedCatalogueMatches", "analysedBasisLines", "catalogueMatchKey", "copiedMatchKey", "copiedSourceRows", "copiedQuotePricingRow",
   "commitBasisTagPlan",
-  "planBasisTagChanges", "quoteBasisIsEmpty"
+  "basisLineWithoutTagsInWords", "planBasisTagChanges", "quoteBasisIsEmpty"
 ].map(extractFunction).join("\n"));
 
 assert.deepStrictEqual(unresolvedConfirmLines(state.quoteBasisSections), ["Floor Coverings: Finish colour."]);

@@ -231,6 +231,10 @@
               "note": "So a short answer such as \"5 m wide\" works. Answer within 10 minutes."
             },
             {
+              "text": "Re asks when it missed a size you typed.",
+              "before": "It could offer the line with its old quantity, without a word."
+            },
+            {
               "text": "If the connection drops, Re keeps the reply.",
               "note": "Press Re on that line within 10 minutes to read it. Your message is not sent twice."
             }
