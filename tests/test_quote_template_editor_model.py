@@ -10,7 +10,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from scripts import quote_template
+from scripts import generate_quote, quote_template
 from tests.quote_template_support import standard_in_calibri_13
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -348,19 +348,138 @@ class QuoteTemplateEditorModelTest(unittest.TestCase):
             with self.subTest(labels=labels):
                 self.assertEqual(self.cut_headings(before, **labels), cut)
 
-    def test_the_editor_measures_a_heading_as_the_excel_does(self):
+    def notes(self, change, standard=None):
+        """What the editor says about the print of Standard, or of `standard`, changed this way. Nothing of it stops a save."""
+        definition = json.loads(json.dumps(standard or self.standard))
+        change({block["type"]: block for block in definition["blocks"]}, definition)
+        definition = quote_template.read_quote_template(definition)
+        result = self.run_scenarios([{"name": "one", "ops": []}], definition)["one"]
+        self.assertEqual(result["problems"], [])
+        self.assertEqual(result["smallestPrintPt"], generate_quote.SMALLEST_UNIT_WORD_PT)
+        return result["printNotes"]
+
+    def test_an_amount_column_too_narrow_for_a_large_total_is_named(self):
+        """A total over a million printed at 3 to 4 points in a column 4 wide, and the editor said nothing."""
+        earlier = quote_template.read_quote_template(standard_in_calibri_13())
+        note = "A total over a million would print smaller than 6 points in the {} column. Widen column E."
+
+        def amount(width, label="Estimate", span=1, **style):
+            def change(blocks, definition):
+                columns = definition["grid"]["columns"]
+                columns[3]["width"] += columns[4]["width"] - width
+                columns[4]["width"] = width
+                column = next(column for column in blocks["item_table"]["columns"] if column["key"] == "amount")
+                column.update(label=label, span=span)
+                blocks["item_table"]["span"] += span - 1
+                blocks["totals"].setdefault("style", {}).update(style)
+            return change
+
+        self.assertEqual(self.notes(amount(15.5)), [])
+        for width, standard, named in ((4, None, True), (5.5, earlier, True), (6, earlier, False), (6.75, None, True), (7.5, None, False)):
+            with self.subTest(width=width, earlier=standard is earlier):
+                self.assertEqual(self.notes(amount(width), standard), [note.format("Estimate")] if named else [])
+        # As the Excel prints it there: at 6 points and more where the editor says nothing, smaller where it speaks.
+        for width, standard, named in ((5.5, earlier, True), (6, earlier, False), (6.75, self.standard, True), (7.5, self.standard, False)):
+            room = width * quote_template.width_unit_points(standard["theme"]) - quote_template.CELL_TEXT_PADDING_POINTS
+            size = room / sum(quote_template.text_em(letter, "Calibri", True) for letter in "1,000,000.00")
+            self.assertEqual(size < 6, named, size)
+        self.assertEqual(self.notes(amount(5.5, label=""), earlier), [note.format("Amount")])
+        self.assertEqual(self.notes(amount(6, font="Arial"), earlier), [note.format("Estimate")], "Arial's digits are wider")
+
+        def first_of_two(blocks, definition):
+            amount(5, span=2)(blocks, definition)
+            blocks["totals"].update(col=3, span=4, label_col=3, currency_col=4)
+        self.assertEqual(self.notes(first_of_two, earlier), [note.format("Estimate")], "the amount prints in its first page column only")
+
+    def test_a_date_block_too_narrow_for_the_longest_date_is_named(self):
+        earlier = quote_template.read_quote_template(standard_in_calibri_13())
+
+        def date(width, **block):
+            def change(blocks, definition):
+                columns = definition["grid"]["columns"]
+                columns[2]["width"] += columns[1]["width"] - width
+                columns[1]["width"] = width
+                at = definition["blocks"].index(blocks["quote_details"])
+                definition["blocks"][at:at + 1] = [
+                    {**blocks["quote_details"], "fields": ["quote_date"], "rows": 1, "col": 2, "span": 1, **block},
+                    {**blocks["quote_details"], "fields": ["project_title"], "rows": 1, "row": 18},
+                ]
+                quantity = next(column for column in blocks["item_table"]["columns"] if column["key"] == "quantity")
+                blocks["item_table"]["columns"].remove(quantity)
+            return change
+
+        note = "The quote date would print smaller than 6 points in its block. Let it span more columns or widen column B."
+        for width, standard, named in ((8, earlier, True), (8.5, earlier, False), (10, None, True), (10.5, None, False)):
+            with self.subTest(width=width, earlier=standard is earlier):
+                self.assertEqual(self.notes(date(width), standard), [note] if named else [])
+        self.assertEqual(self.notes(date(8, span=2), earlier), [], "two columns have room for it")
+        self.assertEqual(self.notes(date(8.5, style={"bold": True, "size_pt": 13, "font": "Arial"}), earlier), [note])
+
+    def test_free_text_the_print_cuts_at_the_top_is_named(self):
+        """A line wider than its block was cut at the block's last column, and the editor said "Ready to save"."""
+        line = "Prices are valid for thirty days only and exclude the organiser fees"
+        note = ('The free text "Prices are valid for thirty days only an..." is wider than its block and will be cut in print. '
+                "Let the block span more columns or widen one of them.")
+
+        def text(*lines, heading="", hidden=(), **block):
+            def change(blocks, definition):
+                for number in hidden:
+                    definition["grid"]["columns"][number - 1]["hidden"] = True
+                at = definition["blocks"].index(blocks["item_table"])
+                definition["blocks"].insert(at, {
+                    "type": "free_text", "area": "header", "row": 14, "rows": max(1, len(lines) + bool(heading)), "col": 1, "span": 2,
+                    "heading": heading, "lines": list(lines), "style": {"size_pt": 13}, **block})
+            return change
+
+        self.assertEqual(self.notes(text(line)), [note])
+        self.assertEqual(self.notes(text("Valid 30 days", line)), [note], "the line that is cut is named")
+        self.assertEqual(self.notes(text("Valid 30 days", heading="Prices and terms", span=2)), ['The free text "Prices and terms" is wider than its block '
+                         "and will be cut in print. Let the block span more columns or widen one of them."], "a heading prints bold")
+        self.assertEqual(self.notes(text("Valid 30 days", "Prices and terms")), [], "the same words as a line have room")
+        self.assertEqual(self.notes(text(line, span=3)), [], "three columns have room")
+        self.assertEqual(self.notes(text(line, span=1)), [], "in one column it runs on into the empty cells beside it")
+        # Up to the company details in column I it runs on; the date beside it stops it.
+        self.assertEqual(self.notes(text(line * 2, span=1)), [note])
+
+        def beside_the_date(blocks, definition):
+            text(line, span=1, row=15)(blocks, definition)
+            at = definition["blocks"].index(blocks["quote_details"])
+            definition["blocks"][at:at + 1] = [
+                {**blocks["quote_details"], "fields": ["quote_date"], "rows": 1, "row": 15, "col": 3, "span": 1},
+                {**blocks["quote_details"], "fields": ["project_title"], "rows": 1, "row": 18},
+            ]
+        self.assertEqual(self.notes(beside_the_date), [note])
+        # F with the hidden G and H holds no more than F does.
+        self.assertEqual(self.notes(text("Valid for thirty days", col=6, span=3)), ['The free text "Valid for thirty days" is wider than its block '
+                         "and will be cut in print. Let the block span more columns or widen one of them."])
+
+    def test_what_the_print_cuts_is_said_one_after_the_other(self):
+        def change(blocks, definition):
+            columns = definition["grid"]["columns"]
+            columns[3]["width"] += columns[4]["width"] - 6
+            columns[4]["width"] = 6
+            next(column for column in blocks["item_table"]["columns"] if column["key"] == "quantity")["label"] = "Quantity of the items ordered!"
+            at = definition["blocks"].index(blocks["quote_details"])
+            definition["blocks"][at:at + 1] = [
+                {**blocks["quote_details"], "fields": ["quote_date"], "rows": 1, "col": 5, "span": 1},
+                {**blocks["quote_details"], "fields": ["project_title"], "rows": 1, "row": 18},
+                {"type": "free_text", "area": "header", "row": 14, "rows": 1, "col": 1, "span": 2, "heading": "", "lines": ["A line that is wider than two columns"]},
+            ]
+        self.assertEqual([note.split(" ")[1] for note in self.notes(change)], ["heading", "total", "quote", "free"])
+
+    def test_the_editor_measures_a_text_as_the_excel_does(self):
         more_letters = "".join(chr(code) for start, end in ((0xA1, 0x17F), (0x370, 0x4FF), (0x5D0, 0x66C), (0x900, 0x97F), (0xB80, 0xBFF), (0xE00, 0xE5F), (0x2010, 0x2270)) for code in range(start, end))
         printable = "".join(chr(code) for code in range(32, 127))
-        samples = [[text, font] for font in ("Calibri", "Arial") for text in (*printable, "Pos.\u00a0No", "Gr\u00f6\u00dfe", "e\u0301", "\u6570\u91cf", "\U0001f600", "", *more_letters)]
+        samples = [[text, font, bold] for font in ("Calibri", "Arial") for bold in (False, True) for text in (*printable, "Pos.\u00a0No", "Gr\u00f6\u00dfe", "e\u0301", "\u6570\u91cf", "\U0001f600", "", *more_letters)]
         completed = subprocess.run(
             [shutil.which("node"), "tests/quote_template_editor_harness.cjs"],
             input=json.dumps({"definition": self.standard, "scenarios": [], "textEm": samples}),
             cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
-        for (text, font), width in zip(samples, json.loads(completed.stdout), strict=True):
-            with self.subTest(text=text, font=font):
-                self.assertAlmostEqual(width, sum(quote_template.text_em(character, font, True) for character in text))
+        for (text, font, bold), width in zip(samples, json.loads(completed.stdout), strict=True):
+            with self.subTest(text=text, font=font, bold=bold):
+                self.assertAlmostEqual(width, sum(quote_template.text_em(character, font, bold) for character in text))
 
 
 if __name__ == "__main__":
