@@ -2647,7 +2647,7 @@ class KnownDetailsDraftTest(unittest.TestCase):
              ("8m wide x 9m deep x L-shaped ramp", "(96 sqm) x L-shaped ramp", "8m x 12m x L-shaped ramp")),
             ("8m x 9m + ramp", False, eight_by_nine, ("8m x 9m + ramp", "(96 sqm) + ramp", "8m x 12m + ramp")),
             ("8m x 9m of raised floor", False, eight_by_nine, ("8m x 9m of raised floor", "raised floor", "8m x 12m of raised floor")),
-            ("72sqm of raised floor", False, eight_by_nine, ("sqm of raised floor", "raised floor", "raised floor")),
+            ("72sqm of raised floor", False, eight_by_nine, ("raised floor",) * 3),
             ("8m x 9m A-frame signage wall", False, eight_by_nine,
              ("8m x 9m A-frame signage wall", "A-frame signage wall", "8m x 12m A-frame signage wall")),
             ("synthetic carpet tile / grey loop", True, eight_by_nine, (f"{name}Grey loop",) * 3),
