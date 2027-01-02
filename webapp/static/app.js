@@ -6282,7 +6282,7 @@ class SignInElsewhere {
       sayUnreadReReply();
     }
     // No refresh follows that would say it. Said once that save is in, as it tells that the new quote is saved.
-    sayFilesNotCopied({ afterSave: true });
+    sayFilesNotCopied();
   }
 }
 
@@ -8934,7 +8934,8 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   }
   const version = state.pricingDraftVersion;
   const own = ownQuoteSaves.unanswered();
-  if (!validQuoteDraftVersion(version) && !(version === "create" && own)) return;
+  // Of a new quote whose first save was refused only its lost files are asked about: the server may have them after all.
+  if (!validQuoteDraftVersion(version) && !(version === "create" && (own || draftFileContents.unloaded().length))) return;
   const clean = !ownQuoteSaves.changeIsUnheard() && recoveryCleanDraftVersion() === version;
   const recoveryEpoch = browserRecoveryEpoch;
   const ask = () => getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
@@ -8942,7 +8943,7 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   const isGone = ({ status: answer, data: body }) => answer === 404 && body?.error === "Not found";
   let said = await ask();
   // The first save may be on its way still, from the page this one was a moment ago, and its files are said to be gone below.
-  if (version === "create" && isGone(said) && draftFileContents.unloaded().length) {
+  if (own && version === "create" && isGone(said) && draftFileContents.unloaded().length) {
     await new Promise((resolve) => { window.setTimeout(resolve, draftFileContents.askAgainMs); });
     said = await ask();
   }
@@ -16674,7 +16675,7 @@ function applyOutputIncludedAction(button) {
   delete next.deferred_pricing;
   delete next.display_price;
   next.pricing_authority = buildPricingAuthority("included", next);
-  changeOutputRow(index, recalculateOutputRow(next));
+  changeOutputRow(index, preserveOutputRowIdentity(row, recalculateOutputRow(next)));
   markOutputRowsDirty();
   renderOutputValidationMessages(outputRowsValid(state.outputRows, { messages: true }).errors);
   renderPricingMatches(state.outputRows);
@@ -23368,16 +23369,24 @@ function filesNotCopiedAreSaid() {
   saveSessionState();
 }
 
-// The page opened again, or went on after a new sign-in, before it could say so. afterSave: not before what the page still has
-// to save is in.
-function sayFilesNotCopied({ afterSave = false } = {}) {
+// The page opened again, or went on after a new sign-in, before it could say so. Not before what the page still has to save is
+// in, which on the Dashboard is only a save on its way, and only of the files that the new quote lacks by then.
+function sayFilesNotCopied() {
   const note = filesNotCopied;
-  if (!note) return;
-  const isSaved = () => validQuoteDraftVersion(state.pricingDraftVersion) && safeQuoteSessionId(state.quoteSessionId || "") === note.sessionId;
-  const savesFirst = () => afterSave && !quoteSaveConflict.held() && (appIsBusy() || quoteHasUnsentChange());
+  if (!note || note.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return;
+  const lacking = () => Math.min(note.count, draftFileContents.unloaded().filter((file) => !draftFileContents.heldRecord(file)).length);
+  if (!lacking()) {
+    filesNotCopiedAreSaid();
+    return;
+  }
+  const isSaved = () => validQuoteDraftVersion(state.pricingDraftVersion);
+  const savesFirst = () => !quoteSaveConflict.held()
+    && (appIsBusy() || (state.activeAppView === "quote" ? quoteHasUnsentChange() : Boolean(quoteSessionDraftSavePromise)));
   const saved = isSaved() || savesFirst();
-  showQuoteNotSavedModal((saved ? savedAsNewQuoteWords(note.sessionId) : inNewQuoteWords(note.sessionId)) + filesNotCopiedWords(note.count), saved ? "Saved as a new quote" : undefined, {
-    isTrue: () => filesNotCopied === note && (savesFirst() || saved === isSaved()),
+  const words = () => (saved ? savedAsNewQuoteWords(note.sessionId) : inNewQuoteWords(note.sessionId)) + filesNotCopiedWords(lacking());
+  showQuoteNotSavedModal(words(), saved ? "Saved as a new quote" : undefined, {
+    words,
+    isTrue: () => filesNotCopied === note && lacking() > 0 && (savesFirst() || saved === isSaved()),
     waits: () => !elements.excelGeneratingModal.hidden || savesFirst(),
     anyView: true,
     shown: filesNotCopiedAreSaid,
@@ -29263,7 +29272,8 @@ const waitingQuoteNotice = {
 
   // isTrue: whether the message still holds, for one that is not about a refused save. A refusal ends with the next save
   // that goes through, or when another tab or session changes the quote, and only the latest one waits. waits: whether
-  // the message cannot be shown yet, though no box is open. anyView: it is not about the quote on the screen only. shown:
+  // the message cannot be shown yet, though no box is open. anyView: it is not about the quote on the screen only. words: what
+  // it says by the time it is shown, for one that says the same on every view: it waits on when staff go to another. shown:
   // called once staff see it.
   hold(message, title, { isTrue, waits = () => false, ...more } = {}) {
     const held = quoteSaveConflict.held();
@@ -29283,19 +29293,19 @@ const waitingQuoteNotice = {
   // False when no message here is next.
   show() {
     if (!this.notices.length) return false;
-    const now = Object.entries(this.now());
-    this.notices = this.notices.filter((notice) => notice.isTrue() && now.every(([key, value]) => notice[key] === value));
+    const { sessionId, view } = this.now();
+    this.notices = this.notices.filter((notice) => notice.isTrue() && notice.sessionId === sessionId && (notice.words || notice.view === view));
     const next = this.notices.find((notice) => !notice.waits());
     if (!next) return false;
     // A step that starts as the box closes has its own box, which would take this one's place: it is shown after that.
     if (otherBoxIsOpen() || !elements.excelGeneratingModal.hidden || appIsBusy() || !(next.anyView || quoteSaveConflict.staffAreOnQuote())) return true;
     this.notices = this.notices.filter((notice) => notice !== next);
-    showQuoteNotSavedModal(next.message, next.title, next);
+    showQuoteNotSavedModal(next.words?.() || next.message, next.title, next);
     return true;
   },
 };
 
-// notice: isTrue, waits, anyView and shown, as waitingQuoteNotice keeps them.
+// notice: isTrue, waits, anyView, words and shown, as waitingQuoteNotice keeps them.
 function showQuoteNotSavedModal(message, title = "Quote not saved", notice) {
   // "PDF ready" holds the button that opens the file, so it is not covered either.
   if (otherBoxIsOpen() || state.restorableOverlay === "pdf_ready" || notice?.waits?.()) {

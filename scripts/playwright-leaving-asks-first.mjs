@@ -7,7 +7,7 @@ import path from "node:path";
 import { signIn } from "./internal-password-browser-test.mjs";
 import { AnalysisCases, reply, settled } from "./lib/analysis-cases.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
-import { SyntheticQuoteRun } from "./lib/synthetic-quote-run.mjs";
+import { SyntheticQuoteRun, syntheticPdf } from "./lib/synthetic-quote-run.mjs";
 
 const run = new SyntheticQuoteRun("leaving-asks-first");
 const cases = new AnalysisCases(run, process.argv[3] || "");
@@ -400,12 +400,13 @@ async function firstSaves() {
   const SAVES = "**/api/quote-sessions";
   const QUOTE = "**/api/quote-sessions/quote-*";
   const isSave = (route) => route.request().method() === "POST";
-  // Next on a new quote with a picture, then this page opens again. save: what becomes of the save.
-  const losesPicture = async (page, save) => {
+  // Next on a new quote with a picture, then this page opens again. save: what becomes of the save. more: done before Next.
+  const losesPicture = async (page, save, more = async () => {}) => {
     await newQuote(page);
     await page.evaluate(() => { persistSessionFiles = () => new Promise(() => {}); });
     await upload(page);
     await filesShown(page, 1);
+    await more();
     await page.locator("#knownDetails").fill(DETAILS);
     await page.route(SAVES, (route) => (isSave(route) ? save(route) : route.fallback()));
     const sent = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/quote-sessions"));
@@ -455,6 +456,23 @@ async function firstSaves() {
     await unanswered(page);
     const seen = await opensAgain(page);
     return { ok: quiet(seen, 1), detail: { seen } };
+  }, { expectedStarts: 0 });
+
+  // The server refuses the save for a PDF with too many pages, and the browser lost both files (#390 row 75).
+  await testCase("aRefusedFirstSaveSaysItsFilesAreGone", async (page) => {
+    await losesPicture(page, (route) => route.fallback(), async () => {
+      await page.evaluate(() => { PdfPageCount.of = async () => 0; }); // only the server finds that there are too many
+      await page.locator("#imageInput").setInputFiles({ name: "long.pdf", mimeType: "application/pdf", buffer: syntheticPdf(97) });
+      await filesShown(page, 2);
+    });
+    await page.waitForFunction(() => !quoteSessionDraftSavePromise && !appIsBusy() && !elements.excelGeneratingModal.hidden, null, { timeout: 15000 });
+    const refused = await page.evaluate(() => [state.pricingDraftVersion, ownQuoteSaves.unanswered(), elements.excelGeneratingMessage.textContent]);
+    // No save is on its way, so the server is asked once and the page opens without a wait.
+    let asked = 0;
+    await page.route(QUOTE, (route) => { asked += 1; return route.fallback(); });
+    const seen = await opensAgain(page);
+    return { ok: asked === 1 && refused[0] === "create" && refused[1] === null && /up to 96 pages/.test(refused[2]) && seen.details === DETAILS && seen.files === 0 && seen.said === PICTURE_GONE && seen.marks.join() === "missing,missing",
+      detail: { asked, refused, seen } };
   }, { expectedStarts: 0 });
 
   // The page is loaded again while the save is on its way: the server has the quote a moment after it was asked.

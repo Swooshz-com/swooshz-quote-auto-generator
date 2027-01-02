@@ -34,6 +34,7 @@ CHECKS = {
         'aBoxLeftOpenHoldsTheWindowForFiveMinutes',
         'everyBoxAWindowClosedIsNamedExceptOneTypedAgain',
         'aClosedPriceIsNamedAfterAnotherUnitAndOtherWordsForItsLine',
+        'aClosedPriceIsNotNamedOnceItsLineIsIncluded',
         'aClosedPriceIsNamedAfterTheDeleteQuestion',
         'theOthersAreNamedWhenResetDraftPutBackOneClosedSize',
     ),

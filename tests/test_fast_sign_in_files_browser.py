@@ -14,6 +14,8 @@ class FilesOnTheirWayBrowserTest(BrowserParts, unittest.TestCase):
     test_the_copy_of_a_deleted_quote_says_which_files_it_could_not_take = part("copied")
     test_the_files_a_copy_could_not_take_are_said_after_the_sign_in_ended = part("copiedSignedOut")
     test_they_are_said_in_a_window_that_stayed_open_too = part("copiedStays")
+    test_they_are_said_once_the_new_quote_is_saved_after_a_refresh_or_on_the_dashboard = part("copiedLater")
+    test_files_added_again_meanwhile_are_not_asked_for = part("copiedAddedBack")
     test_pictures_lost_once_are_asked_for_again_and_a_file_added_meanwhile_is_saved = part("lost")
     test_a_quote_in_another_currency_says_its_rate_while_pictures_come_and_an_empty_one_is_held = part("currency")
 

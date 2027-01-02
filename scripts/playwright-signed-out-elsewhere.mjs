@@ -1132,6 +1132,15 @@ async function leftAlone() {
     return { ok: on && closed && read === notKept('"5"') && row.unit === "sets" && row.description === "Synthetic other words", detail: { on, closed, read, row } };
   });
 
+  await testCase("aClosedPriceIsNotNamedOnceItsLineIsIncluded", async (page) => {
+    const { id, other, closed } = await windowThatClosed(page, [price, "5"], [quantity, "3"]);
+    await openCell(page, PRICE);
+    await page.locator("#pricingMatchesBody [data-output-included-action]").click();
+    await signInAt(other);
+    const on = await goesOn(page), read = await readsNext(page), row = await savedRow(page, id);
+    return { ok: on && closed && read === notKept('"3"') && row.price_mode === "Included", detail: { on, closed, read, row } };
+  });
+
   // The message waits behind a box that staff have open as the window goes on, and what they do in that box is saved first.
   await testCase("aClosedPriceIsNamedAfterTheDeleteQuestion", async (page) => {
     const { id, other, closed } = await windowThatClosed(page, [price, "5"]);
