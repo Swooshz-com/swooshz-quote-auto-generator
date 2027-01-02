@@ -3305,9 +3305,18 @@ const PICKED_REFERENCE_GONE_SOURCE = "picked_reference_gone";
 function dropPickedReferenceThatIsGone() {
   if (!state.pricingReferenceSelectionIntent || !state.pricingReferences.length || pickedPricingReference()) return;
   resetPendingPricingReferenceSelection();
+  sayPickedReferenceIsGone();
+}
+
+function sayPickedReferenceIsGone() {
   const next = currentPricingReference() && !pricingReferenceChoiceIsOwed()
     ? ", so the quote stays with the one it had. Pick another there if it should not." : ". Pick another one.";
   renderMessages([withErrorCode(`The pricing reference picked on Upload is no longer there${next}`, "PRICING_REFERENCE_UNAVAILABLE")], "error", { source: PICKED_REFERENCE_GONE_SOURCE });
+}
+
+// Said, and still on the screen: a new sign-in does not take staff away from it.
+function pickedReferenceGoneIsSaid() {
+  return stepMessagePopup.isOpen() && stepMessagePopup.source === PICKED_REFERENCE_GONE_SOURCE;
 }
 
 // The list of pricing references. While a choice is owed it starts with an entry that is none of them, so picking the
@@ -8613,10 +8622,16 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   const whose = own ? OwnQuoteSaves.whose(own, recoveryDraftFingerprint(quoteSessionDraftComparisonKey()), data.page_saves) : "other";
   if (clean || (whose === "saved" && !recoveryWorkIsOpen())) {
     const view = state.activeAppView;
+    // No save holds a pricing reference that Next has not taken: it stays picked over the newer version, with the rate in its box.
+    const picked = untakenPricingReference() ? state.pricingReferenceSelectionIntent : null;
+    const pickedRate = { [state.exchangeRateBoxKey]: elements.quoteExchangeRate.value };
+    const pickWasGone = pickedReferenceGoneIsSaid();
     if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote", openPanel: state.activeSidePanel }) === true) {
       mergeDashboardQuoteSession({ ...session, has_draft_state: true });
       rememberRestoredQuoteSessionBaseline(sessionId);
       state.activeAppView = view;
+      if (pickWasGone) sayPickedReferenceIsGone();
+      if (picked) pickPricingReferenceAgain(picked, pickedRate);
       return;
     }
   }
@@ -13825,6 +13840,19 @@ function keepTypedPricesWithReference() {
     ? normalizeRestoredPricingRow(row, normalizer) : row);
   state.lineItems = state.lineItems.map(goOn(normalizeLineItem));
   state.outputRows = state.outputRows.map(goOn(normalizeOutputRow));
+}
+
+// What staff had picked, over a newer version of the quote. One that version has taken meanwhile is no pick any more.
+function pickPricingReferenceAgain(picked, rate) {
+  state.pricingReferenceSelectionIntent = picked;
+  if (state.quoteViewOnly || !untakenPricingReference()) {
+    resetPendingPricingReferenceSelection();
+    return;
+  }
+  state.leftExchangeRates = { ...state.leftExchangeRates, ...rate };
+  renderProfileOptions();
+  updateSidePanelNav();
+  saveSessionState();
 }
 
 function handleProfileSelectionChange() {
@@ -30043,7 +30071,7 @@ async function boot() {
     }
     const quoteRestored = await setInitialValues();
     if (workspaceView) applyWorkspaceViewState(workspaceView, { quoteRestored });
-    const settled = quoteRestored && !adoptedLegacyCopy && keptQuoteIsSettled();
+    const settled = quoteRestored && !adoptedLegacyCopy && keptQuoteIsSettled() && !pickedReferenceGoneIsSaid();
     // A new sign-in leaves such a quote for the Dashboard, as below.
     if (settled && newSignIn && state.activeAppView === "quote" && keptQuoteIsOnDashboard()) {
       state.activeAppView = "dashboard";
@@ -30097,8 +30125,9 @@ async function boot() {
     // because leaving would discard it. So does a quote this page cannot save:
     // it says so below, so its work is never dropped by Modify later (#209).
     // And so does a copy that was refused just now: leaving would close what says why (#445). A picked pricing reference that
-    // Next has not taken would go too.
-    if (newSignIn && !goesOn && !resumesAnalysis && !quoteSaveConflict.held() && keptQuoteIsOnDashboard() && !untakenPricingReference()) {
+    // Next has not taken would go too, and so would the message that it is gone.
+    if (newSignIn && !goesOn && !resumesAnalysis && !quoteSaveConflict.held() && keptQuoteIsOnDashboard() && !untakenPricingReference()
+      && !pickedReferenceGoneIsSaid()) {
       await returnToDashboard();
     }
   } else {
