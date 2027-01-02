@@ -38,7 +38,7 @@ persistSessionFiles = async () => {}; restoreSessionImages = async () => []; res
 collectRichTextDetails = () => ({}); quoteSessionDraftStateCanSave = () => false; canStartAnalysis = () => false;
 let said = [];
 // The page's own message window, with stand-ins for its boxes. A pricing review is seen there only.
-Object.assign(stepMessagePopup, { popup: { hidden: true, classList: { toggle() {}, remove() {} }, setAttribute() {} }, list: {} });
+Object.assign(stepMessagePopup, { popup: { hidden: true, classList: { toggle() {}, remove() {} }, setAttribute() {} }, list: { removeAttribute() {} } });
 const showMessages = renderMessages;
 renderMessages = (messages, ...how) => { if (how[1]?.source !== "commercial_review") said.push(...messages); showMessages(messages, ...how); };
 const reference = (id) => ({ id, source: "local", label: id, currency: id.slice(4, 7).toUpperCase(), digest_sha256: "sha256:" + id.charCodeAt(4).toString(16).repeat(32), tax: { label: "GST", rate: 0.09 }, items: [] });
