@@ -1179,10 +1179,10 @@ def without_sizes_and_counts(value: str) -> str:
     return HOW_MANY.sub(" ", SIDES_OR_LENGTH.sub(" ", value))
 
 
-def names_only_a_size_or_a_count(value: str) -> bool:
-    """Whether a phrase names nothing: "3m x 3m", "3m wide", "2 nos", "x2" or "". A colour or a code ("USB3") may be that of a part."""
-    sizes = HOW_MANY.sub(" ", value)
-    return not (re.search(r"(?<!\w)[a-z]+-?\d", sizes, re.IGNORECASE) or set(NUMBER_UNIT_AND_SIDE.sub(" ", sizes).casefold().split()) - {"x", "\u00d7"})
+def holds_a_look_or_a_code(likeness: str) -> bool:
+    """Whether what a thing is like (`only_says_what_a_thing_is_like`) is more than sizes and counts: a colour, a shape or a code
+    ("USB3", not "x2"), which may be that of a part."""
+    return bool(re.search(r"(?<!\w)(?!x\d)[a-z]+\d", likeness, re.IGNORECASE) or {*COLOURS, *SHAPES} & set(re.findall(r"\w+", likeness.casefold())))
 
 
 def denies_its_own_item(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
@@ -1229,7 +1229,7 @@ def says_it_is_not_there(text: str, item: dict[str, Any], evidence: CatalogEvide
         if (its_name and not RELATIONS.search(re.split(PHRASE_MARK, before)[-1])  # "Cover for gazebo not included".
                 and only_says_what_a_thing_is_like(" ".join([*parted, last])) and not (
                     # The mark behind a name in brackets is the app's own, also once the brackets are gone: "[ <item> ] - white by others".
-                    parted and not names_only_a_size_or_a_count(last) and not re.match(r"\s*(?:\]\s*|\s)-\s[^,:;()\[\]\-\u2013\u2014]*$", between))
+                    parted and holds_a_look_or_a_code(last) and not re.match(r"\s*(?:\]\s*|\s)-\s[^,:;()\[\]\-\u2013\u2014]*$", between))
                 and not (parted and denied["left_out"] and re.match(r"\s*:\s*\S", text[max(denied.end(), denied.end("like")):]))
                 # "No <item> provided by the hall": so it is for the quote.
                 and not (denied["side"] and re.search(rf"\b(?:{DENIALS})\b", re.split(PHRASE_MARK, before)[-1], re.IGNORECASE))):

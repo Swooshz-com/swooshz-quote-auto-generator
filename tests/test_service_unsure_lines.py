@@ -209,15 +209,15 @@ class ServiceUnsureLinesTest(unittest.TestCase):
         self.assertEqual((row["description"], row["quantity"], row["unit"]), (CARPET, 1, "nos"))
 
     def test_a_range_or_the_pieces_of_a_set_gives_no_amount(self):
-        # #446 rows 95 and 98: the first number in the words was the quantity, 10 m at 120.00 and 3 sets at 300.00.
+        # #446 rows 95 and 98: the first number in the words was the quantity: 4 and 3 nos at 300.00 each.
         storage = self.world.fixture.storage
         reference = storage.pricing_reference_detail(self.reference_id, source="company")
         storage.save_pricing_reference({**reference, "items": [*reference["items"], existing.with_required_pricing_metadata({
             "id": "sofa", "section": "Graphics", "description": "Sofa", "unit_hint": "nos", "internal_cost": 150, "markup_multiplier": 2})]})
-        named = {"range": "straight-wall", "set": "sofa", "joined": "sofa", "plain": "sofa"}
-        words = {"range": "10 m run to 12 m run straight timber wall", "set": "3 pcs sofa set", "joined": "3pcs sofa set", "plain": "2 nos sofa, grey"}
+        named = {"range": "sofa", "set": "sofa", "joined": "sofa", "plain": "sofa"}
+        words = {"range": "4 nos to 6 sofa", "set": "3 pcs sofa set", "joined": "3pcs sofa set", "plain": "2 nos sofa, grey"}
         # Asked again, the AI gives no size, and then another number than the words start with.
-        for sizes in ({}, {words["range"]: (11, "m"), words["set"]: (1, "nos"), words["joined"]: (1, "nos")}):
+        for sizes in ({}, {words["range"]: (5, "nos"), words["set"]: (1, "nos"), words["joined"]: (1, "nos")}):
             with self.subTest(sizes=sizes):
                 reply = canned_reply(PLATFORM, *((line_id, text, None, "") for line_id, text in words.items()))
                 for entry in (*reply["quote_basis_sections"][0]["lines"][1:], *reply["line_items"][1:]):

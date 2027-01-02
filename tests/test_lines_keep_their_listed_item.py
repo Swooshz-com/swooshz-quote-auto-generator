@@ -616,7 +616,7 @@ class ListedLinesTest(ListedLines):
         self.list_items(listed("platform", "Platform", "nos", 65, object_families=["platform"]), listed("ramp", "Ramp to platform", "nos", 85, object_families=["access_slope"]),
                         listed("tv", "TV monitor", "nos", 200, object_families=["screen_unit"]), listed("bracket", "Wall bracket for TV monitor", "nos", 20, object_families=["fixing_kit"]),
                         listed("carpet", f"sqm {CARPET}", "sqm", 9, object_families=["floor_cover"]))
-        waits = {"round": ("Platform (3m x 3m by client)", "platform", 13, "nos"), "comma": ("Platform, 2 nos by client", "platform", 14, "nos"), "size": ("[ Platform ] - 3m x 3m by client", "platform", 11, "nos"), "behind": ("Platform by client 3m x 3m", "platform", 12, "nos"), "client": ("Platform by client", "platform", 2, "nos"), "own": ("Client's own platform", "platform", 3, "nos"), "us": ("[ Platform ] - Not provided by us", "platform", 4, "nos"),
+        waits = {"round": ("Platform (1.2m x 0.5m by client)", "platform", 13, "nos"), "comma": ("Platform, 2 nos. by client", "platform", 14, "nos"), "size": ("[ Platform ] - 3m x 3m by client", "platform", 11, "nos"), "behind": ("Platform by client 3m x 3m", "platform", 12, "nos"), "client": ("Platform by client", "platform", 2, "nos"), "own": ("Client's own platform", "platform", 3, "nos"), "us": ("[ Platform ] - Not provided by us", "platform", 4, "nos"),
                  "brackets": ("Platform {by others}", "platform", 5, "nos"), "no": (f"\u4e0d\u8981 {CARPET}", "carpet", 6, "sqm"), "brings": (f"{CARPET} \u5ba2\u6237\u81ea\u5907", "carpet", 7, "sqm")}
         priced = {"white": ("Platform, white by client", "platform", 15, "nos"), "inches": ('TV monitor 55" + wall bracket 40cm deep', "tv", 8, "nos"), "print": ("Platform, design by client", "platform", 9, "nos"), "for": (f"\u4e3a\u5ba2\u6237\u63d0\u4f9b{CARPET}", "carpet", 10, "sqm")}
         lines = {**waits, **priced}
@@ -1146,6 +1146,23 @@ class LeftOpenTest(unittest.TestCase):
         for words in ("Bar stool \u300ccushion\u300d", "Bar stool {cushion}", "\u00abBar stool\u00bb cushion"):
             with self.subTest(words):
                 self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup["stool"], evidence), ["stool", "cushion"])
+
+    def test_a_size_or_a_count_that_another_side_brings_waits_behind_any_mark(self):
+        """Row 96: round brackets and a comma end as the dash does, also with a decimal, in feet or with a full stop."""
+        lookup = s.pricing_catalog_runtime_lookup({"items": [listed("platform", "Platform", "nos", object_families=["floor_base"]), listed("ramp", "Ramp to platform", "nos", object_families=["access_slope"])]})
+        evidence = quote_engine.CatalogEvidence(list(lookup.values()))
+        for measure in (
+                "3m", "2.5m", "3m x 3m", "3m x 2.5m", "2.5m x 3m", "1.2m x 0.6m", "1.2 x 2.4m", "1.2m x 2.4m", "0.6m x 0.6m", "6m x 4.5m", "1200 x 600", "1200mm x 600mm", "600 x 600 x 900mm", "1m x 1m x 1m", "1m x 0.5m x 1m",
+                "10 ft", "10 ft x 8 ft", "10ft x 8ft", "8 ft x 4 ft", '55"', "55 inch", "1.5m high", "2.4m wide", "1 no.", "2 nos.", "2 nos", "3 pcs.", "3 pcs", "12 sqm", "12 sqm.", "9 m2", "3mx3m", "2.5mx1.2m",
+                "2.44m x 1.22m", "0.9m x 0.9m x 2.1m", "4.5m wide x 2.5m high", "3.6 m x 2.4 m", "12.5 sqm", "60cm x 40.5cm", "10 feet x 10 feet", "6 ft high", "2.5 ft x 5 ft", "10' x 8'", "2 units.", "4 sets.", "1 lot.", "2 nos. 3m x 3m", "3m x 2.4m, 2 nos.",
+                "x2", "2x", "2 nos 1.2m x 0.6m", "2.4m long", "1 pc. 1.5m wide"):
+            for words in (f"Platform - {measure} by client", f"Platform ({measure} by client)", f"Platform, {measure} by client"):
+                with self.subTest(words):
+                    self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup["platform"], evidence), ["platform"])
+        for look in ("white", "White", "round", "USB3", "A4", "P2.5", "2 A4", "white 1.2m x 0.6m", "2 nos. white"):  # It may be that of a part.
+            for words in (f"Platform ({look} by client)", f"Platform, {look} by client"):
+                with self.subTest(words):
+                    self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup["platform"], evidence), [])
 
     def test_a_size_in_any_unit_or_a_code_says_only_what_the_item_is_like(self):
         """Row 91."""
