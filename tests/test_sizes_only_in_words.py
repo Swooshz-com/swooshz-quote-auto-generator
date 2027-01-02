@@ -193,12 +193,12 @@ class TheStepsBeforeTest(unittest.TestCase):
         for words, is_open in (
                 # Row 98: from a number to a higher one of the same things.
                 *((words, True) for words in (
-                    "4 nos to 6 arches", "4 nos up to 6 arches", "4 nos till 6 arches", "4 nos or 6 arches", "4 nos to six arches", "4nos to 6 arches", "4 nos to 6 nos arches", "4 nos to 6 arches per wall", "1 no. to 3 arches",
+                    "4 nos to 6 arches", "4 nos up to 6 arches", "4 nos till 6 arches", "4 nos until 6 arches", "4 nos or 6 arches", "4 nos to six arches", "4nos to 6 arches", "4 nos to 6 nos arches", "4 nos to 6 arches per wall", "1 no. to 3 arches",
                     "4 nos - 6 nos arches", "4 nos \u2013 6 nos arches", "4 nos-6 nos arches", "4 pcs ~ 6 pcs arches", "50 sqm - 60 sqm carpet", "50 sqm to 60 carpet", "10 m run - 12 m run strip", "1 set - 2 sets chairs", "1,000 sqm - 1,200 sqm carpet")),
                 *((words, False) for words in (
                     "4 nos 6m arches", "2 nos 3 x 3m booth", "4 nos, 6 spotlights each", "4 nos arches", "4 nos arches to 6 walls", "4 nos arches - 6 nos spotlights",
                     # The second number is a size, a code, less, of another thing or of a part.
-                    "4 nos to 6m height arch", "4 nos to 6 m height arch", "2 nos - 3m arches", "2 nos to 3 x 3m booth", "2 nos - 4-tier shelves", "2 nos to 13A socket point", "4 nos to 2 walls", "10 nos - 2 nos white", "2 nos - 6 arches",
+                    "4 nos to 6m height arch", "4 nos to 6 m height arch", "2 nos - 3m arches", "2 nos to 3 x 3m booth", "2 nos - 4-tier shelves", "2 nos to 4-tier shelves", "2 nos to 13A socket point", "4 nos to 2 walls", "10 nos - 2 nos white", "2 nos - 6 arches",
                     "2 nos to 40 sqm carpet", "2 sets - 6 pcs chairs", "2 nos - 4 nos spotlights each", "2 nos - 4 pcs spotlights", "2 nos to 5th floor", "2 nos to hall 5", "2 nos to 3m high wall", "10 m run to 12mm strip",
                     "2 nos to 4 nos pack of bolts", "[ Arch ] - 4 nos to 6")),
                 # Row 95: a count of pieces in front of what is called a set.
