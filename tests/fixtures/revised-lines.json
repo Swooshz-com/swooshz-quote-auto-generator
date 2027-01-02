@@ -881,5 +881,32 @@
    ["r24", "podium type b, white", "r24"],
    ["ra1", "paint grade a, white", "ra1"]
   ]
+ },
+ "another size behind a name, and items only mentioned": {
+  "items": [
+   ["poster", "Poster A1", "nos"],
+   ["gazebo", "Gazebo 3m x 3m", "nos"],
+   ["wall", "Partition wall 2.4m height", "nos"],
+   ["socket", "13A power socket", "nos"],
+   ["screen", "LED screen P3", "nos"],
+   ["counter", "Reception counter", "nos"],
+   ["graphic", "Wall graphic", "nos"]
+  ],
+  "lines": [
+   ["poster", "Poster A1, size A0", "ask"],
+   ["poster", "Poster A1, matt", "poster"],
+   ["gazebo", "Gazebo 3m x 3m, extended to 3m x 6m", "ask"],
+   ["gazebo", "Gazebo 3m x 3m, white, 3m x 3m", "gazebo"],
+   ["wall", "Partition wall 2.4m height, 3m high", "ask"],
+   ["wall", "Partition wall 2.4m height, 2.4m high", "wall"],
+   ["socket", "13A power socket, upgraded to 15A", "ask"],
+   ["socket", "13A power socket, white", "socket"],
+   ["screen", "LED screen P3, spare screen P3.9", "ask"],
+   ["graphic", "Fabric matching reception counter", "ask"],
+   ["graphic", "Dismantle reception counter", "ask"],
+   ["graphic", "White reception counter", "counter"],
+   ["graphic", "Reception counter, curved", "counter"],
+   ["counter", "Large reception counter", "counter"]
+  ]
  }
 }
