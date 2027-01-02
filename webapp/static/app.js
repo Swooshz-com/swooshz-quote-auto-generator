@@ -23105,6 +23105,7 @@ class RefusedQuoteSave {
     if (!draftFileContents.listIsOwed()) {
       this.takeBack(files.said);
       this.files = { toSay: "", said: "" };
+      forgetFilesAddedAgain();
     } else if (told) {
       this.files = { toSay: "", said: filesUnreadMessage() };
     } else if (!files.said && draftFileContents.changeIsHeldBack()) {
@@ -23369,12 +23370,22 @@ function filesNotCopiedAreSaid() {
   saveSessionState();
 }
 
+// How many of the noted files the new quote, which is on the page, lacks by now: neither here nor on the server.
+function filesStillNotCopied(note) {
+  return Math.min(note.count, draftFileContents.unloaded().filter((file) => !draftFileContents.heldRecord(file)).length);
+}
+
+// The server has all files that staff added again: no later opening asks for them, also where the browser lost them since.
+function forgetFilesAddedAgain() {
+  if (filesNotCopied?.sessionId === safeQuoteSessionId(state.quoteSessionId || "") && !filesStillNotCopied(filesNotCopied)) filesNotCopiedAreSaid();
+}
+
 // The page opened again, or went on after a new sign-in, before it could say so. Not before what the page still has to save is
 // in, which on the Dashboard is only a save on its way, and only of the files that the new quote lacks by then.
 function sayFilesNotCopied() {
   const note = filesNotCopied;
   if (!note || note.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return;
-  const lacking = () => Math.min(note.count, draftFileContents.unloaded().filter((file) => !draftFileContents.heldRecord(file)).length);
+  const lacking = () => filesStillNotCopied(note);
   if (!lacking()) {
     filesNotCopiedAreSaid();
     return;

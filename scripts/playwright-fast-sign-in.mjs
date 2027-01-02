@@ -913,11 +913,11 @@ async function watchUnavailable(page) {
 }
 
 
-// Three windows with a quote deleted on another computer before its pictures were here, and those pictures.
-async function windowsOfADeletedQuote(checks) {
+// Windows with a quote deleted on another computer before its pictures were here, and those pictures.
+async function windowsOfADeletedQuote(checks, count = 3) {
   const quote = await PicturedQuote.make(checks);
   const windows = [];
-  for (const address of ["203.0.113.71", "203.0.113.72", "203.0.113.73"]) windows.push(await openedWithoutPictures(checks, quote, address));
+  for (const address of ["203.0.113.71", "203.0.113.72", "203.0.113.73", "203.0.113.74"].slice(0, count)) windows.push(await openedWithoutPictures(checks, quote, address));
   await checks.run.api(checks.page, "DELETE", `${LIST}/${quote.id}`);
   const pictures = quote.files.filter((file) => file.file_role === "reference")
     .map((file) => ({ name: file.name, mimeType: file.type, buffer: Buffer.from(file.data_url.split(",")[1], "base64") }));
@@ -1011,6 +1011,18 @@ function failingServer() {
   let fails = true;
   return { works: () => { fails = false; }, atSave: (sent) => (fails ? sent.fulfill({ status: 503, json: { status: "failed", errors: ["Synthetic"] } }) : sent.fallback()) };
 }
+// The browser clears the quotes' files out of its store, as it may when the disk is full, and keeps the rest.
+async function losesStoredFiles(one) {
+  const left = await one.evaluate(async () => {
+    const db = await openSessionFileDb();
+    const changes = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite"), store = changes.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+    store.clear();
+    const count = store.count();
+    await new Promise((resolve, reject) => { changes.oncomplete = resolve; changes.onerror = reject; });
+    return count.result;
+  });
+  if (left !== 0) throw new Error(`the browser still has ${left} files`);
+}
 async function saysItIsNotSaved(one) {
   await comesTrue(one, () => !elements.excelGeneratingModal.hidden && !quoteSessionDraftSavePromise);
   const said = await allSaid(one);
@@ -1044,8 +1056,11 @@ async function copiedLater(checks) {
   await typed.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
   await typed.locator("#basisReviewSurface .basis-quantity-input").fill("3x");
   second.works();
+  // The logo was copied. That the browser loses it too by then is not said to be the other quote's doing.
+  await losesStoredFiles(typed);
   checks.expect(await openedAgain(typed), [["Not saved", 'You were typing "3x" when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.'], await copiedWithoutFiles(typed, both)],
     "what the page opened again says after another message");
+  checks.expect([await typed.evaluate(() => draftFileContents.unloaded().length), await filesOf(checks, both)], [5, []], "a fifth file is not lost");
   await typed.context().close();
 
   const { fresh: leaving } = windows[2];
@@ -1085,7 +1100,7 @@ async function copiedLater(checks) {
 // Staff see the crosses and add the files again before the page could say it: only those still missing are asked for (#429 row 37).
 async function copiedAddedBack(checks) {
   const { run } = checks;
-  const { windows, pictures: lost } = await windowsOfADeletedQuote(checks);
+  const { windows, pictures: lost } = await windowsOfADeletedQuote(checks, 4);
   const all = ["reference", "reference", "reference", "reference", "quote_company_logo"];
   const addsBack = async (one, files) => {
     await run.openPanel(one, "images");
@@ -1094,7 +1109,7 @@ async function copiedAddedBack(checks) {
   };
   const isSaved = (one) => comesTrue(one, () => !appIsBusy() && !quoteHasUnsentChange() && validQuoteDraftVersion(state.pricingDraftVersion));
 
-  for (const [at, files, words] of [[0, lost.slice(1), "1 file could not be copied, because the other quote no longer has it. Add it again. Code: NOT_FOUND."], [1, lost, ""]]) {
+  for (const [at, files, words, later] of [[0, lost.slice(1), "1 file could not be copied, because the other quote no longer has it. Add it again. Code: NOT_FOUND."], [1, lost, "", "quote"], [3, lost, "", "dashboard"]]) {
     const server = failingServer(), { fresh } = windows[at];
     const copy = await signedInBeside(checks, windows[at], server);
     await saysItIsNotSaved(fresh);
@@ -1104,6 +1119,20 @@ async function copiedAddedBack(checks) {
     await fresh.waitForTimeout(500);
     checks.expect([await allSaid(fresh), await filesOf(checks, copy)], [words ? [(await copiedWithoutFiles(fresh, copy)).map((text) => text.replace(NOT_COPIED, words))] : [], all.slice(lost.length - files.length)],
       `what is said once ${files.length} of ${lost.length} files were added again`);
+    // The server holds them all from here on: also a browser that lost them, and a server that does not answer, ask for none.
+    if (later) {
+      if (later === "dashboard") {
+        await fresh.locator("#backToDashboardButton").click();
+        await comesTrue(fresh, () => state.activeAppView === "dashboard" && !appIsBusy());
+      }
+      await losesStoredFiles(fresh);
+      await fresh.route(`**${LIST}/${copy}`, (sent) => (sent.request().method() === "GET" ? sent.abort("connectionreset") : sent.fallback()));
+      await fresh.reload();
+      await opened(fresh);
+      await fresh.waitForTimeout(500);
+      checks.expect([await fresh.evaluate(() => [state.activeAppView, draftFileContents.unloaded().length]), await allSaid(fresh), await filesOf(checks, copy)], [[later, 5], [], all],
+        `what the ${later} says later, once the browser lost the files that were added again`);
+    }
     await fresh.context().close();
   }
 
@@ -1115,6 +1144,12 @@ async function copiedAddedBack(checks) {
   await fresh.reload();
   await opened(fresh);
   checks.expect(await notice(fresh), [], "files added again are asked for after a refresh");
+  // That this quote has all its files says nothing of another one.
+  checks.expect(await fresh.evaluate(() => {
+    filesNotCopied = { count: 2, sessionId: "quote-00000001" };
+    refusedQuoteSave.noteFiles();
+    return [draftFileContents.listIsOwed(), filesNotCopied?.count];
+  }), [false, 2], "the files of another quote are forgotten");
   await fresh.context().close();
 }
 
