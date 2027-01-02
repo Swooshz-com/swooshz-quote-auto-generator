@@ -973,7 +973,9 @@ async function copiedStays(checks) {
   await refused.reload();
   await opened(refused);
   const later = await allSaid(refused);
-  checks.expect(later.filter(([title, words]) => title === "Quote not saved" && words.startsWith("Your work is in a new quote now") && words.endsWith(NOT_COPIED)).length, 1, `the files that a new quote lacks are not said after a refresh (${JSON.stringify(later)})`);
+  const [[, notSaved = ""] = [], [, lacks = ""] = []] = later;
+  checks.expect([later.map(([title]) => title), notSaved.startsWith("Quote could not be saved"), lacks.startsWith("Your work is in a new quote now"), lacks.endsWith(NOT_COPIED)], [["Quote not saved", "Quote not saved"], true, true, true],
+    `after a refresh the page does not say first that the quote is not saved, then which files it lacks (${JSON.stringify(later)})`);
   await refused.context().close();
 
   // A size stood in a box left open, which the window closed to leave, and it still has no room: both are said, one after the other.
