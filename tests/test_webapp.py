@@ -29636,8 +29636,9 @@ const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}
 // A quote too long to save has its own tests (tests.test_long_quotes, tests.test_long_quote_browser, tests.test_long_quote_kept_browser); the quotes here are short.
 const quoteBasisIsTooLong = () => false;
 // Files this page has not loaded (#209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
-const draftFileContentsSource = source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 3)
-  + "const draftFileContents = new DraftFileContents();";
+// Whether a save may be stored is told by the page's own rule.
+const classSource = (name) => source.slice(source.indexOf(`class ${name} {`), source.indexOf("\n}\n", source.indexOf(`class ${name} {`)) + 3);
+const draftFileContentsSource = classSource("OwnQuoteSaves") + classSource("DraftFileContents") + "const draftFileContents = new DraftFileContents();";
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "quoteCommercialReviewText", "newQuoteNotMadeMessage", "blockedAnalysisReason", "showDraftNotSaved", "showDraftRefused", "analysisJobFailureMessage", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
