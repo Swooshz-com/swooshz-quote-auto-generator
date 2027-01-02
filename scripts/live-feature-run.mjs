@@ -126,6 +126,14 @@ export function whatIsLeft({ left, still_there: stillThere = [], not_proved_ours
   ];
 }
 
+const cleanLineFor = (list, { allowLoopbackHttp }) => `node scripts/live-feature-run.mjs clean --run "${path.relative(process.cwd(), path.resolve(list))}"${allowLoopbackHttp ? " --allow-loopback-http" : ""}`;
+
+// The last thing a run or a clean-up says, unless all of the run's is gone. Nothing was made before the list of earlier
+// items was saved. cleanUp: what takeAway() told, or nothing where it did not start.
+function sayIfLeft(print, items, cleanUp, cleanLine) {
+  if (items.before && !cleanUp?.ok) print(`Clean-up is not complete: what run ${items.tag} made is still on the app, or may be. Run this, started as the run was: ${cleanLine}`);
+}
+
 // One run or one clean-up: the browser, the signed-in pages and what is written about them.
 class LiveFeatureRun {
   #logins;
@@ -188,7 +196,6 @@ class LiveFeatureRun {
     const left = cleanUp.left.map((item) => ({ ...item, reason: this.say(item.reason) }));
     const ok = cleanUp.isDone(check);
     for (const line of whatIsLeft({ left, ...check })) this.print(line);
-    if (!ok) this.print("Clean-up is not complete. Run it again with the clean command.");
     return { ok, removed: cleanUp.removed, left, ...check };
   }
 }
@@ -303,9 +310,9 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   const guard = new LiveRunGuard({ baseUrl, ok, items, ai, seats: seatsOf(logins), appHash });
   const result = { schema: "sqag-live-run/v1", tag, host: ok.host, release: ok.release, ok_record: ok.record, run_files_as_in: reviewed, extra_steps: extra.used, db_guard: dbGuard, started_at: new Date().toISOString() };
   // It can be ended at any moment without another word, so the way to clean up is on the screen before anything is made.
-  const cleanLine = `node scripts/live-feature-run.mjs clean --run "${path.relative(process.cwd(), list)}"${options.allowLoopbackHttp ? " --allow-loopback-http" : ""}`;
+  const cleanLine = cleanLineFor(list, options);
   const ifEnded = `If this window is back at its prompt before the run has said how many lines pass, what it made is still on the app. Then run this, started as this run was: ${cleanLine}`;
-  print(`Run ${tag} on ${ok.host}. ${ifEnded}`);
+  print(`Run ${tag} on ${ok.host}. ${ifEnded} If anything is left at its end, the run says so last.`);
   print(`The clean line needs the same sign-ins: ${signInNames.join(", ")}.`);
   if (ledger) print(`Paid AI: US$${ledger.spentUsd} of this OK's US$${ledger.capUsd} is already used.${ledger.closed ? " One cost was not reported, so no more of it may be used." : ""}`);
   if (staffMissing) print(`Staff lines will be NOT RUN: ${staffMissing}.`);
@@ -373,6 +380,7 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   await fs.writeFile(path.join(out, "result.json"), JSON.stringify({ result: passed ? "pass" : "fail", ...result, lines }, null, 2) + "\n");
   await fs.writeFile(path.join(out, "lines.md"), Checklist.table(lines));
   print(`${passed ? "PASS" : "FAIL"}: ${result.counts.pass} lines pass, ${result.counts.part} only in part, ${result.counts.fail} fail, ${result.counts.not_run} not run. See ${path.relative(process.cwd(), path.join(out, "lines.md"))}`);
+  sayIfLeft(print, items, result.clean_up, cleanLine);
   return passed ? 0 : 1;
 }
 
@@ -403,10 +411,11 @@ async function clean(options, { taken, releaseFiles, chromium, ledgers, wait, pr
     let live = null;
     const ai = new RunAi({ ok, ledger, readerOf: (seat) => live?.windows[seat]?.reader, wait });
     const guard = new LiveRunGuard({ baseUrl, ok, items, ai, seats: seatsOf(logins), appHash: null });
+    let done = null;
     live = await start({ guard, chromium, items, ai, out: path.dirname(path.resolve(options.run)), logins, staffMissing, wait, print });
     try {
       for (const seat of Object.keys(logins)) live.windows[seat] = live.windowOf(await live.signIn(seat));
-      const done = await live.takeAway();
+      done = await live.takeAway();
       await fs.writeFile(path.join(live.out, `clean-${Date.now()}.json`), JSON.stringify({ schema: "sqag-live-run-clean/v1", tag: items.tag, host, at: new Date().toISOString(), ...done, ...(ledger ? { ai: ai.summary() } : {}), sent: guard.sent }, null, 2) + "\n");
       print(!done.ok ? "FAIL: something of the run is left, or could not be checked."
         : `PASS: ${done.removed.length} items taken away, ${done.not_seen.length ? `nothing else of the run is there now, but ${done.not_seen.length} may still appear.` : "nothing of the run is left."}`);
@@ -415,6 +424,7 @@ async function clean(options, { taken, releaseFiles, chromium, ledgers, wait, pr
       print(`FAIL: ${live.say(error)}`);
       return 1;
     } finally {
+      sayIfLeft(print, items, done, cleanLineFor(options.run, options));
       await live.browser.close();
     }
   } finally {
