@@ -144,11 +144,11 @@ const parts = {
     await staff.typeInOutput(page, "typed-other-item", "unit_price_override", "33", { saved: false });
     await staff.typeInOutput(page, "typed-own", "unit_price_override", "70");
     const expected = await shown(page);
-    const question = page.locator("#resetDraftConfirmModal");
+    let question = page.locator("#resetDraftConfirmModal");
     // The server's answer on the words typed, which comes before the page can ask.
     const typeWords = async (id, words) => {
-      const answer = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/line-items/listed-item");
-      await staff.typeInOutput(page, id, "description", words, { saved: false });
+      const answer = flow.page.waitForResponse((response) => new URL(response.url()).pathname === "/api/line-items/listed-item");
+      await staff.typeInOutput(flow.page, id, "description", words, { saved: false });
       assert((await answer).status() === 200, "the server did not read the words", (await answer).status());
     };
     const asks = async (name, price, detail) => {
@@ -156,7 +156,7 @@ const parts = {
       same((await question.innerText()).replace(/\s+/g, " ").trim(), `OUTPUT Change this row to the listed item? The new words match "${name}", ${price}. ${detail} No, keep it Yes, change it`, "the question");
     };
     const answer = async (button) => {
-      await page.locator(button).click();
+      await flow.page.locator(button).click();
       await question.waitFor({ state: "hidden", timeout: 5000 });
       await flow.idle();
     };
@@ -180,15 +180,31 @@ const parts = {
     await flow.idle();
     assert(await question.isHidden(), "the page asks again about an item staff said no to");
 
-    // The server gives no price: the row stays as it was before the yes.
-    await typeWords("typed-other-item", "sqm " + HIGH);
-    await asks("sqm " + HIGH, "55.00 SGD per sqm", OVER_TYPED);
-    expected["typed-other-item"] = ["sqm " + HIGH, "33.00", "330.00"];
-    await page.route("**/api/quote-sessions/pricing-selections", (route) => route.fulfill({ status: 429, contentType: "application/json", body: JSON.stringify({ status: "rate_limited", errors: ["Too many requests."] }) }), { times: 1 });
-    await answer(YES);
-    await check("after a yes the server had no price for");
-    same((await lineOf("typed-other-item"))[0], "plat-alu", "a yes without a price changed the item of the line");
-    assert((await page.locator("#pricingReviewMessages").innerText()).includes("Reference price could not be confirmed."), "nothing says that the price was not given");
+    // The server gives no price: the row stays as it was before the yes, and staff read why.
+    const NOT_GIVEN = "Reference price could not be confirmed.";
+    const saysWhy = async (on, why, told, [name, price], detail) => {
+      await asks("sqm " + name, price, detail);
+      await on.page.route("**/api/quote-sessions/pricing-selections", told, { times: 1 });
+      await answer(YES);
+      same((await on.page.locator("#pricingReviewMessages").innerText()).replace(/\s+/g, " ").trim(), why, "what staff read when the price was not given");
+    };
+    const json = (status, body) => (route) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    const noPrice = {
+      [`${NOT_GIVEN} Too many requests in a short time. Wait a minute, then try again. Code: RATE_LIMITED.`]:
+        json(429, { status: "rate_limited", error_code: "RATE_LIMITED", errors: ["Too many requests."] }),
+      [`${NOT_GIVEN} The connection was interrupted. Check your internet connection, then try again. Code: CONNECTION_LOST.`]: (route) => route.abort("failed"),
+      [`${NOT_GIVEN} Review this row before exporting. Code: INTERNAL_ERROR.`]:
+        json(500, { status: "error", error_code: "INTERNAL_ERROR", error_reference: "ERR-0123abcd", errors: ["Failed."] }),
+    };
+    const items = [[HIGH, "55.00 SGD per sqm"], [WOOD, "45.00 SGD per sqm"]];
+    for (const [turn, [why, told]] of Object.entries(noPrice).entries()) {
+      const item = items[turn % 2];
+      await typeWords("typed-other-item", "sqm " + item[0]);
+      await saysWhy(flow, why, told, item, OVER_TYPED);
+      expected["typed-other-item"] = ["sqm " + item[0], "33.00", "330.00"];
+      await check("after a yes the server had no price for");
+      same((await lineOf("typed-other-item"))[0], "plat-alu", "a yes without a price changed the item of the line");
+    }
 
     // Yes: the row is the item, at its price, also when staff were already typing in another row.
     await typeWords("typed-other-item", "sqm " + WOOD + ", by the door");
@@ -243,6 +259,13 @@ const parts = {
     await run.openDashboardQuote(flow.page, id);
     await run.openPanel(flow.page, "output");
     same(await shown(flow.page), expected, "Output in another browser");
+
+    // The quote changed elsewhere: this page can no longer take a price, and says that too.
+    question = flow.page.locator("#resetDraftConfirmModal");
+    await typeWords("detail", "sqm " + HIGH);
+    await saysWhy(flow, "This quote changed in another tab or session. Reopen it to see the latest version, then select the match again. Code: BASIS_STALE. Row 3: Unit price is required.",
+      json(409, { status: "conflict", reason_code: "quote_draft_stale", errors: ["changed"], page_saves_checked: true }), items[0],
+      "Yes gives the row that price. No keeps the new words, and you type the price.");
   },
 
   // A quote in another currency than its price list: a typed price is said in the currency it was typed in. Its company is

@@ -180,8 +180,8 @@ const MAX_REFERENCE_PDF_MIB = 48;
 const FILE_READ_MAX_MS = 60000;
 // How long staff wait for a server that does not answer, before the page says so (#209).
 const SERVER_ANSWER_LIMIT_MS = 60000;
-// The same for a request too large to go at once, such as a copy's first save with its pictures: this long without any of it
-// going up, then without an answer.
+// The same for a request too large to go at once, such as a copy's first save with its pictures, or one that names a stored 3D
+// file, which the server reads and stores again: this long without any of it going up, then without an answer.
 const UPLOAD_ANSWER_LIMIT_MS = 5 * SERVER_ANSWER_LIMIT_MS;
 const MAX_REFERENCE_TOTAL_MIB = 128;
 const MAX_REFERENCE_PDF_PAGES = 96;
@@ -6044,6 +6044,8 @@ class SignInElsewhere {
     state.authenticationRecoveryRequested = false;
     renderMessages([], "", { source: "sign_in" });
     if (logout.quoteIsUnsent()) queueQuoteSessionDraftStateSave();
+    // A box left open may have closed by itself meanwhile, and no refresh follows that would say what stood in it.
+    sayEntryNotKept();
     // The sign-in message stood in the place of the one about an answer of the AI that this page still has to read. It is
     // said each time, also when staff closed the last one's.
     if (unreadDraftJob()) {
@@ -16270,7 +16272,7 @@ class OutputItemQuestion {
         { price_mode: "Priced", pricing_authority: { variant: "historical" } });
       const rows = before.outputRows.map((entry) => (entry === row ? unpriced : entry));
       state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems(rows));
-      const answered = await rowsPricedByServer(rows, rows, new Set([id]), isCurrent, failure);
+      const answered = await rowsPricedByServer(rows, rows, new Set([id]), isCurrent, { failure });
       if (!isCurrent()) return;
       const answer = answered && state.lineItems.find((entry) => HeldOutput.idOf(entry) === id);
       // The row as Confirm gives it, in the section of its item.
@@ -20567,7 +20569,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
     // screen (a typed quantity included) is saved before the selection is sent. So is one whose last save has no
     // answer: the selection needs the version and the row revisions the server has now.
     const saveFailure = {};
-    const saved = await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure, answerLimit });
+    const saved = await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure });
     if (!isSessionCurrent()) return conflict(true);
     if (state.pricingDraftVersion === false) return { ...conflict(), status: saveFailure.failure?.status || 409 };
     if (!saved) {
@@ -21301,7 +21303,7 @@ async function fetchPostJsonResponse(url, payload, options = {}) {
   const sent = { method: "POST", headers, body, ...(leaving && isSmall ? { keepalive: true } : {}) };
   // Only a caller that asks is limited: an import the AI reads, or Confirm, is answered when its work is done.
   if (!options.answerLimit) return fetch(url, sent);
-  return isSmall ? fetchAnswer(url, sent) : uploadAnswer(url, sent);
+  return isSmall && !options.namesStoredFiles ? fetchAnswer(url, sent) : uploadAnswer(url, sent);
 }
 
 
@@ -22339,7 +22341,8 @@ async function saveCurrentQuoteSession(options = {}) {
       const holdsAll = Boolean(payload.draft_files) || !draftFileContents.listIsOwed();
       const holdsNothingNew = holdsAll && !payload.draft_files && Boolean(payloadFingerprint) && recoveryAcknowledgement()?.draft === payloadFingerprint;
       const sending = ownQuoteSaves.send(holdsAll ? payloadFingerprint : "", { change: !holdsNothingNew });
-      result = await postJson("/api/quote-sessions", payload, { persistSession: false, sessionId: requestedContextSessionId, headers: sending.headers, answerLimit: options.answerLimit });
+      result = await postJson("/api/quote-sessions", payload, { persistSession: false, sessionId: requestedContextSessionId, headers: sending.headers,
+        answerLimit: options.answerLimit, namesStoredFiles: payload.draft_files?.some((file) => file.held === true) });
       ownQuoteSaves.answered(sending, result);
     }
     const { ok, data } = result;
@@ -22496,7 +22499,6 @@ async function saveQuoteSessionDraftState(options = {}) {
       draftState,
       draftFiles,
       saveFailure: options.saveFailure,
-      answerLimit: options.answerLimit,
     });
     let session = await send();
     // Refused because the pricing reference changed, with no row priced from it yet: sent once more with the reference as

@@ -2,7 +2,7 @@
 // files sent once. What staff read when the copy's last save fails, when the page is refreshed before the copy is finished,
 // when its company profile is gone, when other work was open, and when the sign-in ends first. The same for Save as a new
 // quote, whose last save fails. Synthetic data, no paid AI.
-import { FinishedQuoteChecks, DETAILS } from "./lib/finished-quote.mjs";
+import { FinishedQuoteChecks, DETAILS, DRAFT } from "./lib/finished-quote.mjs";
 import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
 import { duplicateQuote, assert } from "./lib/synthetic-quote-run.mjs";
 import { signIn } from "./internal-password-browser-test.mjs";
@@ -676,7 +676,7 @@ async function newQuote(checks) {
 
 // The server takes a request and never answers it: the copy, Save as a new quote and Back to Dashboard's delete of an emptied new
 // quote end after their set time, in words, and the page can be used (#209 row 66). A minute for a small request, five for one
-// with much to send. The page's clock is moved on, so nobody waits for them here.
+// with much to send, or that names a stored 3D file. The page's clock is moved on, so nobody waits for them here.
 const MINUTE = 60000;
 const INTERRUPTED = "The connection was interrupted. Check your internet connection, then try again.";
 const UNSURE = "The connection was interrupted, so this page cannot tell whether your last change was saved.";
@@ -699,7 +699,8 @@ const unanswered = async (checks) => {
       if (!isIt(on.request()) || (seen += 1) !== nth) return on.fallback();
       held = on;
       take(on);
-      return reached((on.request().postDataBuffer()?.length || 0) > 60 * 1024 ? 5 * MINUTE : MINUTE);
+      const body = on.request().postDataBuffer();
+      return reached(body && (body.length > 60 * 1024 || body.includes('"held":true')) ? 5 * MINUTE : MINUTE);
     };
     await page.route(route, handler);
     return { limit, goOn: () => held.continue(), end: () => page.unroute(route, handler) };
@@ -810,6 +811,45 @@ async function neverAnswered(checks) {
   await checkFinished(checks, (await onPage(page)).quote, source.prices, "a slow line");
 }
 
+// A copy names its source's 3D file, which the server then reads, checks and stores, up to 128 MiB of it: a small request with
+// much to do gets the five minutes too.
+async function namesItsDesign(checks) {
+  const { page, run, flow } = checks;
+  const design = { name: "Booth design.blend", mimeType: "application/octet-stream", buffer: Buffer.concat([Buffer.from("BLENDER-v402RENDH"), Buffer.alloc(300 * 1024, 7)]) };
+  await run.buildToBasis(page, { references: [design], atUpload: () => page.locator("#fileList [data-remove-image]").first().click() });
+  await run.tickOpenLines(page);
+  // Left before Quote Company, so no logo makes the save a large one.
+  await run.confirm(page, { goOn: false });
+  await idle(checks);
+  const id = await flow.quoteId();
+  await flow.toDashboard();
+  await nextAddress(checks);
+  const { hold, ends } = await unanswered(checks);
+  const sent = [];
+  page.on("request", (request) => {
+    if (!isPost(request) || new URL(request.url()).pathname !== "/api/quote-sessions") return;
+    sent.push([request.postDataBuffer().length < 60 * 1024, request.postDataJSON().draft_files?.map((file) => [file.name, file.data_url, file.held])]);
+  });
+  const atFirst = await ends("a copy with a 3D file at its first save", () => pressDuplicate(page, id), SAVES, isPost);
+  checks.expect(sent, [[true, [["Booth design.blend", "", true]]]], "the copy's first save is no small one that names the 3D file");
+  if (atFirst) checks.expect(atFirst.error.startsWith(UNSURE), true, `a copy with a 3D file at its first save (${atFirst.error})`);
+  await leave(checks);
+  await flow.refresh();
+
+  // A slow server that is still at it after four minutes: the copy gets its file and its prices.
+  const first = await hold(SAVES, isPost);
+  await pressDuplicate(page, id);
+  await first.limit;
+  await page.clock.fastForward(4 * MINUTE);
+  await page.waitForTimeout(300);
+  await first.goOn().catch(() => {});
+  await settled(checks);
+  await first.end();
+  const copy = await checks.quote((await onPage(page)).quote || id);
+  checks.expect([!copy || copy.session_id === id, copy?.draft_files.map((file) => file.name), catalogue(copy?.draft_state.outputRows || [])],
+    [false, ["Booth design.blend"], catalogue((await checks.quote(id)).draft_state.outputRows)], "a slow server: the copy lacks its 3D file or its prices");
+}
+
 // Save as a new quote, and Back to Dashboard on an emptied new quote.
 async function neverAnsweredElsewhere(checks) {
   const { page, run, flow } = checks;
@@ -867,4 +907,7 @@ async function neverAnsweredElsewhere(checks) {
   await hung.end();
 }
 
-await new FinishedQuoteChecks("copy-opens").runPart({ opened, unsaved, refreshed, overtaken, signedOut, notResumed, heldBack, newQuote, neverAnswered, neverAnsweredElsewhere, beside });
+// What the stand-in 3D helper reads in the .blend of namesItsDesign.
+const DESIGN = { size: [6, 6, 2.55], parts: [["comp__1__floor", [0, 0, 0], [6, 6, 0.05]], ["comp__2__back_wall", [0, 5.9, 0.05], [6, 6, 2.55]]] };
+await new FinishedQuoteChecks("copy-opens").runPart({ opened, unsaved, refreshed, overtaken, signedOut, notResumed, heldBack, newQuote, neverAnswered, namesItsDesign, neverAnsweredElsewhere, beside },
+  { ...DRAFT, design: DESIGN });

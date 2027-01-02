@@ -959,7 +959,8 @@ async function asksAgain() {
 }
 
 // Row 130. Windows that could not leave at first, each with a box opened afterwards and left open: five minutes after the last
-// key or press each one leaves. What stood in the box never becomes the quote's: staff read it. Only a description keeps its words.
+// key, press or input each one leaves. What stood in the box never becomes the quote's: staff read it. Only a description keeps
+// its words. One without room for its copy stays, and once the same person signs in elsewhere it goes on and says it at once.
 async function leftAlone() {
   await testCase("aBoxLeftOpenHoldsTheWindowForFiveMinutes", async (page) => {
     const WORDS = "sqm synthetic carpet tile, typed while signed out";
@@ -990,8 +991,10 @@ async function leftAlone() {
       return [row.description, row.quantity, row.unit, row.effective_unit_price, line.quantity, quoteDetails.currency].map(String);
     };
     const before = await quote();
+    // Somebody is there: a key, a press alone, or input without either, as dictation and the mouse's Paste give. Every half minute.
+    const touches = { typing: (box) => box.press("End"), pressing: (box) => box.click(), pasting: (box) => box.fill("5") };
     const windows = {};
-    await Promise.all([...Object.keys(boxes), "typing"].map(async (name) => {
+    await Promise.all([...Object.keys(boxes), ...Object.keys(touches), "noRoom"].map(async (name) => {
       const at = windows[name] = await LogoutPage.otherWindow(run, page);
       await run.openDashboardQuote(at, id);
       await settled(at);
@@ -1011,12 +1014,13 @@ async function leftAlone() {
       const [opens, words] = boxes[name] || boxes.price;
       open[name] = await opens(at);
       if (words !== null) await open[name].fill(words);
+      if (name === "noRoom") await noRoomForTheCopy(at);
       await at.evaluate(() => window.signOutIsDone());
     }));
-    // Each window asks again every 30 seconds. In one of them somebody presses a key now and then.
+    // Each window asks again every 30 seconds.
     const wait = async (minutes) => {
       for (let half = 0; half < minutes * 2; half += 1) {
-        await open.typing.press("End").catch(() => {});
+        await Promise.all(Object.entries(touches).map(([name, touch]) => touch(open[name]).catch(() => {})));
         await other.context().clock.fastForward(30000);
         await other.waitForTimeout(400);
       }
@@ -1025,26 +1029,33 @@ async function leftAlone() {
     await wait(4);
     const stay = here();
     await wait(2);
-    await Promise.all(Object.entries(windows).filter(([name]) => name !== "typing").map(([, at]) => at.waitForURL((url) => url.pathname === "/signed-out", { timeout: 5000 }).catch(() => {})));
-    const stayOn = here(), typing = await open.typing.inputValue().catch(() => "gone");
-    await windows.typing.close();
-    if (stayOn.join() !== "typing") return { ok: false, detail: { stay, stayOn, typing } };
+    await Promise.all(Object.keys(boxes).map((name) => windows[name].waitForURL((url) => url.pathname === "/signed-out", { timeout: 5000 }).catch(() => {})));
+    const stayOn = here(), typed = await Promise.all(Object.keys(touches).map((name) => open[name].inputValue({ timeout: 2000 }).catch(() => "gone")));
+    await Promise.all(Object.keys(touches).map((name) => windows[name].close()));
+    if (stayOn.sort().join() !== [...Object.keys(touches), "noRoom"].sort().join()) return { ok: false, detail: { stay, stayOn, typed } };
+    const message = (at) => at.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent));
+    const unsaid = [await open.noRoom.count(), await message(windows.noRoom)];
     const wrong = [];
     const signsInAgain = async (name) => {
       const at = windows[name], words = boxes[name][2];
       await at.goto(run.server.baseUrl);
       await LogoutPage.booted(at);
       await settled(at);
-      const message = await at.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent));
-      if (!(words ? message.startsWith(`You were typing "${words}"`) : !message)) wrong.push([name, message]);
+      const read = await message(at);
+      if (!(words ? read.startsWith(`You were typing "${words}"`) : !read)) wrong.push([name, read]);
     };
     await signInAt(other);
+    const on = await goesOn(windows.noRoom);
+    await windows.noRoom.waitForTimeout(300);
+    const saidAtOnce = await message(windows.noRoom);
+    await windows.noRoom.close();
     await Promise.all(Object.keys(boxes).filter((name) => name !== "description").map(signsInAgain));
     const after = await quote();
     await signsInAgain("description");
     const described = (await quote()).slice(0, 3);
-    return { ok: stay.length === Object.keys(windows).length && typing === "5" && !wrong.length && after.join() === before.join() && described.join() === [WORDS, ...before.slice(1, 3)].join(),
-      detail: { before, after, described, stay, stayOn, typing, wrong } };
+    return { ok: stay.length === Object.keys(windows).length && typed.join() === "5,5,5" && !wrong.length && unsaid.join() === "0," && on
+      && saidAtOnce === 'You were typing "5" when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.' && after.join() === before.join() && described.join() === [WORDS, ...before.slice(1, 3)].join(),
+      detail: { before, after, described, stay, stayOn, typed, wrong, unsaid, on, saidAtOnce } };
   });
 }
 
