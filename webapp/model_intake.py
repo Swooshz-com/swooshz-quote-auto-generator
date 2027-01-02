@@ -1188,6 +1188,7 @@ def _number(value):
     return float(value) if _finite(value) else None
 
 
+MAX_CHECKS = 100
 _AREA_UNITS = frozenset({"sqm", "sq m", "m2", "m\u00b2"})
 _LENGTH_UNITS = {"m": 1.0, "lm": 1.0, "rm": 1.0, "metre": 1.0, "metres": 1.0, "meter": 1.0, "meters": 1.0,
                  "linear m": 1.0, "m run": 1.0, "m. run": 1.0, "m length": 1.0, "m. length": 1.0, "cm": 0.01, "mm": 0.001}
@@ -1245,21 +1246,23 @@ def measures_booth_as(payload, width, depth) -> bool:
     return booth is not None and None not in (width, depth) and _same_footprint(width, depth, booth)
 
 
+def check_booth_size(project, evidence: DesignEvidence) -> list[str]:
+    """A plain note when this booth size, the one the draft ends with, is not the one the design model measures."""
+    booth, project = _measured_booth(evidence), project if isinstance(project, dict) else {}
+    if booth is None:
+        return []
+    width, depth = _number(project.get("booth_width")), _number(project.get("booth_depth"))
+    area = _number(project.get("booth_area_sqm"))
+    if width is not None and depth is not None:
+        same = _same_footprint(width, depth, booth)
+    else:
+        same = area is not None and _close(area, booth.width * booth.depth)
+    return [] if same else [f"The Quote Basis booth size differs from the design model's {booth.width} m x {booth.depth} m."]
+
+
 def check_basis(ai_basis, evidence: DesignEvidence) -> list[str]:
-    """Plain notes where the AI's Quote Basis disagrees with the design model's measured facts."""
+    """Plain notes where the lines of the AI's Quote Basis disagree with the design model's measured facts."""
     notes = []
-    project = ai_basis.get("project") if isinstance(ai_basis, dict) and isinstance(ai_basis.get("project"), dict) else {}
-    booth = _measured_booth(evidence)
-    if booth is not None:
-        width, depth = _number(project.get("booth_width")), _number(project.get("booth_depth"))
-        area = _number(project.get("booth_area_sqm"))
-        if width is not None and depth is not None:
-            same = _same_footprint(width, depth, booth)
-        else:
-            same = area is not None and _close(area, booth.width * booth.depth)
-        if not same:
-            notes.append(f"The Quote Basis booth size differs from the design model's "
-                         f"{booth.width} m x {booth.depth} m.")
     by_id = {part.id: part for part in evidence.parts}
     used = set()
     sections = ai_basis.get("quote_basis_sections") if isinstance(ai_basis, dict) else None
@@ -1290,7 +1293,7 @@ def check_basis(ai_basis, evidence: DesignEvidence) -> list[str]:
         if part.id not in used:
             name = f"{part.type}, {part.label}" if part.label else part.type
             notes.append(f"Part {part.id} ({name}) from the design model is not in the Quote Basis.")
-    return notes[:100]
+    return notes[:MAX_CHECKS]
 
 
 def _parts_of_lines(raw_reply, line_id):
@@ -1317,7 +1320,8 @@ def with_basis_checks(normalized, raw_reply, payload, line_id=lambda line: line.
 
 
 def with_design_checks(result, payload, ai_basis):
-    """The draft result with design-model checks added; unchanged when no evidence is attached."""
+    """The draft result with design-model checks added; unchanged when no evidence is attached. The booth's size is the result's
+    own: the server may have settled another than the AI's first answer."""
     evidence = evidence_of(payload)
     if evidence is None or not isinstance(result, dict):
         return result
@@ -1325,6 +1329,7 @@ def with_design_checks(result, payload, ai_basis):
     if not isinstance(checks, tuple):
         raise ValueError("Design model checks are missing from the AI reply.")
     result = {key: value for key, value in result.items() if key not in (CHECKS_KEY, PARTS_OF_LINES_KEY)}
+    checks = [*check_booth_size(result.get("project"), evidence), *checks][:MAX_CHECKS]
     result["design_model_checks"] = [{"id": f"model-check-{n}", "text": text} for n, text in enumerate(checks, 1)]
     return result
 

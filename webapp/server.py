@@ -743,6 +743,7 @@ ALLOWED_LOG_EVENTS = {
     "client_error",
     "deepseek_basis_chat_model_retry",
     "design_file_read",
+    "design_readings_dropped",
     "draft_blocked",
     "draft_failed",
     "draft_worker_failed",
@@ -1809,6 +1810,8 @@ def log_meaning(event: str, details: dict[str, Any], context: str) -> str:
         meaning = "A Re message was refused before any AI call or spend. details.rule names the rule: selected_line_missing, message_empty, message_too_long, selected_line_stale, or for a reply to the AI's question continuation_missing (unknown, foreign or other quote), continuation_row_changed, continuation_expired or continuation_limit."
     elif event == "design_file_read":
         meaning = "The 3D file of a quote was read for its analysis. details.how: converted (the 3D converter worked on it), kept (its earlier answer was used), read (no converter needed) or refused, with details.code, details.cause and the reference staff saw."
+    elif event == "design_readings_dropped":
+        meaning = "A quote was saved, but its files could not be read again to see which 3D file it still holds, so what was read of its 3D files is no longer kept. The save stands and the next analysis reads the file again. details.cause names the error."
     elif event == "draft_blocked":
         meaning = "AI draft analysis was blocked before provider calls, usually because images or required quote details were missing."
     elif event in {
@@ -19432,10 +19435,18 @@ def quote_workspace_id(storage: LocalSqagStorage | DatabaseSqagStorage) -> str:
 
 
 def with_readings_of_held_files(storage: LocalSqagStorage | DatabaseSqagStorage, saved: dict[str, Any]) -> dict[str, Any]:
-    """The answer of a save, once nothing read of a 3D file is kept that this save took off the quote."""
+    """The answer of a save, once nothing read of a 3D file is kept that this save took off the quote.
+
+    The save is stored by now, so nothing here changes its answer: when the quote's files cannot be read, all that was read of
+    them is dropped, and the next analysis reads its file again."""
     workspace, quote = quote_workspace_id(storage), safe_quote_session_id((saved or {}).get("session_id"), "")
     if quote and MODEL_READINGS.uses(workspace, quote):
-        MODEL_READINGS.forget(workspace, quote, storage.quote_session_file_checksums(quote))
+        try:
+            still_held = storage.quote_session_file_checksums(quote)
+        except Exception as exc:  # whatever it is, the save stands
+            still_held = frozenset()
+            write_local_log("design_readings_dropped", {"cause": type(exc).__name__})
+        MODEL_READINGS.forget(workspace, quote, still_held)
     return saved
 
 
@@ -22169,14 +22180,18 @@ def checked_inline_file(record: dict[str, Any]) -> dict[str, Any]:
 
 class SentDesign:
     """The bytes of a 3D file a page sent with its analysis, for the one reading that takes them: an analysis runs for minutes
-    after that and must not hold them."""
+    after that and must not hold them, also when nobody needed them."""
 
     def __init__(self, content: bytes) -> None:
         self._content = content
 
     def take(self) -> bytes:
-        content, self._content = self._content, b""
+        content = self._content
+        self.let_go()
         return content
+
+    def let_go(self) -> None:
+        self._content = b""
 
 
 class HeldDesignFiles:
@@ -38619,6 +38634,9 @@ def payload_with_design_read(
         error_reference = new_error_reference()
         log("refused", code=refused.code, cause=refused.cause or "", error_reference=error_reference)
         return payload, failed_result_payload(error_reference, exception=refused)
+    finally:
+        if isinstance(sent, SentDesign):
+            sent.let_go()
     log(reading.how)
     room = MAX_DRAFT_SOURCE_BYTES - sum(data_url_byte_count(image["data_url"]) for image in payload["images"] if has_contents(image))
     return model_intake.apply_design_evidence(payload, reading.evidence, max_images=MAX_REFERENCE_IMAGES, max_bytes=max(room, 0)), None

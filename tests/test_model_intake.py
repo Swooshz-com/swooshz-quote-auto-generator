@@ -198,9 +198,18 @@ class UpAxisTest(unittest.TestCase):
         self.assertFalse(facts["sizes_trusted"])
         self.assertIn("When sizes_trusted is false", intake.prompt_rule({intake.EVIDENCE_KEY: evidence}))
         # With unconfirmed sizes the checks compare no sizes, only which parts are covered.
-        reply = {"project": {"booth_width": 6, "booth_depth": 6}, "quote_basis_sections": [{"lines": [
-            {"id": "floor", "quantity": 0.6, "unit": "sqm", "model_part_ids": ["P1"]}]}]}
-        self.assertFalse([n for n in intake.check_basis(reply, evidence) if "quantity" in n or "booth size" in n])
+        reply = {"quote_basis_sections": [{"lines": [{"id": "floor", "quantity": 0.6, "unit": "sqm", "model_part_ids": ["P1"]}]}]}
+        self.assertFalse([n for n in intake.check_basis(reply, evidence) if "quantity" in n])
+        self.assertEqual(intake.check_booth_size({"booth_width": 9, "booth_depth": 5}, evidence), [])
+
+    def test_the_booth_size_is_compared_either_way_round_or_by_its_area(self):
+        evidence = intake.read_design(full_package(), name="design.zip")  # 6 x 6 m
+        differs = ["The Quote Basis booth size differs from the design model's 6 m x 6 m."]
+        for project, notes in (({"booth_width": 6, "booth_depth": 6}, []), ({"booth_width": 9, "booth_depth": 6}, differs),
+                               ({"booth_width": None, "booth_depth": None, "booth_area_sqm": 36}, []),
+                               ({"booth_width": None, "booth_depth": None, "booth_area_sqm": 54}, differs), ({}, differs), (None, differs)):
+            with self.subTest(project=project):
+                self.assertEqual(intake.check_booth_size(project, evidence), notes)
 
 
 class FollowUpTest(unittest.TestCase):

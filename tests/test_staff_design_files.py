@@ -829,14 +829,16 @@ class StaffDesignReadingTest(QuoteWithDesign):
                  "facts": {"units": {"known": True, "scale_to_metres": 1.0}, "size": [10.0, 6.0, 0.1], "notes": []}}
         silent = {"booth_width": None, "booth_depth": None}
         cases = [
-            # name, the 3D file, what the helper measures of it, the AI's own booth size, the quote's size and its source, is it missing
-            ("the file's own", named("blend"), None, {"booth_width": 6, "booth_depth": 6}, ("6m x 6m", "analysis"), False),
-            ("the AI gives none", named("blend"), None, silent, ("6m x 6m", "analysis"), False),
-            ("another size than the file's", named("blend"), wider, silent, ("6m x 6m", "default"), False),
-            ("the file has no unit", named("blend"), {"facts": {"units": {"known": False}, "size": [6.0, 6.0, 3.0], "notes": []}}, silent, ("6m x 6m", "default"), True),
-            ("pictures alone", None, None, {"booth_width": 6, "booth_depth": 6}, ("6m x 6m", "default"), True),
+            # name, the 3D file, what the helper measures of it, the AI's own booth size, the quote's size and its source, is it missing,
+            # the size the file is said to differ by
+            ("the file's own", named("blend"), None, {"booth_width": 6, "booth_depth": 6}, ("6m x 6m", "analysis"), False, None),
+            ("the AI gives none", named("blend"), None, silent, ("6m x 6m", "analysis"), False, None),
+            ("another size than the file's", named("blend"), wider, silent, ("6m x 6m", "default"), False, "10 m x 6 m"),
+            ("the AI's size is not the file's", named("blend"), None, {"booth_width": 9, "booth_depth": 6}, ("9m x 6m", "analysis"), False, "6 m x 6 m"),
+            ("the file has no unit", named("blend"), {"facts": {"units": {"known": False}, "size": [6.0, 6.0, 3.0], "notes": []}}, silent, ("6m x 6m", "default"), True, None),
+            ("pictures alone", None, None, {"booth_width": 6, "booth_depth": 6}, ("6m x 6m", "default"), True, None),
         ]
-        for name, design, measured, said, size, is_missing in cases:
+        for name, design, measured, said, size, is_missing, differs_from in cases:
             with self.subTest(name):
                 self.set_up_helper(Helper(body=converted(**(measured or {}))))
                 result, _ai = self.drafted([picture(), *([design] if design else [])], reply(line("floor", 36, "sqm", "P1"), project=said),
@@ -844,6 +846,9 @@ class StaffDesignReadingTest(QuoteWithDesign):
                 self.assertEqual((result["project"]["booth_size"], result["project"]["dimension_source"]), size)
                 self.assertEqual((missing in json.dumps(result["quote_basis"]), missing in json.dumps(result["quote_basis_sections"])),
                                  (is_missing, is_missing))
+                # The server's own note goes by the size the draft ends with, not by the AI's first answer (PR 861 G2 L4).
+                self.assertEqual([check["text"] for check in result.get("design_model_checks", []) if "booth size" in check["text"]],
+                                 [f"The Quote Basis booth size differs from the design model's {differs_from}."] if differs_from else [])
 
     def test_a_file_sent_with_the_request_is_read_and_its_text_never_waits(self):
         self.save_files([picture(), logo()])
@@ -856,6 +861,22 @@ class StaffDesignReadingTest(QuoteWithDesign):
         job, ai = self.work()
         self.assertEqual((job["status"], len(ai.bodies), len(self.helper.calls)), ("completed", 1, 1))
         self.assertEqual(design["_design_contents"].take(), b"", "the analysis that follows does not hold them")
+
+    def test_the_contents_sent_with_the_request_are_let_go_before_the_ai_however_the_file_was_read(self):
+        """Before: with a kept reading nobody took them, so up to 128 MiB waited for the AI's answer."""
+        self.save_files([picture(), model("blend"), logo()])
+        real, held = s.draft_quote_basis, []
+        for how in ("converted", "kept", "refused"):
+            with self.subTest(how):
+                if how == "refused":  # before its contents are read: no place is free
+                    self.set_up_helper(Helper(), places=0)
+                self.assertEqual(self.start("draft", [picture(), model("blend")])[0], 202)
+                contents = s.design_entries(self.handed[0][2])[0]["_design_contents"]
+                self.assertEqual(len(contents._content), len(FILES["blend"][0]))
+                held.clear()
+                with mock.patch.object(s, "draft_quote_basis", side_effect=lambda payload, **given: held.append(len(contents._content)) or real(payload, **given)):
+                    self.work()
+                self.assertEqual((self.read_log()["how"], held, len(contents._content)), (how, [] if how == "refused" else [0], 0))
 
     def test_no_contents_of_a_named_file_wait_with_the_job(self):
         _status, _answer, payload = self.start("draft", [picture(), named("blend")])
@@ -1072,6 +1093,57 @@ class StaffDesignReadingTest(QuoteWithDesign):
                 self.assertGreater(readings.size_bytes, 0, "a save that keeps the file keeps what was read of it")
                 change()
                 self.assertEqual(readings.size_bytes, 0)
+
+    def test_a_stored_save_says_so_also_when_its_files_cannot_be_read_again(self):
+        """Before: 503, and the next try was told that the quote changed in another tab."""
+        self.save_files([model("blend"), logo()])
+        self.drafted([named("blend")])
+        self.log.reset_mock()
+        with mock.patch.object(s.DatabaseSqagStorage, "quote_session_file_checksums", side_effect=s.SavedReferenceFiles._unreadable()):
+            self.save_files([model("blend"), picture(), logo()])
+        held = self.quote.call("GET", f"{SAVE}/{self.quote.session}")["quote_session"]["draft_files"]
+        self.assertEqual([file["session_file_key"] for file in held], ["model-1", "render-1", "logo-1"])
+        self.assertEqual([call.args for call in self.log.call_args_list], [("design_readings_dropped", {"cause": "SqagStorageAccessError"})])
+        self.assertTrue(s.is_loggable_event("design_readings_dropped"))
+        self.assertEqual(s.MODEL_READINGS.size_bytes, 0, "what the quote may no longer hold is not kept")
+        self.drafted([named("blend")])
+        self.assertEqual(self.read_log()["how"], "converted")
+
+    def test_a_copy_that_waits_goes_on_with_its_own_file_when_the_first_quote_lost_it(self):
+        self.save_files([model("blend"), logo()])
+        copied = {**copy.deepcopy(self.quote.saved), "session_id": "quote-one-list-copy"}
+        self.quote.call("POST", SAVE, {**copied, "copied_from_session_id": self.quote.session, "draft_files": [named("blend"), logo()],
+                                       "expected_draft_version": ""})
+        jobs = []
+        for changes in ({}, {"quote_session": copied}):
+            self.assertEqual(self.start("draft", [named("blend")], **changes)[0], 202)
+            jobs.append(self.handed[0])
+        self.save_files([logo()])
+        loading, waiting, go_on, real = threading.Event(), threading.Event(), threading.Event(), s.SavedReferenceFiles.design_bytes
+        sign = s.reading_design_stage
+
+        def slow(files, *given):
+            loading.set()
+            go_on.wait(20)
+            return real(files, *given)
+
+        def shown(job_id):
+            waiting.set()
+            return sign(job_id)
+        with (mock.patch.object(s.urllib.request, "urlopen", side_effect=SentToTheAi(reply())),
+              mock.patch.object(s.SavedReferenceFiles, "design_bytes", slow), mock.patch.object(s, "reading_design_stage", shown)):
+            threads = [threading.Thread(target=self.worker, args=job) for job in jobs]
+            try:
+                for thread, reached in zip(threads, (loading, waiting)):
+                    thread.start()
+                    self.assertTrue(reached.wait(20))
+            finally:
+                go_on.set()
+                for thread in threads:
+                    thread.join(20)
+        lost, kept = (self.quote.call("GET", f"{JOBS}/{job[1]}") for job in jobs)
+        self.assertEqual((lost["status"], lost["result"]["limit_message"]), ("failed", model_intake.IntakeRefused("staff_model_not_held").message))
+        self.assertEqual((kept["status"], len(self.helper.calls)), ("completed", 1))
 
     def test_a_fourth_file_is_told_busy_before_its_bytes_are_read(self):
         self.set_up_helper(Helper(), places=1)

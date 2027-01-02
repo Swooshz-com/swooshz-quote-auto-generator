@@ -154,7 +154,8 @@ export function linesSoFar(logs) {
 
 // Stops a run's process the moment "reached" says so, and also when the wait for it fails or takes longer than limitMs: a
 // run left going would change what the next test looks at. A test's own time limit stops no run, so limitMs is shorter.
-export async function stopWhen(child, reached, limitMs) {
+// stop: how it is stopped at that moment, where that is not at once.
+export async function stopWhen(child, reached, limitMs, stop = null) {
   assert.ok(limitMs > 0, "the wait for a run needs a limit");
   const ended = once(child, "exit");
   const until = performance.now() + limitMs;
@@ -163,6 +164,10 @@ export async function stopWhen(child, reached, limitMs) {
       assert.ok(performance.now() < until, `the moment to stop the run was not reached in ${limitMs / 1000} s`);
       assert.deepEqual([child.exitCode, child.signalCode], [null, null], "the run ended before it could be stopped");
       await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    if (stop) {
+      stop();
+      await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, limitMs).unref())]);
     }
   } finally {
     child.kill("SIGKILL");
