@@ -354,6 +354,29 @@ async function quoteTemplates() {
       check(`templateDefaultNotTaken:${name}`, answered === 1 && text.startsWith("Not changed."), { answered, text });
     });
   }
+  // The server changed the default and its answer was lost, or the app answered with its own failure: the list says what is true.
+  const makeDefault = async (answer, id) => {
+    const answered = await answering("POST", answer, () => page.evaluate((templateId) => quoteTemplatesSettings.setDefault(templateId), id));
+    return { answered, text: await banner(), focused: await page.evaluate((templateId) => document.activeElement.id === `qtMore-${templateId}`, id) };
+  };
+  const failedAfterAll = async (route) => { await route.fetch(); return json(503, { status: "failed", error: "Synthetic failure", error_reference: "ERR-0000ABCD" })(route); };
+  for (const [name, answer] of Object.entries({ ...DONE_BUT_LOST, appFailure: failedAfterAll })) {
+    await scenarioStep(`templateDefaultAnswerLost:${name}`, async () => {
+      await page.evaluate(() => quoteTemplatesSettings.setDefault("standard"));
+      await listReady();
+      const seen = await makeDefault(answer, await keptId());
+      check(`templateDefaultAnswerLost:${name}`, seen.answered === 1 && seen.focused && seen.text.startsWith("Default changed.") && seen.text.includes(`"${KEPT}" is now the workspace default.`), seen);
+    });
+  }
+  await scenarioStep("templateDefaultAnswerAndListLost", async () => {
+    await page.evaluate(() => quoteTemplatesSettings.setDefault("standard"));
+    await listReady();
+    const id = await keptId();
+    let seen;
+    await answering("GET", proxyPage(502), async () => { seen = await makeDefault(DONE_BUT_LOST.cut200, id); });
+    check("templateDefaultAnswerAndListLost", seen.answered === 1 && /^May have been saved\.\s*The list could not be read to check\./.test(seen.text), seen);
+    await page.evaluate(() => quoteTemplatesSettings.setDefault("standard"));
+  });
   for (const [name, answer] of Object.entries(BAD_ANSWERS)) {
     await scenarioStep(`templateDeleteNotTaken:${name}`, async () => {
       await askDelete();
