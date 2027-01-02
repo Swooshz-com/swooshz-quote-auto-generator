@@ -27625,7 +27625,7 @@ function setInputValue(element, value = "") { if (element) element.value = Strin
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "rateIsForThePick", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27820,7 +27820,7 @@ function setInputValue(element, value = "") { if (element) element.value = Strin
 // No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
 function pendingPricingReferenceSelectionChanged() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "rateIsForThePick", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -28077,7 +28077,7 @@ function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 function updateSidePanelNav() {}
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "rateIsForThePick", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -28694,6 +28694,8 @@ function pendingPricingReferenceSelection() {
   return { pricingReferenceId: intent.id || intent.pricingReferenceId || "", source: intent.source || "" };
 }
 function clearQuoteCommercialReview() { state.quoteCommercialReview = null; state.quoteCommercialRecoveryError = ""; }
+// What the rate box holds for a pick is covered by tests/test_exchange_rate_browser.py.
+function rateIsForThePick() { return false; }
 // The currency and tax a new reference brings are covered by the rendered customer summary test.
 function takePricingReferenceCurrency() { return false; }
 function takePricingReferenceTax() { return false; }

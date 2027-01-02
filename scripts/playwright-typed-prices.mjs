@@ -520,16 +520,17 @@ async function long() {
       };
       return { inside: box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth,
         xInReach: close.contains(document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2)),
-        sees: [sees(0), sees(text.length - 1)], focused: document.activeElement === words };
+        sees: [sees(0), sees(text.length - 1)], focused: document.activeElement === words, stop: words.tabIndex };
     });
     // The page hears of its new size with the next frame.
     await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+    // Chrome lets the keys into every box that scrolls; Safari only into one that Tab stops at (stop).
     const first = await message();
     await page.locator("#stepMessagePopupClose").focus();
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("End");
     await page.waitForFunction(() => { const { scrollTop, scrollHeight, clientHeight } = document.querySelector("#stepMessagePopupMessages"); return scrollTop + clientHeight >= scrollHeight - 1; });
-    same([first, await message()], [{ inside: true, xInReach: true, sees: [true, false], focused: false }, { inside: true, xInReach: true, sees: [false, true], focused: true }],
+    same([first, await message()], [{ inside: true, xInReach: true, sees: [true, false], focused: false, stop: 0 }, { inside: true, xInReach: true, sees: [false, true], focused: true, stop: 0 }],
       `the message cannot be read and closed on a screen of ${width} x ${height}`);
     await page.keyboard.press("Home");
     await page.waitForFunction(() => document.querySelector("#stepMessagePopupMessages").scrollTop === 0);
@@ -541,11 +542,12 @@ async function long() {
     told.push(await page.evaluate(() => {
     const [popup, words, close] = ["#stepMessagePopup", "#stepMessagePopupMessages", "#stepMessagePopupClose"].map((one) => document.querySelector(one));
     const inside = (box) => box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth;
-    return { named: words.innerText.split("SGD 500.00").length - 1, more: words.innerText.includes(" and 20 more, so they no longer count."), inside: [popup, close].map((one) => inside(one.getBoundingClientRect())) };
+    return { named: words.innerText.split("SGD 500.00").length - 1, more: words.innerText.includes(" and 20 more, so they no longer count."), inside: [popup, close].map((one) => inside(one.getBoundingClientRect())),
+      stops: words.tabIndex === 0, scrolls: words.scrollHeight > words.clientHeight };
     }));
   }
   // The first 20 by name, then how many more: 40 would take the message off the screen.
-  same(told, Array(2).fill({ named: 20, more: true, inside: [true, true] }), "the message on a long quote cannot be read and closed");
+  same(told, told.map(({ scrolls }) => ({ named: 20, more: true, inside: [true, true], stops: scrolls, scrolls })), "the message on a long quote cannot be read and closed");
   await page.setViewportSize({ width: 1280, height: 900 });
   same(await confirm("after"), "output", "a second Confirm did not go on");
   await rows("???");

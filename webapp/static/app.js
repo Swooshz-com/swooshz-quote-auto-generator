@@ -14049,6 +14049,8 @@ async function readPricingReferencesBeforeChoice() {
 
 function applyPendingPricingReferenceSelection() {
   const nextReference = pickedPricingReference();
+  // The rate staff typed for it goes into the quote with it.
+  if (rateIsForThePick() && !exchangeRateIsMissing()) markQuoteCommercialFieldTouched(elements.quoteExchangeRate);
   state.pricingReferenceSelectionIntent = null;
   if (!nextReference) return false;
   const unchanged = nextReference.id === state.pricingReferenceId
@@ -23513,9 +23515,9 @@ function handleQuoteDetailFieldChange(event = {}) {
     elements.stampLabel,
     elements.dateLabel,
   ].filter(Boolean).includes(event.target);
-  markQuoteCommercialFieldTouched(event.target);
   // A rate being typed is left alone until staff are done with it.
   const rateField = event.target === elements.quoteExchangeRate, forThePick = rateField && rateIsForThePick();
+  if (!forThePick) markQuoteCommercialFieldTouched(event.target);
   const typedRate = rateField ? Number(elements.quoteExchangeRate.value) : 1;
   if (!rateField || event.type === "change") {
     syncQuoteExchangeRateField();
