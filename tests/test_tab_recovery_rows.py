@@ -53,7 +53,7 @@ VERSION = "a" * 64
 SECTIONS = [
     {"id": "synthetic-floors", "title": "Floors", "lines": [
         {"id": "row-carpet", "tag": "Include", "text": "Synthetic carpet tile"},
-        {"id": "row-vinyl", "source_line_item_id": "item-vinyl", "tag": "Exclude", "text": "Synthetic vinyl strip"},
+        {"id": "row-vinyl", "source_line_item_id": "item-vinyl", "tag": "Exclude", "block_x": "Unmatched", "text": "Synthetic vinyl strip"},
     ]},
     {"id": "synthetic-features", "title": "Features", "lines": [
         {"id": "row-sculpture", "tag": "Custom", "custom_pricing": True, "custom_confirmed": False,
@@ -314,6 +314,8 @@ class TabRecoveryRowsTest(unittest.TestCase):
             "custom flags": decisions([line("row-sculpture", "Custom", custom_pricing=True, custom_confirmed=True)]),
             "row only, output cleared": decisions(rows=[row_decision("row-carpet", deferred_pricing="synthetic-new-receipt")],
                                                   clear_output=True),
+            # #209 row 122: the block whose X took a line out is named with the decision, and ends with the next one.
+            "a block's X": decisions([line("row-carpet", "Exclude", block_x="Matched"), line("row-vinyl", "Include", "item-vinyl")]),
             "older output revision": decisions([line("row-carpet", "Exclude")], output_revision=1),
             # #209 row 30: a standard row's tick is also kept by its id, where the draft holds that record.
             "standard row out": decisions([line("row-carpet", "Exclude")]),
