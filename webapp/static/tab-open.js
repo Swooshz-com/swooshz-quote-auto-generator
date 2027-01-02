@@ -3,9 +3,13 @@
 // first a page loads: a refresh lets go of the lock until the new page asks for it, and app.js can take seconds to arrive. The
 // sign-in page loads it too, as a tab waits there with its quote.
 class OpenTabLock {
-  // The names app.js keeps the tab's id and "last seen" mark under (TAB_ID_SESSION_KEY, TAB_SEEN_STORAGE_KEY).
+  // The names app.js keeps the tab's id, its "page is running" mark and its "last seen" mark under (TAB_ID_SESSION_KEY,
+  // TAB_LIVE_SESSION_KEY, TAB_SEEN_STORAGE_KEY).
   static ID_KEY = "swooshz_tab_id_v1";
+  static LIVE_KEY = "swooshz_tab_live_v1";
   static SEEN_KEY = "swooshz_tab_seen_v1";
+  // How long a sign-in page waits before it asks whether it is a copy.
+  static SIGN_IN_COPY_WAIT_MS = 1000;
 
   constructor(windowRef = window) {
     this.window = windowRef;
@@ -18,6 +22,8 @@ class OpenTabLock {
     windowRef.document.addEventListener("DOMContentLoaded", () => {
       windowRef.removeEventListener("pagehide", leaving);
       windowRef.addEventListener("pagehide", leaving);
+      // The sign-in pages run no app.js, which tells a duplicated tab apart on the app's page.
+      if (windowRef.document.body?.classList.contains("auth-page")) this.keepIdOnSignInPage().catch(() => {});
     });
     try {
       const id = windowRef.sessionStorage.getItem(OpenTabLock.ID_KEY);
@@ -49,13 +55,45 @@ class OpenTabLock {
   // Whether this page is a copy of that tab, made by the browser's Duplicate: another page holds the lock that this one still
   // waits for. The page that holds it is no copy, also while its copy waits.
   async isElsewhere(tabId) {
+    return await this.isTaken(OpenTabLock.nameOf(tabId)) && tabId === this.tabId && !this.isMine;
+  }
+
+  // Whether a page holds that lock while one waits for it. False when this browser cannot tell.
+  async isTaken(lockName) {
     try {
       const { held, pending } = await this.window.navigator.locks.query();
-      const isOfTab = ({ name }) => name === OpenTabLock.nameOf(tabId);
-      return tabId === this.tabId && !this.isMine && held.some(isOfTab) && pending.some(isOfTab);
+      const isIt = ({ name }) => name === lockName;
+      return held.some(isIt) && pending.some(isIt);
     } catch {
       return false;
     }
+  }
+
+  // Of a tab and its copy on the sign-in pages only one keeps the tab's id, and with it the quote; the other gets an id of its
+  // own after the sign-in (#209). A page gives the id up only when the browser says that another page holds what this one still
+  // waits for: on a slow computer a tab that is no copy may also wait long, and it must keep its quote.
+  async keepIdOnSignInPage() {
+    const { tabId } = this;
+    if (!tabId) return;
+    const wait = () => new Promise((resolve) => { this.window.setTimeout(resolve, OpenTabLock.SIGN_IN_COPY_WAIT_MS); });
+    // Copied from the app's page after its sign-in ended: that page still runs, and comes to a sign-in page later than its copy.
+    if (this.window.sessionStorage.getItem(OpenTabLock.LIVE_KEY) === "1") {
+      await wait();
+      if (await this.isElsewhere(tabId)) { this.giveUpId(); return; }
+    }
+    // A lock of the sign-in pages alone: the app's page may be slow to let go of the tab's own.
+    const name = `swooshz_tab_sign_in_v1:${tabId}`;
+    let isFirst = false;
+    const untilGone = new Promise((resolve) => { this.window.addEventListener("pagehide", resolve, { once: true }); });
+    this.window.navigator.locks.request(name, () => { isFirst = true; return untilGone; }).catch(() => {});
+    await wait();
+    if (await this.isTaken(name) && !isFirst) this.giveUpId();
+  }
+
+  giveUpId() {
+    this.letGo();
+    this.tabId = "";
+    this.window.sessionStorage.removeItem(OpenTabLock.ID_KEY);
   }
 
   // Whether a page holds that tab's lock or waits for it; null when this browser cannot tell.
