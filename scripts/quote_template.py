@@ -669,13 +669,15 @@ def _visible_width_units(grid: dict[str, Any], first: int, span: int) -> float:
 
 
 def text_em(character: str, font: str, bold: bool) -> float:
-    """Advance of a character as a fraction of its font size: as measured for the letters of LETTER_WIDTHS, their accented
-    forms and the no-break space, and none for a mark over a letter. Any other counts as a full em, which Chinese, Japanese
-    and Korean letters are; most others are narrower, so a line of them is broken too early rather than cut."""
+    """Advance of a character as a fraction of its font size: its own in LETTER_WIDTHS, else that of the letter it is an
+    accented form of, and none for a mark over a letter. The own one comes first because some vowels are two signs side by
+    side. Any other counts as a full em, which Chinese, Japanese and Korean letters are; most others are narrower, so a line
+    of them is broken too early rather than cut."""
     if unicodedata.category(character) in {"Mn", "Me"}:
         return 0.0
     letter = " " if character == "\u00a0" else unicodedata.normalize("NFD", character)[0]
-    return LETTER_WIDTHS[font][1 if bold else 0].get(letter, FONT_UNITS_PER_EM) / FONT_UNITS_PER_EM
+    widths = LETTER_WIDTHS[font][1 if bold else 0]
+    return widths.get(character, widths.get(letter, FONT_UNITS_PER_EM)) / FONT_UNITS_PER_EM
 
 
 def width_unit_points(theme: dict[str, Any]) -> float:

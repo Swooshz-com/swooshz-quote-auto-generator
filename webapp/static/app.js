@@ -30322,9 +30322,9 @@ function qtBoldTextEm(text, font) { // text_em, for the bold headings
   return Array.from(text).reduce((total, character) => {
     if (/[\p{Mn}\p{Me}]/u.test(character)) return total;
     const letter = character === "\u00a0" ? " " : character.normalize("NFD")[0];
-    const code = letter.codePointAt(0);
-    return total + (QT_BOLD_WIDTHS[font][code - 32] || qtPackedWidth(QT_MORE_BOLD_WIDTHS[font], code)
-      || qtPackedWidth(QT_BORROWED_WIDTHS, code) || 2048) / 2048;
+    const own = (code) => QT_BOLD_WIDTHS[font][code - 32] || qtPackedWidth(QT_MORE_BOLD_WIDTHS[font], code)
+      || qtPackedWidth(QT_BORROWED_WIDTHS, code);
+    return total + (own(character.codePointAt(0)) || own(letter.codePointAt(0)) || 2048) / 2048;
   }, 0);
 }
 function qtPrintScale(t) { // print_scale

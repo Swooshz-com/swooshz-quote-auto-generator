@@ -4,6 +4,7 @@ Text cells, rich text and drawings are read back from the written workbook. All 
 import copy
 import itertools
 import tempfile
+import unicodedata
 import unittest
 import zipfile
 from pathlib import Path
@@ -28,6 +29,8 @@ TRUE_BOLD_WIDTHS = {
     "Arial": {" ": 569, "A": 1479, "B": 1479, "D": 1479, "E": 1366, "F": 1251, "G": 1593, "H": 1479, "I": 569, "M": 1706, "N": 1479,
               "O": 1593, "R": 1479, "S": 1366, "T": 1251, "U": 1479, "W": 1933},
 }
+# A made-up project title in Tamil, whose vowels o and oo (U+0BCA, U+0BCB) print as two signs.
+TAMIL_TITLE = "\u0ba4\u0bca\u0bb2\u0bc8\u0b95\u0bcd\u0b95\u0bbe\u0b9f\u0bcd\u0b9a\u0bbf \u0ba4\u0bcb\u0bb0\u0ba3\u0bae\u0bcd \u0baa\u0bca\u0bb0\u0bc1\u0b9f\u0bcd\u0b95\u0bb3\u0bcd \u0b95\u0bcb\u0baa\u0bc1\u0bb0\u0bae\u0bcd \u0ba4\u0bca\u0b95\u0bc1\u0baa\u0bcd\u0baa\u0bc1 \u0baa\u0bcb\u0bb0\u0bcd\u0b9f\u0bc1 \u0b9a\u0bcb\u0baa\u0bbe \u0ba4\u0bcb\u0b9f\u0bcd\u0b9f\u0bae\u0bcd \u0b95\u0bca\u0b9f\u0bbf \u0ba4\u0bca\u0b9f\u0bcd\u0b9f\u0bbf \u0bae\u0bca\u0ba4\u0bcd\u0ba4\u0bae\u0bcd \u0b95\u0bcb\u0b9f\u0bc1 \u0ba4\u0bca\u0b99\u0bcd\u0b95\u0bc1\u0bae\u0bcd \u0baa\u0bca\u0ba4\u0bc1"
 # Points between column A's left edge and the company details in the earlier Standard, less the cell's own margin, where its columns print narrowest.
 CALIBRI_13_ROOM = 657
 ARIAL_13_ROOM = 715
@@ -177,6 +180,18 @@ class LongLinesTest(unittest.TestCase):
                 self.assertEqual("".join(rows), CAPITAL_NAME)
                 for text in rows:
                     self.assertLessEqual(true_width(text.rstrip(), font, size), room, text)
+
+    def test_no_row_of_a_tamil_title_runs_off_the_page(self):
+        for name, definition in (("Standard", STANDARD_RAW), ("the earlier Standard", standard_in_calibri_13())):
+            found = top_section(synthetic_brief(project={"title": TAMIL_TITLE}), definition)
+            rows = [text for (row, col), text in sorted(found.cells.items()) if col == 1 and 18 <= row < found.rows_of("Pos.")[0]]
+            columns = [column["width"] for column in definition["grid"]["columns"] if not column.get("hidden")]
+            room = sum(columns) * qt.width_unit_points(definition["theme"]) - 6  # nothing stands beside the title
+            with self.subTest(layout=name):
+                self.assertEqual(" ".join(text.rstrip() for text in rows), TAMIL_TITLE)
+                for text in rows:  # each sign on its own, as Excel prints them
+                    signs = unicodedata.normalize("NFD", text.rstrip())
+                    self.assertLessEqual(sum(qt.text_em(sign, "Calibri", True) for sign in signs) * 13, room, text)
 
     def test_a_name_that_just_fits_in_capitals_stays_on_one_row(self):
         for name, room, standard in ((CAPITAL_NAME[:88], CALIBRI_13_ROOM, standard_in_calibri_13()), (CAPITAL_NAME[:70], STANDARD_ROOM, STANDARD_RAW)):
