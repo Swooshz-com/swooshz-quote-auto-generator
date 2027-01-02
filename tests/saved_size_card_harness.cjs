@@ -167,6 +167,10 @@ const steps = {
   // Staff choose the matches of a long quote: its lines no longer hold their price choices.
   async shorten() { state.quoteBasisSections = state.quoteBasisSections.map((section) => ({ ...section, lines: section.lines.map(({ possible_pricing_matches, ...line }) => line) })); return quoteBasisIsTooLong(state.quoteBasisSections); },
   async draft() { return currentQuoteSessionDraftState(); },
+  // The Output rows staff see while the quote waits for its Confirm.
+  async keepOutput() { olderRows = JSON.parse(JSON.stringify(state.outputRows)); return {}; },
+  // What a press leaves of each line, its block's X included, and whether Quote Basis is still confirmed.
+  async marks() { return { confirmed: state.basisConfirmed, rows: state.outputRows.length, ...Object.fromEntries(state.quoteBasisSections.flatMap((section) => section.lines.map((line) => [line.id, [normalizeBasisTag(line.tag), line.block_x || ""]]))) }; },
 };
 (async () => {
   Object.assign(state, { browserRecoveryScope: "first-browser", isBooting: false });

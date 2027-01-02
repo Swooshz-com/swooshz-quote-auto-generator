@@ -32991,14 +32991,14 @@ for (const [name, tick, exclude] of [
     }
   }
 }
-// A line X'd after staff typed another size for it in Output, which its line does not have: the Output set aside says that it
-// was left for later at that size. The block it stands in and what the block's tick does go by the same.
+// A line X'd while the Output set aside says that it was left for later: also where staff typed another size there, which
+// the row no longer has, the block it stands in and what the block's tick does go by that.
 const typedSize = { quantity: 3, unit: "sets" };
 const heldRow = (more = {}) => ({ rows: [{ ...unpricedRow, ...typedSize, deferred_pricing: syntheticOffer, ...more }], confirmedRows: [], lines: [] });
 for (const [reason, held, selected, group] of [
   ["at the size typed", heldRow(), reference, "Unmatched"],
-  ["at another size than the one typed", heldRow({ quantity: 4 }), reference, "Review"],
-  ["at another unit than the one typed", heldRow({ unit: "nos" }), reference, "Review"],
+  ["at another size than the one typed", heldRow({ quantity: 4 }), reference, "Unmatched"],
+  ["at another unit than the one typed", heldRow({ unit: "nos" }), reference, "Unmatched"],
   ["asking for a price", heldRow({ deferred_pricing: undefined }), reference, "Review"],
   ["with a typed price", heldRow({ pricing_authority: { variant: "manual" } }), reference, "Review"],
   ["of another line", heldRow({ source_basis_line_id: "synthetic-other" }), reference, "Review"],

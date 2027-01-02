@@ -290,8 +290,12 @@ request is only what the page says. The page decides no more than whether to ask
   tick of the new item after a new analysis gave the line other words.
 - **Quote Basis says the same:** a line left for later stands there under "Unmatched" with "Price to be discussed", also at a
   size typed in Output. One reading (`basisUnmatchedOffer`) decides the block, the label and what an X or tick of the line,
-  its section or its block does, so an X and then a tick puts back every line it took out. After an X the Output set aside
-  still says that its row was left for later at that size. The server decides at Confirm.
+  its section or its block does. After an X the Output set aside still says that its row was left for later, also at a size
+  typed there since. The server decides at Confirm.
+- **A block's X and then its tick** puts back every line that X took out: the X notes its block on them (`block_x`), and the
+  tick finds them wherever they stand since. One that Re gave other words then asks for its price. Two stay out, for staff to
+  tick themselves: a line they X'd again on its own, and one that got another item meanwhile, as nobody saw that price. A
+  block left with no line is not shown; its lines go back by a tick where they stand.
 - A saved quote is not rewritten: it changes when staff next confirm it.
 
 The external quotation API remains disabled. Staff access and persisted quote

@@ -7633,6 +7633,9 @@ function lineDecisionServerDraft(acknowledged, payload) {
     for (const key of ["custom_pricing", "custom_confirmed"]) {
       if (Object.hasOwn(decision, key)) matches[0][key] = decision[key];
     }
+    // The block whose X took the line out goes with its decision: one without it ends it.
+    if (decision.block_x) matches[0].block_x = decision.block_x;
+    else delete matches[0].block_x;
     // A standard row's decision is also kept by its id, as every whole save writes it.
     if (isPlainObject(draft.standardServiceRows) && Object.hasOwn(draft.standardServiceRows, decision.id)) {
       draft.standardServiceRows[decision.id] = standardServiceDecision(decision.tag);
@@ -11645,6 +11648,7 @@ function normalizeBasisLines(line = "") {
       if (confidence !== null) next.confidence = confidence;
       if (hasCustomPricing || normalizeBasisTag(parsed.tag) === "Custom") next.custom_pricing = true;
       if (line.custom_confirmed) next.custom_confirmed = true;
+      if (next.tag === "Exclude" && BASIS_PRICING_GROUPS.includes(line.block_x)) next.block_x = line.block_x;
       const possibleMatches = normalizePossiblePricingMatches(line.possible_pricing_matches || line.possible_catalog_matches || []);
       if (possibleMatches.length) next.possible_pricing_matches = possibleMatches;
       return next;
@@ -17226,14 +17230,13 @@ function basisUnmatchedOffer(line, row, section) {
 }
 
 // Whether staff typed the row's size in Output for a line left to price later (#209): its line has another one, and it stays
-// for later. After an X the row no longer says so; the Output set aside then still does, for the size the row has.
+// for later. After an X the row no longer says so; the Output set aside then still does, also at a size typed there since.
 function basisRowSizeIsForLater(row) {
   if (outputPricingIsDeferred(row)) return true;
   const id = row.source_basis_line_id;
   const held = basisPricingIndex ? basisPricingIndex.heldRows.get(id) || []
     : (state.heldOutput?.rows || []).filter((own) => own.source_basis_line_id === id);
-  return held.length === 1 && outputPricingIsDeferred(held[0])
-    && numberOrNull(held[0].quantity) === numberOrNull(row.quantity) && normalizeUnit(held[0].unit) === normalizeUnit(row.unit);
+  return held.length === 1 && outputPricingIsDeferred(held[0]);
 }
 
 // Whether two texts are one line's words: the same, or one is the other without the size it begins with, which goes out
@@ -18128,6 +18131,8 @@ function knownDetailsMergedLine(line, before, after) {
   // The applied draft took the item off for the new size, and this line stays at the size staff gave it.
   if (staffs && before.pricing_keyword && !after.pricing_keyword) return line;
   const merged = { ...knownDetailsMergedFields(line, before, after), ...(staffs ? { quantity: line.quantity } : {}) };
+  // With another item, a block's tick must not put it back: nobody saw that price.
+  if (!knownDetailsSameValue(merged.pricing_keyword, line.pricing_keyword)) delete merged.block_x;
   if (!basisLineAllowsOutput(line) || knownDetailsSameValue(merged.quantity, line.quantity)) return merged;
   // Ticked at the old quantity: open again, as the applied draft has it or, with an item staff chose, as an open line.
   const { custom_confirmed, ...open } = merged;
@@ -18763,7 +18768,13 @@ function applyBasisTag(sectionId, nextTag, lineIndex = null, group = null) {
 
 // The tick and X, and Re's Include or Exclude after Apply, all save a tag change through here.
 function commitBasisTagPlan(plan) {
-  const { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged } = plan;
+  const { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged, marksOnly } = plan;
+  // Staff pressed X on lines a block's X took out already: only whose X it is changes, so Output and the files stay.
+  if (marksOnly) {
+    state.quoteBasisSections = sections;
+    keepQuoteChange();
+    return;
+  }
   const outputsCleared = deferralChanged && HeldOutput.clearForBasisChange();
   const deletedRowsBack = HeldOutput.tagged(changedLineIds);
   if (pricingChanges.size) {
@@ -18802,11 +18813,14 @@ function basisLineWithoutTagsInWords(stored) {
   }
 }
 
+// A block's X notes its block on each line it takes out (block_x), and that block's tick puts those lines back wherever they
+// stand since (#209). Any other tick or X of a line, or another item for it, ends the note.
 function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null) {
   const sections = cloneQuoteBasisSections(state.quoteBasisSections);
   const section = sections.find((item) => item.id === sectionId);
   if (!section) return null;
   let changed = false;
+  let tagsChanged = false;
   let deferralChanged = false;
   const pricingChanges = new Map();
   const changedLineIds = [];
@@ -18818,7 +18832,9 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     if (lineIndex !== null && lineIndex !== index) return stored;
     // The block is the one the card shows the line in.
     const [shown = stored] = group ? normalizeBasisLines(stored) : [];
-    if (group && (basisLineIsInformationalDimension(shown) || basisPricingGroup(shown, section) !== group)) return stored;
+    const isOut = normalizeBasisTag(shown.tag) === "Exclude";
+    if (group && (basisLineIsInformationalDimension(shown) || (basisPricingGroup(shown, section) !== group
+      && !(nextTag !== "Exclude" && isOut && shown.block_x === group)))) return stored;
     const line = basisLineWithoutTagsInWords(stored);
     const row = basisPricingRow(line, section);
     const offer = nextTag === "Exclude" ? "" : basisUnmatchedOffer(line, row, section);
@@ -18843,18 +18859,23 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     const customPricing = isCustomPricingBasisLine(line) || resolvedTag === "Custom";
     const customConfirmed = customPricing && nextTag !== "Exclude";
     const currentTag = normalizeBasisTag(line.tag);
-    if (line === stored && currentTag === resolvedTag && (!customPricing || Boolean(line.custom_confirmed) === customConfirmed)) return stored;
+    const blockX = group && resolvedTag === "Exclude" && (currentTag !== "Exclude" || line.block_x) ? group : "";
+    const sameTag = line === stored && currentTag === resolvedTag && (!customPricing || Boolean(line.custom_confirmed) === customConfirmed);
+    if (sameTag && (line.block_x || "") === blockX) return stored;
     changed = true;
+    tagsChanged = tagsChanged || !sameTag;
     wordsChanged = wordsChanged || line !== stored;
     changedLineIds.push(line.id || line.source_line_item_id || "");
+    const { block_x, ...own } = line;
     return {
-      ...line,
+      ...own,
+      ...(blockX ? { block_x: blockX } : {}),
       tag: resolvedTag,
       ...(customPricing ? { custom_pricing: true, custom_confirmed: customConfirmed } : { custom_confirmed: false }),
     };
   });
   if (!changed && !pricingChanges.size) return null;
-  return { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged };
+  return { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged, marksOnly: !tagsChanged && !pricingChanges.size };
 }
 
 function basisChatIntroMessage() {
@@ -20184,6 +20205,9 @@ function applyRevisedRow(admitted) {
     || normalizeUnit(proposed.unit || "") !== normalizeUnit(before.unit || "");
   const { quantity_estimate, ...measured } = proposed;
   const line = { ...(resized ? measured : proposed), ...(tickTag ? { tag: itemFound ? currentTag : before.tag } : {}) };
+  // A block's tick still puts the line back, but not with another item: nobody saw that price.
+  if (before.block_x && (before.pricing_keyword || "") === (proposed.pricing_keyword || "")) line.block_x = before.block_x;
+  else delete line.block_x;
   // A row that keeps the price staff gave it has no item to pick for it.
   if (linked.length && ["manual", "included"].includes(heldPriceAuthority(linked[0])?.variant)) delete line.possible_pricing_matches;
   sections.find((section) => section.id === sectionId).lines[lineIndex] = line;
@@ -23243,6 +23267,7 @@ function quoteLineDecisionRequest(ids) {
       if (typeof line[key] !== "boolean") return null;
       decision[key] = line[key];
     }
+    if (line.block_x && tag === "Exclude") decision.block_x = line.block_x;
     lines.push(decision);
   }
   const lineItems = [];
