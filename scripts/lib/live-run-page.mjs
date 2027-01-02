@@ -1,5 +1,5 @@
 // One signed-in person's page in a live feature run, with the small actions staff do on it.
-import { answerOf } from "./live-run-answer.mjs";
+import { answerOf, faultOf } from "./live-run-answer.mjs";
 import { HELPER_DOWN, measuredBooth, READING_STAGE } from "./design-file.mjs";
 import { QuoteFlow } from "./quote-flow-steps.mjs";
 
@@ -34,7 +34,8 @@ export class AppPage extends QuoteFlow {
     this.limited = false;
     page.on("pageerror", (error) => this.errors.push(`page error ${error.name}`));
     page.on("response", (response) => {
-      if (response.status() >= 500) this.errors.push(`the server answered ${response.status()}`);
+      const fault = faultOf(response.status());
+      if (fault) this.errors.push(fault);
       if (response.status() === 429) this.limited = true;
     });
   }

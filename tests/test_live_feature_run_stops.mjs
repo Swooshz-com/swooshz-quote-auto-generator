@@ -18,9 +18,9 @@ import { CORE_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 
 // Stands in front of the app, as a gateway does on live: it passes everything on, and answers 502 in place of the app's
 // own answer to the first request "lose" picks. The app has then done what it was asked, and the run never hears. A request
-// "limit" picks never reaches the app: it is answered 429, as over the request limit. One "down" picks is answered 502
-// without the app. While "newer" says so, the app's page file is another version's.
-async function gateway(baseUrl, { lose = () => false, limit = () => false, down = () => false, newer = () => false }) {
+// "limit" picks never reaches the app: it is answered 429, as over the request limit. One "down" picks is answered 502,
+// or the status it gives, without the app. What "adds" gives is put at the end of the app's page file, which is then another version's.
+async function gateway(baseUrl, { lose = () => false, limit = () => false, down = () => false, adds = () => "" }) {
   let lost = null;
   let limited = 0;
   // Always to the app: a request only says which path.
@@ -32,12 +32,13 @@ async function gateway(baseUrl, { lose = () => false, limit = () => false, down 
       response.writeHead(429, { "content-type": "application/json" });
       return response.end('{"status":"blocked","errors":["Too many requests."]}');
     }
-    if (down(request)) {
+    const away = down(request);
+    if (away) {
       request.resume();
-      response.writeHead(502, { "content-type": "text/html" });
+      response.writeHead(away === true ? 502 : away, { "content-type": "text/html" });
       return response.end("<h1>Bad gateway</h1>");
     }
-    const other = request.url.split("?")[0] === "/static/app.js" && newer();
+    const other = request.url.split("?")[0] === "/static/app.js" && adds();
     if (other) delete request.headers["accept-encoding"];
     const door = `http://${request.headers.host}`;
     const headers = Object.fromEntries(Object.entries(request.headers).map(([name, value]) => [name, String(value).replaceAll(door, baseUrl)]));
@@ -51,7 +52,7 @@ async function gateway(baseUrl, { lose = () => false, limit = () => false, down 
       if (other && answer.statusCode === 200) {
         const { "content-length": _, ...rest } = answer.headers;
         response.writeHead(200, rest);
-        answer.on("data", (part) => response.write(part)).on("end", () => response.end("\n// another version\n"));
+        answer.on("data", (part) => response.write(part)).on("end", () => response.end(`\n${other}\n`));
         return answer;
       }
       const { location } = answer.headers;
@@ -125,7 +126,7 @@ test("live gets another version during the run: the screen ends with what is lef
   let newer = true;
   let cutAfterDelete = false;
   let deletes = 0;
-  const front = await gateway(app.run.server.baseUrl, { newer: () => newer, down: ({ method }) => cutAfterDelete && (method === "DELETE" ? (deletes += 1) > 1 : deletes > 0) });
+  const front = await gateway(app.run.server.baseUrl, { adds: () => newer && "// another version", down: ({ method }) => cutAfterDelete && (method === "DELETE" ? (deletes += 1) > 1 : deletes > 0) });
   t.after(front.close);
 
   // Another version from the start: nothing was made, so nothing is said to be left.
@@ -282,6 +283,54 @@ test("faults of the app beside another default template: the screen names them t
   assert.ok(!printed.join("\n").includes(CUSTOMER), named);
 });
 
+// One write that the run's guard refuses, sent by the page beside what it is there for.
+const REFUSED_WRITE = 'fetch("/api/quote-sessions/not-there/share", { method: "POST", body: "{}" }).catch(() => {});';
+const REFUSED = /^refused POST [^:]+: ./;
+
+test("the guard stops the run while every step ends well: the screen, result.json and lines.md say so, with the same reason", { timeout: 200000 }, async (t) => {
+  const before = await app.everything();
+  const inStep = step("admin", "DB-04", "A write is refused behind a step that ends well", async (kit, page) => { await page.home(); await page.page.evaluate(REFUSED_WRITE); return { page: "Dashboard" }; });
+  // In a step, and on the page of the last Logout, when the clean-up is over.
+  for (const atLogout of [false, true]) {
+    let cleaned = false;
+    const front = await gateway(app.run.server.baseUrl, { down: ({ method }) => { cleaned ||= method === "DELETE"; return false; }, adds: () => atLogout && cleaned && REFUSED_WRITE });
+    t.after(front.close);
+    const settings = app.settings({ cap: 0, baseUrl: front.baseUrl, env: { ...ADMIN_ENV } });
+    const printed = [];
+    const code = await drive(settings, (line) => printed.push(line), { coreSteps: atLogout ? [savesQuote()] : [savesQuote(), inStep], wait: soon });
+    const { out, result } = outputOf(settings);
+    assert.match(result.stopped ?? "", REFUSED, printed.join("\n"));
+    assert.deepEqual([code, result.result, result.errors, result.counts.fail, result.clean_up.ok, result.clean_up.removed.length], [1, "fail", [], 0, true, 1], printed.join("\n"));
+    const why = `The run stopped: ${result.stopped}`;
+    assert.equal(printed.filter((line) => line === why).length, 1, printed.join("\n"));
+    assert.equal(fs.readFileSync(path.join(out, "lines.md"), "utf8").split("\n")[0], why);
+    assert.ok(COUNTED.test(printed.at(-1)), printed.join("\n"));
+    assertNothingPrivate(out, settings, printed);
+    assert.deepEqual(await app.everything(), before, "something of the run is left");
+  }
+});
+
+test("faults of the app after the last step, in the clean-up and at the last Logout: each is in errors, the screen names it, and the run is no pass", { timeout: 200000 }, async (t) => {
+  const before = await app.everything();
+  // None fails a step: the clean-up's second delete does it, and the page of Logout goes on without its news.
+  let deletes = 0;
+  const front = await gateway(app.run.server.baseUrl, {
+    down: ({ method, url }) => (method === "DELETE" ? (deletes += 1) === 1 && 503 : deletes > 0 && url.startsWith("/api/whats-new")),
+    adds: () => deletes > 0 && 'setTimeout(() => { throw new TypeError("x"); });',
+  });
+  t.after(front.close);
+  const settings = app.settings({ cap: 0, baseUrl: front.baseUrl, env: { ...ADMIN_ENV } });
+  const printed = [];
+  const code = await drive(settings, (line) => printed.push(line), { coreSteps: [savesQuote()], wait: soon });
+  const { out, result } = outputOf(settings);
+  assert.deepEqual([[...new Set(result.errors)].sort(), code, result.result], [["page error TypeError", "the server answered 502", "the server answered 503"], 1, "fail"], printed.join("\n"));
+  assert.deepEqual([result.stopped, result.notices, result.counts.fail, result.clean_up.ok, result.clean_up.removed.length], [null, [], 0, true, 1], printed.join("\n"));
+  const line = printed.find((text) => text.startsWith("The app had faults")) ?? "";
+  for (const words of ["an error in its page (", "the server answered 502 (", "the server answered 503 (once)"]) assert.ok(line.includes(words), printed.join("\n"));
+  assert.ok(line.endsWith(` See errors in ${path.relative(process.cwd(), path.join(out, "result.json"))}`), line);
+  assert.deepEqual(await app.everything(), before, "something of the run is left");
+});
+
 test("a save that was never answered: the run and every clean-up after it end with the sentence, since it may still appear", { timeout: 200000 }, async (t) => {
   const before = await app.everything();
   const front = await gateway(app.run.server.baseUrl, { down: ({ headers }) => headers["x-no-answer"] === "1" });
@@ -316,7 +365,9 @@ test("the result cannot be written: the run says that it ran, and ends with the 
     const counted = printed.findIndex((line) => COUNTED.test(line));
     const where = path.relative(process.cwd(), out);
     const lines = path.join(where, "lines.md");
-    assert.equal(printed[counted - 1], `The run did run, but its result could not be written in ${where} (EISDIR). ${isLeft ? "Only lines.md is there: the rest is on this screen and nowhere else." : "What is on this screen is all there is of it."}`, printed.join("\n"));
+    // The app was away during the clean-up of the first one: that is named too, and not as in a file that is not there.
+    if (isLeft) assert.match(printed[counted - 1], /^The app had faults, and each is a failure of its own: the server answered 502 \((once|\d+ times)\)\.$/);
+    assert.equal(printed[counted - (isLeft ? 2 : 1)], `The run did run, but its result could not be written in ${where} (EISDIR). ${isLeft ? "Only lines.md is there: the rest is on this screen and nowhere else." : "What is on this screen is all there is of it."}`, printed.join("\n"));
     assert.equal(printed[counted].endsWith(` not run. See ${lines}`), isLeft, "it names a file that is not there, or not the one that is");
     if (isLeft) assert.match(fs.readFileSync(lines, "utf8"), /DB-04/);
     if (isLeft) {

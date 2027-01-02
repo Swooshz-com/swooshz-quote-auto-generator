@@ -1583,7 +1583,8 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      that beside the result: it is no failure of the app either, but only when the
      result names nothing else. So `stopped`, `errors` and `notices` are empty, and
      no line reads `FAIL`. Anything there is a failure as ever, and the screen names
-     it too. The clean line says the same of the template and still gives 0. The run
+     it too, also when it came in the run's clean-up or at the last Logout. The
+     clean line says the same of the template and still gives 0. The run
      leaves nothing for the owner to look at: the owner makes their own quote in
      their own test. An item the result names as left, or as new and not proved the
      run's (`not_proved_ours`), needs a person to look at it.
