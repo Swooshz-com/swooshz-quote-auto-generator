@@ -683,7 +683,7 @@ POST_RATE_LIMITS = {
     "/api/support/feedback/:id/status": 30,
     "/api/support/feedback/:id/evidence": 6,
     "/api/log": 180,
-    # A signed-in read of the staff release notes; the page asks once per load.
+    # A signed-in read of the staff release notes: the page asks once per load, and once for each older update opened.
     "/api/whats-new": 60,
 }
 # Quote saves, which the page also sends by itself: people behind one office address each have their own count (#209).
