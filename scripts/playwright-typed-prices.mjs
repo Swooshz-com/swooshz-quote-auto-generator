@@ -7,14 +7,15 @@
 // a list price chosen after the analysis stays at Reset Draft (rows 52 and 57).
 // Quote Basis says what Output says of a line priced later at a size typed there (row 105), and an item picked for a line whose
 // price was typed brings its own price at the first Confirm, which Output names (row 61).
-// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|analysis|chosen|picked|long.
+// The first price typed for a line whose item an admin deleted stays at every later Confirm (row 121).
+// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|analysis|chosen|picked|lost|long.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 import { SavedChanges } from "./lib/saved-changes.mjs";
 
-const part = ["waiting", "currency", "copies", "prices", "analysis", "chosen", "picked", "long"].find((name) => name === process.argv[2]);
-assert(part, "say which part to run: waiting, currency, copies, prices, analysis, chosen, picked or long");
+const part = ["waiting", "currency", "copies", "prices", "analysis", "chosen", "picked", "lost", "long"].find((name) => name === process.argv[2]);
+assert(part, "say which part to run: waiting, currency, copies, prices, analysis, chosen, picked, lost or long");
 const run = new SyntheticQuoteRun("typed-prices-" + part);
 const staff = new OutputStaff(run);
 const LATER = ["-", "Price to be discussed"], INCLUDED = ["Included", "Included"], ASKED = ["???", "???"];
@@ -130,6 +131,28 @@ async function confirmAgain(flow, expected, when) {
 const TYPED = [["vinyl", "SGD 11.00"], ["door", "SGD 500.00"]];
 
 const parts = {
+  // The admin deletes the items of two lines: Output asks for their prices, and what staff give first stays.
+  async lost({ flow, id }) {
+    const { items } = await flow.changeReference({});
+    await referenceChanged(flow, id, { items: items.filter((item) => ![NAMES.carpet, NAMES.chair].includes(item.description)) });
+    const given = { ...BEFORE, carpet: ["50.00", "500.00"] };
+    await confirmAgain(flow, { ...BEFORE, carpet: ASKED }, "after the items are gone");
+    await staff.typeInOutput(flow.page, "carpet", "unit_price_override", "50");
+    await checkOutput(flow, given, "with the first typed price");
+    for (const when of ["at the next Confirm", "at the one after"]) {
+      await confirmAgain(flow, given, when);
+      assert(!(await flow.page.locator("#outputSidePanel").innerText()).includes("was replaced"), "Output says a price was replaced " + when);
+    }
+    await flow.refresh();
+    await flow.idle();
+    await checkOutput(flow, given, "after a refresh");
+    await checkExcel(flow, { amounts: { carpet: 500, vinyl: 110, door: 1000, chair: "Included", counter: LATER[1] }, totals: [1610, 144.9, 1754.9], currency: "SGD" }, "after the items are gone");
+    // Another currency ends it, and Confirm names it first like the others.
+    await flow.toDashboard();
+    await referenceChanged(flow, id, { currency: "USD" });
+    await confirmTells(flow, [["carpet", "SGD 50.00"], ...TYPED], "after its item was deleted");
+  },
+
   // With no line to price later, only the prices themselves say that they are the old ones.
   async waiting({ flow, id }) {
     await referenceChanged(flow, id, { cost: 20, taxRate: 0.2 });
