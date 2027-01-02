@@ -3875,17 +3875,21 @@ h3 {
 }
 
 /* One bottom-right popup for step messages (owner, #250): a warning fades by itself, an error stays until its X is
-   pressed. It sits above the step footer so it never covers Back or Next. */
+   pressed. It sits above the step footer so it never covers Back or Next. A message taller than the screen scrolls
+   inside itself, so its X stays in reach (owner, #430). */
 .step-message-popup {
+  --step-message-bottom: 96px;
   position: fixed;
   right: 24px;
-  bottom: 96px;
+  bottom: var(--step-message-bottom);
   z-index: 110;
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 12px;
   align-items: start;
   width: min(420px, calc(100vw - 32px));
+  max-height: calc(100% - var(--step-message-bottom) - 16px);
   padding: 14px 14px 14px 17px;
   border: 1px solid var(--amber-border);
   border-left: 5px solid var(--amber);
@@ -3910,8 +3914,15 @@ h3 {
 
 .step-message-popup-messages {
   display: grid;
+  align-content: start;
+  align-self: stretch;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   gap: 8px;
-  padding-top: 6px;
+  /* Room for the soft edge of a line's first letter, which a scrolling box would cut. */
+  margin-left: -3px;
+  padding: 6px 0 0 3px;
   font-size: 14px;
   font-weight: 700;
   line-height: 1.45;
@@ -3931,6 +3942,7 @@ h3 {
   stroke-linecap: round;
 }
 
+.step-message-popup-messages:focus-visible,
 .step-message-popup-close:focus-visible {
   outline: 2px solid var(--green);
   outline-offset: 2px;
@@ -8810,7 +8822,7 @@ body.privacy-page {
 @media (max-width: 880px) {
   /* Where the step footer stacks Back over Next, the step message popup sits above both. */
   .step-message-popup {
-    bottom: 136px;
+    --step-message-bottom: 136px;
   }
 
   :root {
