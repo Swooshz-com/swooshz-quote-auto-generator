@@ -2,11 +2,11 @@
 // there afterwards, or they are told, and nobody reads of another tab's change when there was none. Someone else's change is
 // still found. Synthetic data, mocked AI reply, loopback only, no paid AI.
 import fs from "node:fs/promises";
-import http from "node:http";
 import path from "node:path";
 import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 import { SavedChanges } from "./lib/saved-changes.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
+import { SlowAnswer } from "./lib/slow-answer.mjs";
 import { signIn } from "./internal-password-browser-test.mjs";
 
 const run = new SyntheticQuoteRun("leaving-the-page");
@@ -1432,17 +1432,7 @@ async function noAnswer() {
   }
 
   // A large answer still arriving after the minute is read whole.
-  let sendRest;
-  const restWaits = new Promise((resolve) => { sendRest = resolve; });
-  const slow = http.createServer(async (request, response) => {
-    const answer = await fetch(run.server.baseUrl + request.url, { headers: { cookie: request.headers.cookie || "", accept: "application/json" } });
-    const body = Buffer.from(await answer.arrayBuffer());
-    response.writeHead(answer.status, { "Content-Type": "application/json", "Content-Length": body.length });
-    response.write(body.subarray(0, 200));
-    await restWaits;
-    response.end(body.subarray(200));
-  });
-  await new Promise((resolve) => { slow.listen(0, "127.0.0.1", resolve); });
+  const slow = await new SlowAnswer(run.server.baseUrl).start();
   try {
     await unanswered(opening, "GET", async () => {
       const begun = page.waitForResponse((response) => response.url().endsWith(quoteId) && response.request().method() === "GET", { timeout: 15000 });
@@ -1451,12 +1441,11 @@ async function noAnswer() {
       await page.waitForTimeout(700);
       await page.clock.fastForward(61000);
       await page.waitForTimeout(500);
-      sendRest();
+      slow.sendRest();
       check(await uncovered(), "a slow answer does not open the quote");
       same(await page.evaluate(() => [state.activeAppView, state.quoteSessionId, state.quoteSessionRestoreError]), ["quote", quoteId, ""], "an answer still arriving after the minute");
-    }, (route) => route.continue({ url: `http://127.0.0.1:${slow.address().port}${new URL(route.request().url()).pathname}` }));
+    }, slow.route);
   } finally {
-    sendRest();
     slow.close();
   }
   if (await page.evaluate(() => state.activeAppView) !== "quote") await changes.modify(page, quoteId, "basis");
@@ -1511,6 +1500,35 @@ async function noAnswer() {
   await refresh(page);
   same([await page.evaluate(() => state.quoteSessionId), (await tags(page)).tile], [quoteId, "Exclude"], "the quote after the server answers again");
   check(silent.length >= 4, "the silent server was not asked, so this checks nothing", silent);
+
+  // A slow job runs until it is done: Confirm, and a delete on the Dashboard, have no limit.
+  const answeredLate = async (what, url, method, press, busy) => {
+    let reached, goOn;
+    const asked = new Promise((resolve) => { reached = resolve; });
+    const answer = new Promise((resolve) => { goOn = resolve; });
+    await unanswered(url, method, async () => {
+      await press();
+      await asked;
+      for (let minutes = 0; minutes < 12; minutes += 4) {
+        await page.clock.fastForward(4 * 60000);
+        await page.waitForTimeout(200);
+      }
+      check(await page.evaluate(busy), what + " is given up after some minutes");
+      goOn();
+      await page.waitForFunction(() => !appIsBusy() && !state.quoteSessionDeleteBusy, null, { timeout: 15000 });
+    }, async (route) => { reached(); await answer; return route.continue().catch(() => {}); });
+    await changes.idle(page);
+  };
+  await run.openPanel(page, "basis");
+  await answeredLate("Confirm", /\/api\/(line-items\/normalize|quote-sessions\/pricing-selections)$/, "POST", () => run.confirm(page, { goOn: false }), () => appIsBusy());
+  const included = LINES.filter((id) => !["deck", "tile"].includes(id));
+  const priced = (await output(page)).filter(([id]) => included.includes(id));
+  same([await page.evaluate(() => state.activeSidePanel === "basis"), priced.length, priced.every((row) => row[6] > 0), await dialog(page)], [false, included.length, true, ""], "Confirm answered after 12 minutes");
+  await changes.toDashboard(page);
+  await page.locator(`#dashboardSessionsList [data-quote-session-id="${quoteId}"]`).first().click();
+  await page.locator('#dashboardSelectedSessionPanel [data-dashboard-panel-action="delete-session"]').click();
+  await answeredLate("a delete on the Dashboard", opening, "DELETE", () => page.locator("#confirmQuoteSessionDeleteButton").click(), () => state.quoteSessionDeleteBusy);
+  same(await page.evaluate((id) => [elements.quoteSessionDeleteError.hidden, state.quoteSessions.some((entry) => entry.session_id === id)], quoteId), [true, false], "a delete answered after 12 minutes");
 }
 
 const parts = { nothingNew, typingOn, reAfterARefusal, closedWithAReMessage, noAnswer, refreshing, typing, closing, backAndForward, someoneElseSaves, closedAndSaved, deleted, later, offlineAndHidden, confirming, excel, copies };
