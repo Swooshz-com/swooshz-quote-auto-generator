@@ -18,7 +18,9 @@
 // All runs and clean-ups of one OK share one AI ledger, in _logs/live-run/ai-ledgers/ of this computer's main checkout.
 // Sign-ins come from the environment only. The admin sign-in is the owner's saved one; the staff one is the test staff
 // sign-in. Without the staff sign-in the staff lines are NOT RUN. Everything is written under _logs/live-run/<tag>/.
-// Exit code: 0 all well, 1 something failed or is left behind, 2 the run did not start.
+// Exit code of run: 0 all well, 1 it ran and something failed, is left behind or could not be written down, 2 it did not
+// start. Of clean: 0 nothing of the run is there, 1 something is left, or that could not be checked or written down, 2 it
+// did not start.
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -126,12 +128,32 @@ export function whatIsLeft({ left, still_there: stillThere = [], not_proved_ours
   ];
 }
 
+// The app's faults for the screen: each kind, and how often. What a page threw can hold anyone's text, its name included, so
+// that stays in the result file.
+function faultsOf(errors) {
+  const times = new Map();
+  for (const error of errors) {
+    const kind = error.startsWith("page error") ? "an error in its page" : error;
+    times.set(kind, (times.get(kind) ?? 0) + 1);
+  }
+  return [...times].map(([kind, count]) => `${kind} (${count === 1 ? "once" : `${count} times`})`).join(", ");
+}
+
 const cleanLineFor = (list, { allowLoopbackHttp }) => `node scripts/live-feature-run.mjs clean --run "${path.relative(process.cwd(), path.resolve(list))}"${allowLoopbackHttp ? " --allow-loopback-http" : ""}`;
 
-// The last thing a run or a clean-up says, unless all of the run's is gone. Nothing was made before the list of earlier
-// items was saved. cleanUp: what takeAway() told, or nothing where it did not start.
+// Whether an item on the run's list is not known to be gone. One the app said no to was never made; a save that was never
+// answered may still have made its item. cleanUp: what takeAway() told, or nothing where it did not start. Where its check
+// could look, that says more than the list: an item said to be gone can be there, and one that was there already can be the
+// run's.
+export function mayBeLeft(items, cleanUp) {
+  const { still_there: stillThere, not_proved_ours: notProved } = cleanUp ?? {};
+  if (stillThere?.length || notProved?.length) return true;
+  return items.entries.some(({ state, saidNo }) => (state === "not_ours" ? !notProved : state !== "gone" && !saidNo));
+}
+
+// The last thing a run or a clean-up says, when something of the run may be left.
 function sayIfLeft(print, items, cleanUp, cleanLine) {
-  if (items.before && !cleanUp?.ok) print(`Clean-up is not complete: what run ${items.tag} made is still on the app, or may be. Run this, started as the run was: ${cleanLine}`);
+  if (mayBeLeft(items, cleanUp)) print(`Clean-up is not complete: what run ${items.tag} made is still on the app, or may be. Run this, started as the run was: ${cleanLine}`);
 }
 
 // One run or one clean-up: the browser, the signed-in pages and what is written about them.
@@ -192,10 +214,14 @@ class LiveFeatureRun {
     const cleanUp = new CleanUp({ guard: this.guard, items: this.items, windows: this.windows, wait: this.wait });
     await cleanUp.run();
     const check = await cleanUp.check().catch((error) => ({ not_checked: this.say(error) }));
+    if (check.default_template_same === false) check.default_template_now = await listAll(this.windows).then((now) => now.defaultTemplate, () => "another one");
     this.guard.end();
     const left = cleanUp.left.map((item) => ({ ...item, reason: this.say(item.reason) }));
-    const ok = cleanUp.isDone(check);
+    // Another default template is nothing of the run's that could be taken away. isPass() judges it, for a run.
+    const ok = cleanUp.isDone({ ...check, default_template_same: true });
     for (const line of whatIsLeft({ left, ...check })) this.print(line);
+    if (check.not_checked) this.print(`The app could not be looked through after the clean-up: ${check.not_checked}.`);
+    if (check.default_template_now) this.print(`The workspace's default template was ${this.items.before.defaultTemplate} before the run, and is ${check.default_template_now} now. The run did not set it: it never may. Ask the admins who did.`);
     return { ok, removed: cleanUp.removed, left, ...check };
   }
 }
@@ -283,7 +309,8 @@ async function start({ guard, chromium, ...rest }) {
 // A box of the app such as "Quote not saved" is one: the steps after it went on, but the app lost a save. Only the box of a
 // first try that the request limit refused is none: that step waited a minute and was done again (waited_out).
 // Nor is a run a pass when the OK's AI ledger can no longer be read: nobody can then say what was spent under that OK.
-export const isPass = ({ stopped, errors, notices, clean_up: cleanUp, counts, ai }) => !stopped && !errors?.length && !notices?.length && cleanUp?.ok === true && counts.fail === 0 && !ai?.not_read;
+// Nor when the workspace's default template is another one: the run never sets it, but cannot tell a person from a fault.
+export const isPass = ({ stopped, errors, notices, clean_up: cleanUp, counts, ai }) => !stopped && !errors?.length && !notices?.length && cleanUp?.ok === true && cleanUp.default_template_same !== false && counts.fail === 0 && !ai?.not_read;
 
 const seatsOf = (logins) => Object.fromEntries(Object.entries(logins).map(([seat, { email }]) => [seat, { email }]));
 
@@ -377,11 +404,24 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   for (const words of result.not_tested) print(`${words}.`);
   if (result.notices?.length) print(`The app had these boxes open, so a save was lost: ${result.notices.join(", ")}.`);
   if (result.waited_out?.length) print(`Closed after the wait for the request limit, and the step done again: ${result.waited_out.join(", ")}.`);
-  await fs.writeFile(path.join(out, "result.json"), JSON.stringify({ result: passed ? "pass" : "fail", ...result, lines }, null, 2) + "\n");
-  await fs.writeFile(path.join(out, "lines.md"), Checklist.table(lines));
-  print(`${passed ? "PASS" : "FAIL"}: ${result.counts.pass} lines pass, ${result.counts.part} only in part, ${result.counts.fail} fail, ${result.counts.not_run} not run. See ${path.relative(process.cwd(), path.join(out, "lines.md"))}`);
+  const shown = (file) => path.relative(process.cwd(), file);
+  // The run has ended by now, so a disk that takes no more must not make it look as if it never began. Without its result it
+  // is no pass. The result itself comes last, so that it is there only when all is.
+  const files = { lines: path.join(out, "lines.md"), result: path.join(out, "result.json") };
+  const written = { lines: false, result: false };
+  try {
+    await fs.writeFile(files.lines, Checklist.table(lines));
+    written.lines = true;
+    await fs.writeFile(files.result, JSON.stringify({ result: passed ? "pass" : "fail", ...result, lines }, null, 2) + "\n");
+    written.result = true;
+  } catch (error) {
+    print(`The run did run, but its result could not be written in ${shown(out)} (${error.code ?? live.say(error)}). ${written.lines ? "Only lines.md is there: the rest is on this screen and nowhere else." : "What is on this screen is all there is of it."}`);
+  }
+  if (result.errors?.length) print(`The app had faults, and each is a failure of its own: ${faultsOf(result.errors)}.${written.result ? ` See errors in ${shown(files.result)}` : ""}`);
+  const well = passed && written.result;
+  print(`${well ? "PASS" : "FAIL"}: ${result.counts.pass} lines pass, ${result.counts.part} only in part, ${result.counts.fail} fail, ${result.counts.not_run} not run.${written.lines ? ` See ${shown(files.lines)}` : ""}`);
   sayIfLeft(print, items, result.clean_up, cleanLine);
-  return passed ? 0 : 1;
+  return well ? 0 : 1;
 }
 
 // The AI ledger of an earlier run's OK. Items are taken away also when it cannot be read.
