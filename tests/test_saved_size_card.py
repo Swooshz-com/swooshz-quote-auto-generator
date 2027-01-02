@@ -148,6 +148,18 @@ class SavedSizeCardTest(unittest.TestCase):
                 with self.subTest(quote=name, apply=when):
                     self.assertEqual({line: groups[line] for line in expected}, expected)
 
+    def test_a_blocks_tick_leaves_out_a_line_the_new_size_gave_an_item(self):
+        # #209 row 122: nobody saw that item's price, so staff tick the line themselves.
+        self.drafts.add_item_with_a_size_in_its_name("other", "nos synthetic sculpture")
+        draft = self.analysis("quote-card-item")
+        [sculpture] = [line for section in draft["known_details_size_proposal"]["applied"]["quote_basis_sections"] for line in section["lines"] if line.get("id") == "sculpture"]
+        sculpture["pricing_keyword"] = "other"
+        with line_decisions.LocalBackend(self).running() as backend:
+            self.page(backend, ["analysed", ["quote-card-item", draft]], ["save", None])
+            shown = self.page(backend, ["open", "quote-card-item"], ["tick", None], ["block", ["Unmatched", "Exclude"]], ["marks", None], ["decide", "apply"],
+                              ["groups", None], ["block", ["Unmatched", "Include"]], ["marks", None])
+        self.assertEqual((shown[3]["sculpture"], shown[5]["sculpture"], shown[7]["sculpture"]), (["Exclude", "Unmatched"], "Review", ["Exclude", ""]))
+
     def test_a_resized_line_can_be_priced_later_after_apply_in_a_copy_and_after_reopening(self):
         # #385 row 40, #445 row 42: Confirm asked for a price: a copy had no receipt of the card's size, a line already confirmed
         # as "Price to be discussed" kept the old size's, and a quote from the store has its fields in another order, which was taken for a change staff made to the line whose words state the size.

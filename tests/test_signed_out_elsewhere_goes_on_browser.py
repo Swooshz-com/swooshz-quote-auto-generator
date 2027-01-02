@@ -1,5 +1,5 @@
 """A window left open over a sign-out in another window of the same browser goes on, or keeps its work, for the same person (#209
-rows 35 to 38, 42, 43, 68, 82, 83, 89 to 92, 114, 117 to 120 and 130), in a real browser: scripts/playwright-signed-out-elsewhere.mjs.
+rows 35 to 38, 42, 43, 68, 82, 83, 89 to 92, 114, 117 to 120, 130 and 135), in a real browser: scripts/playwright-signed-out-elsewhere.mjs.
 Synthetic data and the mock AI only, no paid AI."""
 import unittest
 
@@ -32,6 +32,10 @@ CHECKS = {
     ),
     'leftAlone': (
         'aBoxLeftOpenHoldsTheWindowForFiveMinutes',
+        'everyBoxAWindowClosedIsNamedExceptOneTypedAgain',
+        'aClosedPriceIsNamedAfterAnotherUnitAndOtherWordsForItsLine',
+        'aClosedPriceIsNamedAfterTheDeleteQuestion',
+        'theOthersAreNamedWhenResetDraftPutBackOneClosedSize',
     ),
     'samePerson': (
         'theChangeIsThereAfterSigningInAgain',

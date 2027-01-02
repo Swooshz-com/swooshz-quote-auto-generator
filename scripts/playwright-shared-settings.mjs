@@ -648,9 +648,14 @@ try {
       check("profileOverwrittenByName", !saved.open && same({ ...after, logo: "" }, { header: "Second header", terms: ["Second terms"], notes: ["Second notes"], acceptance: "Second acceptance", logo: "" }), { saved, after });
     });
 
-    // Row 31: where nothing is merged, the overwrite question says that somebody else changed the profile.
-    const CHANGED = "Someone changed this profile after you opened it. Overwrite replaces that change.";
+    // Where nothing is merged, the overwrite question says that the profile was changed since, in the owner's words, which fit
+    // one's own change too.
+    const CHANGED = "This profile was changed after this quote took it. Overwrite replaces that change.";
+    // Changed while the question was open: nothing typed is lost, and no refresh is needed.
+    const CHANGED_WHILE_ASKED = "Not saved: someone changed this company profile while this question was open. Your changes are still here. Press Save to be asked again. Code: STATE_CONFLICT.";
     const asksOnly = (label) => `A profile named "${label}" already exists. Overwrite it with the current quote company defaults? The saved profile settings will be replaced.`;
+    const IMPORTED = { company: { name: "Imported company", header_details: "Imported header" }, quote_text: { payment_terms: ["Imported terms"], standard_notes: ["Imported notes"], acceptance_text: "Imported acceptance" } };
+    const IMPORTED_STORED = { header: "Imported header", terms: ["Imported terms"], notes: ["Imported notes"], acceptance: "Imported acceptance", logo: "" };
     const theyChange = async (label, fields) => {
       await one.type(fields);
       const saved = await one.save(label);
@@ -689,7 +694,7 @@ try {
       const ownInAnother = await two.ask(label);
       await two.refuseOverwrite();
       const after = await storedProfile(id);
-      check("profileByNameListStale", first === asksOnly(label) && refused.open && same(kept, newest) && second === `${asksOnly(label)} ${CHANGED}` && same(cancelled, newest)
+      check("profileByNameListStale", first === asksOnly(label) && refused.open && refused.error === CHANGED_WHILE_ASKED && same(kept, newest) && second === `${asksOnly(label)} ${CHANGED}` && same(cancelled, newest)
         && third === second && !saved.open && own === asksOnly(label) && ownInAnother === own && same(after.notes, ["Second notes"]), { first, refused, kept, second, cancelled, third, saved, own, ownInAnother, after });
     });
 
@@ -719,17 +724,43 @@ try {
       await two.readList(`198.51.104.${cases}`);
       const refused = await two.overwrite();
       const kept = await storedProfile(id);
+      const typed = await two.page.locator("#standardNotesEditor").innerText();
       const second = await two.question();
-      await two.refuseOverwrite();
-      check("profileChangedWhileAsked", first === asksOnly(label) && refused.open && same(kept, newest) && second === `${asksOnly(label)} ${CHANGED}`, { first, refused, kept, second });
+      const saved = await two.overwrite();
+      const after = await storedProfile(id);
+      check("profileChangedWhileAsked", first === asksOnly(label) && refused.open && refused.error === CHANGED_WHILE_ASKED && typed.trim() === "Second notes" && same(kept, newest)
+        && second === `${asksOnly(label)} ${CHANGED}` && !saved.open && same(after.notes, ["Second notes"]), { first, refused, typed, kept, second, saved, after });
+    });
+
+    // The same for an import: the file is still there, and the next press saves it.
+    await profileCase("importChangedWhileAsked", [one], async (id, label) => {
+      await two.importFile(label, IMPORTED);
+      await two.question();
+      await theyChange(label, { paymentTerms: "First terms" });
+      const newest = await storedProfile(id);
+      const refused = await two.overwrite();
+      const kept = await storedProfile(id);
+      const second = await two.question();
+      const saved = await two.overwrite();
+      const after = await storedProfile(id);
+      check("importChangedWhileAsked", refused.open && refused.error === CHANGED_WHILE_ASKED && same(kept, newest) && second.endsWith(` will be replaced after saving. ${CHANGED}`)
+        && !saved.open && same({ ...after, logo: "" }, IMPORTED_STORED), { refused, kept, second, saved, after });
+    });
+
+    // Deleted while the question was open: there is nothing to be asked about again, so the words of before stay.
+    await profileCase("profileDeletedWhileAsked", [], async (id, label) => {
+      await two.type({ standardNotes: "Second notes" });
+      await two.ask(label);
+      const gone = await run.api(setup, "DELETE", `${PROFILES}/${id}?source=company&revision=1`, { revision: 1 });
+      const refused = await two.overwrite();
+      check("profileDeletedWhileAsked", gone.status === 200 && refused.open && refused.error && !refused.error.includes("Press Save to be asked again"), { gone, refused });
     });
 
     // An import says it too, and its own save is then held like any other: a later save merges.
     await profileCase("profileAfterAnImport", [one], async (id, label) => {
-      const imported = { company: { name: "Imported company", header_details: "Imported header" }, quote_text: { payment_terms: ["Imported terms"], standard_notes: ["Imported notes"], acceptance_text: "Imported acceptance" } };
       await theyChange(label, { paymentTerms: "First terms" });
       await two.readList(`198.51.104.${cases}`);
-      await two.importFile(label, imported);
+      await two.importFile(label, IMPORTED);
       const asked = await two.question();
       const saved = await two.overwrite();
       await one.load(id, `198.51.105.${cases}`);
@@ -785,6 +816,23 @@ try {
       await two.refuseOverwrite();
       const after = await storedProfile(id);
       check("profileOwnSaveByNameUnheard", lost.open && asked === asksOnly(label) && same(after.terms, ["Second terms by name"]), { lost, asked, after });
+    });
+
+    // An import whose answer was lost never reached Quote Company: the next save merges it in, it does not write over it.
+    await profileCase("profileOwnImportUnheard", [two], async (id, label) => {
+      await two.importFile(label, IMPORTED);
+      const lost = await saveUnheard(two, label);
+      const between = await storedProfile(id);
+      await two.cancel();
+      await two.type({ standardNotes: "Second notes" });
+      const asked = await two.ask(label);
+      const refused = await two.overwrite();
+      const kept = await storedProfile(id);
+      const again = await two.save(label);
+      const after = await storedProfile(id);
+      check("profileOwnImportUnheard", lost.open && same({ ...between, logo: "" }, IMPORTED_STORED) && asked === asksOnly(label)
+        && refused.error === `${REFUSED_PROFILE} Changed in both versions, yours is shown: Standard notes. ${CHECK_PROFILE}` && same(kept, between) && !again.open
+        && same({ ...after, logo: "" }, { ...IMPORTED_STORED, notes: ["Second notes"] }), { lost, between, asked, refused, kept, again, after });
     });
 
     // A quote opened again from the Dashboard, in a page that lists the profiles only after the change.

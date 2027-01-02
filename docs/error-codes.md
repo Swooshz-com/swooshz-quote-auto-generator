@@ -263,6 +263,7 @@ state beside a message that has its code, or a text whose code is added where it
 | `Not saved: ......` | 1 | A field to correct, marked where it is |
 | `Not saved: a newer version of this company profile was saved after you loaded it, and it could not be read. Your changes are still here. Press Save to try again.` | 1 | Its code is added where it is shown |
 | `Not saved: a newer version of this company profile was saved after you loaded it. Quote Company now shows the newest version, with your changes put back on top.` | 1 | Its code is added where it is shown |
+| `Not saved: someone changed this company profile while this question was open. Your changes are still here. Press Save to be asked again.` | 1 | Its code is added where it is shown |
 | `Not saved` | 1 | A title, step state or short label; the message beside it has the code |
 | `PDF unavailable` | 1 | A title, step state or short label; the message beside it has the code |
 | `Pricing reference unavailable` | 1 | A title, step state or short label; the message beside it has the code |

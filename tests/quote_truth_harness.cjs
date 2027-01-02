@@ -233,7 +233,7 @@ const cases = {
     const empty = { quoteBasis: {}, quoteBasisSections: [], lineItems: [], analysisFindings: [], basisConfirmed: false };
     const stubs = { state: {},
       sidePanelBlockReason: () => "", normalizeQuoteBasisTitle: (title) => title };
-    const app = page(withCallees(["restoredQuoteSessionSidePanel"], stubs), stubs, ["SIDE_PANEL_SEQUENCE", "BASIS_FIELDS"]);
+    const app = page(withCallees(["restoredQuoteSessionSidePanel"], stubs), stubs, ["SIDE_PANEL_SEQUENCE", "BASIS_FIELDS", "BASIS_PRICING_GROUPS"]);
     const wall = { id: "wall", tag: "Include", text: "Synthetic wall", quantity: 2, unit: "nos" };
     const saved = (line, extra = {}) => ({ activeSidePanel: "output", workflowStage: "completed", basisConfirmed: true,
       outputRows: [{ description: "Synthetic wall" }], downloadFile: { name: "quotation.xlsx" }, pdfFile: { name: "quotation.pdf" },

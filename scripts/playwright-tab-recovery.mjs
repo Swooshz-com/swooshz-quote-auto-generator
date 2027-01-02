@@ -177,10 +177,15 @@ try {
       const shown = async (page) => ({ ...await view(page), step: await page.evaluate(() => state.activeSidePanel), typed: await page.evaluate(() => elements.knownDetails.value),
         lines: await page.locator("#basisReviewSurface li[data-basis-key]").allInnerTexts(), dialog: await dialogTitle(page) });
       const before = await shown(original);
-      const [copy] = await Promise.all([own.waitForEvent("page", { timeout: 30000 }), worker.evaluate(async () => {
-        const [tab] = await chrome.tabs.query({ active: true });
-        await chrome.tabs.duplicate(tab.id);
-      })]);
+      const duplicate = async () => {
+        await original.bringToFront();
+        const [copy] = await Promise.all([own.waitForEvent("page", { timeout: 30000 }), worker.evaluate(async () => {
+          const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+          await chrome.tabs.duplicate(tab.id);
+        })]);
+        return copy;
+      };
+      const copy = await duplicate();
       await booted(copy);
       const opened = await shown(copy);
       const left = await shown(original);
@@ -194,6 +199,65 @@ try {
       check("browsersOwnDuplicateOpensDashboard", before.view === "quote" && before.quote && onDashboard(opened) && onDashboard(copyRefreshed), result.browsersDuplicate);
       check("browsersOwnDuplicateLeavesOriginalTab", before.step === "basis" && before.typed === "Synthetic duplicated quote" && before.lines.length > 0
         && before.files > 0 && same(left) && same(refreshed), result.browsersDuplicate);
+      await copy.close();
+
+      // The sign-in ends, and the tab is duplicated while it shows a sign-in page, or while it still shows the quote. Only the
+      // copy gives up the tab's id; the tab has its quote, its words and its file again after the sign-in (#209).
+      const tabId = (page) => page.evaluate(() => window.sessionStorage.getItem("swooshz_tab_id_v1"));
+      const ownId = await tabId(original);
+      let address = 50;
+      const signInAgain = async (page) => {
+        await page.setExtraHTTPHeaders({ "X-Forwarded-For": `198.51.100.${address += 1}` });
+        await signIn(page, run.server.baseUrl);
+        await booted(page);
+        return { id: await tabId(page), ...await shown(page) };
+      };
+      const toSignInPage = async () => {
+        await original.reload();
+        await original.locator("body.auth-page").waitFor();
+      };
+      // The app opens on the Dashboard after a sign-in, with the tab's quote behind it.
+      const keepsItsQuote = (tab) => tab.id === ownId && !tab.dialog && ["quote", "version", "typed", "files", "filePayloads"].every((key) => tab[key] === before[key]);
+      result.signInPages = {};
+      for (const [name, from] of [["aDuplicateOfTheSignInPageTakesItsOwnId", "signIn"], ["aDuplicateOfASignedOutQuoteTakesItsOwnId", "quote"]]) {
+        await own.clearCookies();
+        if (from === "signIn") await toSignInPage();
+        const signInCopy = await duplicate();
+        await signInCopy.locator("body.auth-page").waitFor();
+        await signInCopy.waitForFunction(() => !window.sessionStorage.getItem("swooshz_tab_id_v1"), null, { timeout: 10000 }).catch(() => {});
+        if (from === "quote") await toSignInPage();
+        // Longer than a sign-in page waits before it asks whether it is the copy.
+        await original.waitForTimeout(1500);
+        const tab = await signInAgain(original);
+        const copied = await signInAgain(signInCopy);
+        result.signInPages[name] = { ownId, tab, copied };
+        check(name, keepsItsQuote(tab) && copied.id && copied.id !== ownId && onDashboard(copied), result.signInPages[name]);
+        await signInCopy.close();
+      }
+
+      // No copy, but a slow computer: the page is busy right after it asks for its lock, or gets the lock late.
+      await original.addInitScript(() => {
+        if (!("locks" in navigator)) return;
+        const request = navigator.locks.request.bind(navigator.locks);
+        navigator.locks.request = (name, ...rest) => {
+          const slow = window.localStorage.getItem("synthetic_slow_sign_in");
+          if (!slow || !name.startsWith("swooshz_tab_sign_in")) return request(name, ...rest);
+          if (slow === "late") return new Promise((resolve) => { setTimeout(resolve, 1500); }).then(() => request(name, ...rest));
+          const answer = request(name, ...rest);
+          for (const until = performance.now() + 1500; performance.now() < until;);
+          return answer;
+        };
+      });
+      for (const slow of ["busy", "late"]) {
+        await own.clearCookies();
+        await original.evaluate((how) => window.localStorage.setItem("synthetic_slow_sign_in", how), slow);
+        await toSignInPage();
+        await original.waitForTimeout(3500);
+        await toSignInPage();
+        await original.waitForTimeout(3500);
+        result.signInPages[slow] = { ownId, tab: await signInAgain(original) };
+        check(`aSlowSignInPageKeepsItsQuote_${slow}`, keepsItsQuote(result.signInPages[slow].tab), result.signInPages[slow]);
+      }
     } finally {
       await own.close();
     }
