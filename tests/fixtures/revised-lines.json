@@ -905,6 +905,7 @@
    ["graphic", "Fabric matching reception counter", "ask"],
    ["graphic", "Dismantle reception counter", "ask"],
    ["graphic", "White reception counter", "counter"],
+   ["graphic", "Custom reception counter", "counter"],
    ["graphic", "Reception counter, curved", "counter"],
    ["counter", "Large reception counter", "counter"]
   ]

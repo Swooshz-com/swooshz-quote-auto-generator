@@ -184,13 +184,16 @@ vm.runInContext(`
     },
     resetBasis: () => resetQuoteBasisToOriginal(),
   };
-  // One line and a press of its own button, or of its block's as the card shows it: the line then kept, as shown, and how it is saved.
+  // One line and a press of its own button, or of its block's as the card shows it: the line then kept, as shown, how it is saved, and whether
+  // its row asks for its old price again. Each line was saved as left out.
   result.presses = (input.presses || []).map(({ line, beside = [], tag, block, rows = [] }) => {
     open({ lineItems: rows, originalOutputRows: [], quoteBasisSections: [{ id: "floors", title: "Floors", lines: [line, ...beside] }] });
     kept.length = 0;
+    state.savedExclusions = { sessionId: safeQuoteSessionId(state.quoteSessionId || ""), ids: new Set([line.id]) };
     if (block) retagBasisSectionConfirmLines("floors", tag, basisGroupsAsShown(normalizeQuoteBasisSections(state.quoteBasisSections)).find(({ sections }) => sections.length).group);
     else retagBasisLine("floors", 0, tag);
-    return { stored: state.quoteBasisSections[0].lines[0], beside: state.quoteBasisSections[0].lines.slice(1), shown: normalizeQuoteBasisSections(state.quoteBasisSections)[0].lines, kept: [...kept] };
+    return { stored: state.quoteBasisSections[0].lines[0], beside: state.quoteBasisSections[0].lines.slice(1), shown: normalizeQuoteBasisSections(state.quoteBasisSections)[0].lines, kept: [...kept],
+      priceAgain: state.lineItems.some((row) => Boolean(row.reincluded_catalog_selection)) };
   });
   // The Quote Basis group of each line after the steps, on a quote and on its copy.
   result.copies = (async () => {

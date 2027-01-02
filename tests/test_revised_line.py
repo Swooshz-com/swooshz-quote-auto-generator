@@ -64,7 +64,7 @@ class RevisedLineTests(unittest.TestCase):
                 else:
                     wrong.add((own, words))
         self.assertEqual(wrong, KNOWN_WRONG)
-        self.assertEqual(dict(counts), {"right": 535, "asked": 87})
+        self.assertEqual(dict(counts), {"right": 536, "asked": 87})
 
     def test_another_size_behind_a_name_or_an_item_only_mentioned_asks_and_offers_it(self):
         kind = "another size behind a name, and items only mentioned"

@@ -49,7 +49,7 @@ class ReviseMissedSizesTest(unittest.TestCase):
     def test_an_answer_that_leaves_out_a_size_staff_plainly_asked_for_is_refused(self):
         for message in ("make it 10 and white", "make it ten and white", "make it 10, white", "white, and make it 10pcs", "make them 10 for the hall", "change it to 10 or so, white",
                         "pls change to 10 & white", "can you set to 10 please, in white", "update to 1,200, white", "help me revise to 10; white", "white, should be 10",
-                        "qty: 10, white", "white, Qty = 10", "change quantity to 10, white", "white, total 10 pls", "make it 10 pcs white", "make it one hundred\nwhite"):
+                        "qty: 10, white", "white, Qty = 10", "change quantity to 10, white", "make that 10 and white", "qty is 10, white", "white, total 10 pls", "make it 10 pcs white", "make it one hundred\nwhite"):
             self.assert_refused(MISSED, DOOR, message, WHITE)
         self.assert_refused(MISSED, DOOR, "make it 10 pcs", "Synthetic door (10 pcs)")
         self.assert_refused(MISSED, DOOR, "make it 2 for hall 2", "Synthetic door for hall 2")
@@ -57,6 +57,46 @@ class ReviseMissedSizesTest(unittest.TestCase):
         self.assert_refused(MISSED, DOOR, "make it 10 sqm", "Synthetic door", unit="sqm")
         self.assert_refused(MISSED, WALL, "make it 3m long", "Synthetic wall in white")
         self.assert_refused(MISSED, DOOR, "in white", WHITE, earlier=("make it 10",))
+
+    def test_a_number_the_answer_gives_as_a_measure_is_not_left_out(self):
+        for line, message, text in (
+                (DOOR, "height should be 2400", "Synthetic door, 2400mm high"), (DOOR, "height change to 2400 pls", "Synthetic door, 2400 high"),
+                (DOOR, "height should be 2400", "Synthetic door, height 2400"), (DOOR, "make it 2400 and white", "White synthetic door, 2400mm high"),
+                (DOOR, "thickness should be 18, white", "White synthetic door, 18 thick"), (DOOR, "length should be 2400", "Synthetic door, 2400 long"),
+                (DOOR, "height should be 8", "Synthetic door, 8 ft high"), ({**DOOR, "text": "Synthetic screen, 55 inch"}, "change to 65", "Synthetic screen, 65 inch"),
+                ({**DOOR, "text": "Synthetic door, 900mm wide"}, "change it to 1000", "Synthetic door, 1000mm wide"), (CARPET, "roll width should be 4", "Synthetic carpet, 4m rolls"),
+                (WALL, "height should be 2.4m, white", "White synthetic wall, 2.4m high"), (WALL, "make it 2.4m (H)", "Synthetic wall, 2.4m H"),
+                (WALL, "make it 0.5m thick", "Synthetic wall, 0.5m thick"), ({**WALL, "unit": "ft"}, "height should be 8", "Synthetic wall, 8 ft high")):
+            self.assert_taken(line, message, text)
+
+    def test_a_size_is_still_left_out_where_the_answer_gives_no_measure_for_it(self):
+        thick, rental, trim = {**DOOR, "text": "Synthetic door, 10mm thick"}, {**DOOR, "text": "Synthetic rental", "unit": "days"}, {**WALL, "text": "Synthetic trim", "unit": "ft"}
+        for line, message, text in (
+                # The number alone, beside the thing's name, or in front of words that only begin with a side.
+                (DOOR, "make it 10", "Synthetic door (10)"), (DOOR, "make it 10", "10 synthetic doors"), ({**DOOR, "text": "Synthetic door 2.4m high"}, "make it 10", "Synthetic door 2.4m high x 10"),
+                (DOOR, "make it 10, deep red", "10 deep red synthetic doors"), (DOOR, "make it 10", "Synthetic door, 10 pcs"), (DOOR, "make it 10", "Synthetic door, 10 pcs high"),
+                # In the line's own unit, or in letters that may be it.
+                (WALL, "make it 12m", "Synthetic wall, 12m long"), (WALL, "length should be 12", "Synthetic wall, 12 long"), (WALL, "length should be 12", "Synthetic wall, length 12"),
+                (trim, "make it 12", "Synthetic trim, 12 ft"), (trim, "make it 12", "Synthetic trim, 12 ft long"), (LABOUR, "make it 12", "Synthetic labour, 12h"), (rental, "make it 12", "Synthetic rental, 12d"),
+                # Staff said it is the size, typed the number for both, or the line had the measure before.
+                (DOOR, "make it 10 nos", "Synthetic door, 10mm thick"), (WALL, "make it 10m", "Synthetic wall, 10mm thick"), (DOOR, "qty 10", "Synthetic door, 10mm thick"),
+                (DOOR, "make it 10, 10mm thick", "Synthetic door, 10mm thick"), (thick, "make it 10 and white", "White synthetic door, 10mm thick")):
+            self.assert_refused(MISSED, line, message, text)
+
+    def test_a_size_in_any_unit_of_the_line_is_missed(self):
+        for unit in ("hrs", "days", "pax", "trips", "rolls", "nights", "man-days", "pairs", "kg", "sheets", "points"):
+            line = {**LABOUR, "quantity": 8, "unit": unit}
+            self.assert_refused(MISSED, line, f"make it 12 {unit}, in white", "White synthetic labour")
+            self.assert_refused(MISSED, DOOR, f"make it 12 {unit}, in white", WHITE, unit=unit)
+        for message in ("make it 12 hours, in white", "make it 12h in white"):
+            self.assert_refused(MISSED, {**LABOUR, "quantity": 8}, message, "White synthetic labour")
+        # Only a length has a side: these are ten, deep red, and twelve, with lights.
+        self.assert_refused(MISSED, DOOR, "make it 10 nos deep red", "Deep red synthetic door")
+        self.assert_refused(MISSED, {**LABOUR, "unit": "days"}, "make it 12 days w lights", "Synthetic labour with lights")
+        self.assert_refused(MISSED, {**LABOUR, "unit": "trip"}, "make it 12 trips white", "White synthetic labour")
+        for message, text in (("make it 12 hrs a day", "Synthetic labour, 12 hrs a day"), ("make it 12 daylight lamps", "Synthetic labour for 12 daylight lamps")):
+            self.assert_taken({**LABOUR, "unit": "days"}, message, text)
+        self.assert_taken({**WALL, "unit": "ft"}, "make it 8 ft high", "Synthetic wall, 8 ft high")
 
     def test_a_note_misses_the_same_sizes(self):
         for message, text in (("make it one", "White access panels to be reviewed"), ("make the qty one, in white", "White access panels to be reviewed"),
@@ -94,11 +134,15 @@ class ReviseMissedSizesTest(unittest.TestCase):
                 # The hours stay in the words, and a size asked for beside them counts.
                 self.assert_taken(DOOR, f"make it {size}, open {hours}", text, quantity=size)
                 self.assert_taken(DOOR, f"open {hours}", text)
+        # What is asked for in another clause asks for no hour.
+        for message in ("make it white, open 9 to 5", "need it white. open 9 to 5"):
+            self.assert_refused(UNSTATED, DOOR, message, f"{WHITE}, open 9 to 5", quantity=9)
 
     def test_a_size_that_looks_like_an_hour_is_still_taken(self):
         for line, message, size in (
                 (DOOR, "change 9 to 5", 5), (DOOR, "qty 9 to 5", 5), ({**DOOR, "quantity": 9}, "9 to 5", 5), (DOOR, "9 to 5 panels", 5), (DOOR, "10 to 8 pcs", 8), (DOOR, "5 to 9", 9),
                 (DOOR, "make it 22.00", 22), (CARPET, "revised area from 22.00", 22), (CARPET, "area from 30.00 to 22.50", 22.5), (DOOR, "from 22.00 sqm", 22),
+                (WALL, "length at 12.50", 12.5), (WALL, "length after 12.50", 12.5), ({**WALL, "unit": "m run"}, "length from 21.00", 21),
                 (LABOUR, "1200 hrs", 1200), (DOOR, "make it 1200 hrs", 1200), (DOOR, "qty 5 - 9am setup", 5), (DOOR, "make it 2200 x 900", 2200)):
             self.assert_taken(line, message, line["text"], quantity=size)
 

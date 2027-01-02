@@ -126,6 +126,15 @@ class ConfirmRowsTest(unittest.TestCase):
             with self.subTest(press=tag):
                 self.assertEqual([(line["tag"], line["text"], line["quantity"]) for line in after["shown"]], [(tag, "rubber mat", 12)])
 
+    def test_a_tick_asks_for_the_old_price_again_only_of_a_line_shown_as_left_out(self):
+        """The first tag in the words says how the line is shown, not the line's own tag or a later one."""
+        for words, own, left_out in (("Exclude: rubber mat", "Include", True), ("Include: rubber mat", "Exclude", False), ("Include: Exclude: rubber mat", "Include", False),
+                                     ("Exclude: Include: rubber mat", "Include", True), ("rubber mat", "Exclude", True)):
+            line = {"id": "row-1", "tag": own, "text": words, "quantity": 4, "unit": "nos", "pricing_keyword": ITEM["id"]}
+            for _line, tag, after in self.pressed([line], [priced("row-1", words="rubber mat")]):
+                with self.subTest(words=words, own=own, press=tag):
+                    self.assertEqual(after["priceAgain"], left_out and tag == "Include")
+
     def test_a_block_press_passes_over_a_booth_size_the_block_does_not_show(self):
         booth = {"id": "row-2", "tag": "Include", "text": "Include: Booth size: 6m x 3m"}
         for _line, tag, after in self.pressed([{"id": "row-1", "tag": "Confirm", "text": "Include: rubber mat"}], beside=[booth]):
