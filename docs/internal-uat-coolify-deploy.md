@@ -1580,11 +1580,13 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      is not a failure. When another default template is set, the run says what it
      was and what it is now, and is no pass: it never sets it, but cannot tell a
      person from a fault of the app. Ask the admins. If one of them set it, record
-     that beside the result: it is no failure of the app either. The clean line
-     says the same and still gives 0. The run leaves nothing for the owner to look
-     at: the owner makes their own quote in their own test. An item the result
-     names as left, or as new and not proved the run's (`not_proved_ours`), needs a
-     person to look at it.
+     that beside the result: it is no failure of the app either, but only when the
+     result names nothing else. So `stopped`, `errors` and `notices` are empty, and
+     no line reads `FAIL`. Anything there is a failure as ever, and the screen names
+     it too. The clean line says the same of the template and still gives 0. The run
+     leaves nothing for the owner to look at: the owner makes their own quote in
+     their own test. An item the result names as left, or as new and not proved the
+     run's (`not_proved_ours`), needs a person to look at it.
    - **3D files:** when the page takes them and `release-settings.json` names the
      3D helper, this run adds step 6's made-up `.blend` to its first quotes, one
      of each sign-in. The admin's is analysed with it: the same one paid analysis as

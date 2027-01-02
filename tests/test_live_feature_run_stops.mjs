@@ -12,7 +12,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { startForCtrlC } from "./ctrl_c.mjs";
-import { ADMIN_ENV, assertNothingPrivate, linesSoFar, outputOf, STAFF_ENV, StaffsApp, stopWhen } from "./live_run_app.mjs";
+import { ADMIN_ENV, assertNothingPrivate, CUSTOMER, linesSoFar, outputOf, STAFF_ENV, StaffsApp, stopWhen } from "./live_run_app.mjs";
 import { drive } from "./live_run_driver.mjs";
 import { CORE_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 
@@ -254,6 +254,34 @@ test("a person sets another default template during the run: a line of its own s
   assert.deepEqual(await app.everything(), before, "something of the run is left");
 });
 
+test("faults of the app beside another default template: the screen names them too, by kind and number only", { timeout: 200000 }, async (t) => {
+  const before = await app.everything();
+  const setDefault = async (id) => assert.equal((await app.run.api(app.pages.admin, "POST", "/api/settings/quote-templates/default", { template_id: id })).status, 200);
+  const was = JSON.parse(before.templates).default_template_id;
+  t.after(() => setDefault(was));
+  const front = await gateway(app.run.server.baseUrl, { down: ({ headers }) => headers["x-fault"] === "1" });
+  t.after(front.close);
+  // Neither fails its step. What a page throws can hold any text, and Playwright then gives that as the error's name.
+  const faults = step("admin", "DB-04", "The app has faults that fail no step", async (kit, page) => {
+    await page.home();
+    await page.page.evaluate(async (customer) => {
+      for (const thrown of [new TypeError("x"), `${customer}: x`]) setTimeout(() => { throw thrown; });
+      await fetch("/api/session", { headers: { "x-fault": "1" } });
+    }, CUSTOMER);
+    await setDefault("standard");
+  });
+  const settings = app.settings({ cap: 0, baseUrl: front.baseUrl });
+  const printed = [];
+  const code = await drive(settings, (line) => printed.push(line), { coreSteps: [faults], wait: soon });
+  const { out, result } = outputOf(settings);
+  assert.deepEqual([code, result.result, result.stopped, result.notices, result.counts.fail, result.clean_up.default_template_same, result.errors.length], [1, "fail", null, [], 0, false, 3], printed.join("\n"));
+  const named = printed.find((line) => line.startsWith("The app had faults")) ?? "";
+  assert.match(named, /^The app had faults, and each is a failure of its own: /, printed.join("\n"));
+  assert.ok(named.includes("an error in its page (2 times)") && named.includes("the server answered 502 (once)"), named);
+  assert.ok(named.endsWith(` See errors in ${path.relative(process.cwd(), path.join(out, "result.json"))}`), named);
+  assert.ok(!printed.join("\n").includes(CUSTOMER), named);
+});
+
 test("a save that was never answered: the run and every clean-up after it end with the sentence, since it may still appear", { timeout: 200000 }, async (t) => {
   const before = await app.everything();
   const front = await gateway(app.run.server.baseUrl, { down: ({ headers }) => headers["x-no-answer"] === "1" });
@@ -278,16 +306,19 @@ test("the result cannot be written: the run says that it ran, and ends with the 
   for (const isLeft of [true, false]) {
     const settings = app.settings({ cap: 0, baseUrl: front.baseUrl });
     const logs = path.join(settings.work, "live-run");
-    // A folder is where the file must go.
-    const block = meanwhile(() => { fs.mkdirSync(path.join(logs, fs.readdirSync(logs)[0], "result.json")); off = isLeft; });
+    // A folder is where the file must go: the result's only, or that of both files.
+    const block = meanwhile(() => { for (const name of isLeft ? ["result.json"] : ["result.json", "lines.md"]) fs.mkdirSync(path.join(logs, fs.readdirSync(logs)[0], name)); off = isLeft; });
     const printed = [];
     const code = await drive(settings, (line) => { printed.push(line); if (line.startsWith("Left behind: ")) off = false; }, { coreSteps: [savesQuote(), block], wait: soon });
     const out = path.join(logs, fs.readdirSync(logs)[0]);
     assert.equal(code, 1, printed.join("\n"));
     assert.ok(!printed.join("\n").includes("Not started"), printed.join("\n"));
     const counted = printed.findIndex((line) => COUNTED.test(line));
-    assert.match(printed[counted - 1], /^The run did run, but its result could not be written in .+ \(EISDIR\)\. What is on this screen is all there is of it\.$/, printed.join("\n"));
-    assert.ok(!printed[counted].includes("See "), "it names a file that is not there");
+    const where = path.relative(process.cwd(), out);
+    const lines = path.join(where, "lines.md");
+    assert.equal(printed[counted - 1], `The run did run, but its result could not be written in ${where} (EISDIR). ${isLeft ? "Only lines.md is there: the rest is on this screen and nowhere else." : "What is on this screen is all there is of it."}`, printed.join("\n"));
+    assert.equal(printed[counted].endsWith(` not run. See ${lines}`), isLeft, "it names a file that is not there, or not the one that is");
+    if (isLeft) assert.match(fs.readFileSync(lines, "utf8"), /DB-04/);
     if (isLeft) {
       saysLeftLast(printed, out);
       const { code: cleaned, said } = await cleanUpOf(settings, out);

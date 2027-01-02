@@ -128,6 +128,17 @@ export function whatIsLeft({ left, still_there: stillThere = [], not_proved_ours
   ];
 }
 
+// The app's faults for the screen: each kind, and how often. What a page threw can hold anyone's text, its name included, so
+// that stays in the result file.
+function faultsOf(errors) {
+  const times = new Map();
+  for (const error of errors) {
+    const kind = error.startsWith("page error") ? "an error in its page" : error;
+    times.set(kind, (times.get(kind) ?? 0) + 1);
+  }
+  return [...times].map(([kind, count]) => `${kind} (${count === 1 ? "once" : `${count} times`})`).join(", ");
+}
+
 const cleanLineFor = (list, { allowLoopbackHttp }) => `node scripts/live-feature-run.mjs clean --run "${path.relative(process.cwd(), path.resolve(list))}"${allowLoopbackHttp ? " --allow-loopback-http" : ""}`;
 
 // Whether an item on the run's list is not known to be gone. One the app said no to was never made; a save that was never
@@ -396,16 +407,19 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   const shown = (file) => path.relative(process.cwd(), file);
   // The run has ended by now, so a disk that takes no more must not make it look as if it never began. Without its result it
   // is no pass. The result itself comes last, so that it is there only when all is.
-  let written = true;
+  const files = { lines: path.join(out, "lines.md"), result: path.join(out, "result.json") };
+  const written = { lines: false, result: false };
   try {
-    await fs.writeFile(path.join(out, "lines.md"), Checklist.table(lines));
-    await fs.writeFile(path.join(out, "result.json"), JSON.stringify({ result: passed ? "pass" : "fail", ...result, lines }, null, 2) + "\n");
+    await fs.writeFile(files.lines, Checklist.table(lines));
+    written.lines = true;
+    await fs.writeFile(files.result, JSON.stringify({ result: passed ? "pass" : "fail", ...result, lines }, null, 2) + "\n");
+    written.result = true;
   } catch (error) {
-    written = false;
-    print(`The run did run, but its result could not be written in ${shown(out)} (${error.code ?? live.say(error)}). What is on this screen is all there is of it.`);
+    print(`The run did run, but its result could not be written in ${shown(out)} (${error.code ?? live.say(error)}). ${written.lines ? "Only lines.md is there: the rest is on this screen and nowhere else." : "What is on this screen is all there is of it."}`);
   }
-  const well = passed && written;
-  print(`${well ? "PASS" : "FAIL"}: ${result.counts.pass} lines pass, ${result.counts.part} only in part, ${result.counts.fail} fail, ${result.counts.not_run} not run.${written ? ` See ${shown(path.join(out, "lines.md"))}` : ""}`);
+  if (result.errors?.length) print(`The app had faults, and each is a failure of its own: ${faultsOf(result.errors)}.${written.result ? ` See errors in ${shown(files.result)}` : ""}`);
+  const well = passed && written.result;
+  print(`${well ? "PASS" : "FAIL"}: ${result.counts.pass} lines pass, ${result.counts.part} only in part, ${result.counts.fail} fail, ${result.counts.not_run} not run.${written.lines ? ` See ${shown(files.lines)}` : ""}`);
   sayIfLeft(print, items, result.clean_up, cleanLine);
   return well ? 0 : 1;
 }
