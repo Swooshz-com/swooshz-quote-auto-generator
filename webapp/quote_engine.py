@@ -1179,14 +1179,21 @@ def without_sizes_and_counts(value: str) -> str:
     return HOW_MANY.sub(" ", SIDES_OR_LENGTH.sub(" ", value))
 
 
+def names_only_a_size_or_a_count(value: str) -> bool:
+    """Whether a phrase names nothing: "3m x 3m", "3m wide", "2 nos", "x2" or "". A colour or a code ("USB3") may be that of a part."""
+    sizes = HOW_MANY.sub(" ", value)
+    return not (re.search(r"(?<!\w)[a-z]+-?\d", sizes, re.IGNORECASE) or set(NUMBER_UNIT_AND_SIDE.sub(" ", sizes).casefold().split()) - {"x", "\u00d7"})
+
+
 def denies_its_own_item(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
     """Whether a line says that this item itself is not there: "Not a gazebo", "No gazebo" or "Gazebo not included" for "Gazebo"
     (#446 row 71). What is denied has to be the thing the item is, in no words but the item's own, so "no sides", "not white" and
     "no gazebo weights" deny nothing of it. In "2 no gazebo" the "no" counts.
 
     A denial behind the name is the item's where it stands in the name's phrase or in one of its own, with only what the item is
-    like between them: "Gazebo, white, by others", not "Gazebo, sides by others" (row 85). What the item is like may also stand behind
-    it: "Gazebo by client 3m x 3m" (row 90). A colon behind it gives the reason
+    like between them: "Gazebo, white, by others", not "Gazebo, sides by others" (row 85). A phrase of its own may also hold a size or a
+    count: "Gazebo (3m x 3m by client)". It may not hold a colour, which can be that of a part: "Gazebo, white by client" (row 96).
+    What the item is like may also stand behind it: "Gazebo by client 3m x 3m" (row 90). A colon behind it gives the reason
     ("Gazebo not included: client brings own"), but where a mark parts it from the name it opens a list of what else is left out
     ("Gazebo (not included: sides)", row 89)."""
     as_written = with_its_name_as_one_sign(line_text, item).translate(OTHER_BRACKETS)  # After the name, which may have such marks.
@@ -1222,7 +1229,7 @@ def says_it_is_not_there(text: str, item: dict[str, Any], evidence: CatalogEvide
         if (its_name and not RELATIONS.search(re.split(PHRASE_MARK, before)[-1])  # "Cover for gazebo not included".
                 and only_says_what_a_thing_is_like(" ".join([*parted, last])) and not (
                     # The mark behind a name in brackets is the app's own, also once the brackets are gone: "[ <item> ] - white by others".
-                    parted and last.strip() and not re.match(r"\s*(?:\]\s*|\s)-\s[^,:;()\[\]\-\u2013\u2014]*$", between))
+                    parted and not names_only_a_size_or_a_count(last) and not re.match(r"\s*(?:\]\s*|\s)-\s[^,:;()\[\]\-\u2013\u2014]*$", between))
                 and not (parted and denied["left_out"] and re.match(r"\s*:\s*\S", text[max(denied.end(), denied.end("like")):]))
                 # "No <item> provided by the hall": so it is for the quote.
                 and not (denied["side"] and re.search(rf"\b(?:{DENIALS})\b", re.split(PHRASE_MARK, before)[-1], re.IGNORECASE))):
