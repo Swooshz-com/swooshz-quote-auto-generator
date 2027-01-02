@@ -516,6 +516,33 @@ async function long() {
   }
   // The first 20 by name, then how many more: 40 would take the message off the screen.
   same(told, Array(2).fill({ named: 20, more: true, inside: [true, true] }), "the message on a long quote cannot be read and closed");
+  // On a phone it is taller than the screen: its X stays in reach, and the keys scroll the words to their end (#430).
+  for (const [width, height] of [[320, 568], [390, 844], [667, 375]]) {
+    await page.setViewportSize({ width, height });
+    const message = () => page.evaluate(() => {
+      const [popup, words, close] = ["#stepMessagePopup", "#stepMessagePopupMessages", "#stepMessagePopupClose"].map((one) => document.querySelector(one));
+      const range = document.createRange(), [box, shown, button] = [popup, words, close].map((one) => one.getBoundingClientRect());
+      const text = words.lastElementChild.firstChild, sees = (at) => {
+        range.setStart(text, at); range.setEnd(text, at + 1);
+        const letter = range.getBoundingClientRect();
+        return letter.top >= shown.top && letter.bottom <= shown.bottom;
+      };
+      return { inside: box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth,
+        xInReach: close.contains(document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2)),
+        sees: [sees(0), sees(text.length - 1)], focused: document.activeElement === words };
+    });
+    await page.waitForFunction(() => document.querySelector("#stepMessagePopupMessages").tabIndex === 0);
+    const first = await message();
+    await page.locator("#stepMessagePopupClose").focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("End");
+    await page.waitForFunction(() => { const { scrollTop, scrollHeight, clientHeight } = document.querySelector("#stepMessagePopupMessages"); return scrollTop + clientHeight >= scrollHeight - 1; });
+    same([first, await message()], [{ inside: true, xInReach: true, sees: [true, false], focused: false }, { inside: true, xInReach: true, sees: [false, true], focused: true }],
+      `the message cannot be read and closed on a screen of ${width} x ${height}`);
+    await page.keyboard.press("Home");
+    await page.waitForFunction(() => document.querySelector("#stepMessagePopupMessages").scrollTop === 0);
+    await page.evaluate(() => document.activeElement.blur());
+  }
   await page.setViewportSize({ width: 1280, height: 900 });
   same(await confirm("after"), "output", "a second Confirm did not go on");
   await rows("???");

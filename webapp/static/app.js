@@ -14334,6 +14334,13 @@ class StepMessagePopup {
 
   bind() {
     this.closeButton?.addEventListener("click", () => this.dismiss());
+    window.addEventListener("resize", () => this.letKeysScroll());
+  }
+
+  // A message taller than the screen scrolls inside itself; Tab then also stops at its words, so the arrow keys can scroll them.
+  letKeysScroll() {
+    if (this.list.scrollHeight > this.list.clientHeight) this.list.tabIndex = 0;
+    else this.list.removeAttribute("tabindex");
   }
 
   isOpen() {
@@ -14367,6 +14374,8 @@ class StepMessagePopup {
     this.popup.setAttribute("role", error ? "alert" : "status");
     this.popup.setAttribute("aria-live", error ? "assertive" : "polite");
     this.popup.hidden = false;
+    this.list.scrollTop = 0;
+    this.letKeysScroll();
     if (!error) {
       this.timers.push(window.setTimeout(() => {
         this.popup.classList.add("is-fading");
