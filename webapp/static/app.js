@@ -18792,10 +18792,11 @@ function applyBasisTag(sectionId, nextTag, lineIndex = null, group = null) {
 // The tick and X, and Re's Include or Exclude after Apply, all save a tag change through here.
 function commitBasisTagPlan(plan) {
   const { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged, marksOnly } = plan;
-  // Staff pressed X on lines a block's X took out already: only whose X it is changes, so Output and the files stay.
+  // Staff pressed X on lines a block's X took out already: only whose X it is changes, so Output and the files stay, and
+  // only these lines are sent, as below. After a Confirm a save of lines cannot say that the basis stays confirmed.
   if (marksOnly) {
     state.quoteBasisSections = sections;
-    keepQuoteChange();
+    keepQuoteChange(changedLineIds.every(Boolean) ? { lineDecisions: changedLineIds } : {});
     return;
   }
   const outputsCleared = deferralChanged && HeldOutput.clearForBasisChange();

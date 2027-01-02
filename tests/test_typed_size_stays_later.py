@@ -171,6 +171,11 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
         self.assertEqual({**after, "canopy": None}, {**before, "canopy": None})
         self.assertTrue(after["confirmed"])
 
+    def test_an_x_pressed_again_sends_only_its_line(self):
+        shown = self.quote(*CONFIRMED, ["block", ["Unmatched", "Exclude"]], ["save", None], ["tagSaved", ["canopy", "Exclude"]], ["open", "{quote}"], ["marks", None])
+        self.assertEqual(shown[-3]["sent"], ["/api/quote-sessions/line-decisions 200"])
+        self.assertEqual([shown[-1][line] for line in ("canopy", "crew")], [["Exclude", ""], ["Exclude", "Unmatched"]])
+
     def test_a_size_typed_in_both_places_reaches_the_excel(self):
         shown = self.quote(*ANSWERS, ["type", ["canopy", "6"]], ["tick", None], ["confirm", None], ["output", ["canopy", "quantity", "8"]], ["output", ["crew", "unit", "cartons"]],
                            ["output", ["stools", "quantity", "9"]], ["confirm", None], ["request", None])

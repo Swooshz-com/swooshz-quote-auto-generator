@@ -17,14 +17,15 @@ const ignored = new Proxy(function () {}, {
 const store = new Map();
 const storage = { get length() { return store.size; }, key: (index) => [...store.keys()][index] ?? null,
   getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, String(value)), removeItem: (key) => store.delete(key) };
-const saves = [];
+const saves = [], posts = [];
 const http = async (method, url, body) => {
   const response = await fetch(input.base_url + url, { method, headers: { ...input.headers, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
   if (method === "POST" && url === "/api/quote-sessions") saves.push(response.status);
+  if (method === "POST") posts.push(`${url} ${response.status}`);
   return JSON.stringify({ ok: response.ok, status: response.status, data: JSON.parse(await response.text()) });
 };
 const knownDetails = { value: input.details.project.known_details };
-const ctx = { inputText, console, http, saves, URL, URLSearchParams, TextEncoder, structuredClone, setTimeout, clearTimeout, AbortSignal, crypto: globalThis.crypto,
+const ctx = { inputText, console, http, saves, posts, URL, URLSearchParams, TextEncoder, structuredClone, setTimeout, clearTimeout, AbortSignal, crypto: globalThis.crypto,
   CSS: { escape: String }, MutationObserver: function () { return { observe() {} }; }, localStorage: storage, document: ignored,
   window: { localStorage: storage, sessionStorage: storage, setTimeout: () => 0, clearTimeout() {}, crypto: globalThis.crypto, location: { origin: input.base_url }, addEventListener() {} },
   elements: new Proxy({}, { get: (target, key) => (key === "knownDetails" ? knownDetails : ignored), set: () => true }),
@@ -104,6 +105,12 @@ const steps = {
         [normalizeBasisTag(line.tag) === "Exclude" ? "left out" : basisLineAllowsOutput(line) ? "ticked" : "open", Number(line.quantity), line.text, line.possible_pricing_matches?.[0]?.pricing_keyword || ""]])) };
   },
   // Staff press the tick or X of one line.
+  // The same press after a save, and with its own save: what it sent.
+  async tagSaved([id, tag]) {
+    clearQuoteSessionDraftSaveTimer(); const { section, index } = place(id), before = posts.length;
+    applyBasisTag(section.id, tag, index); sendQueuedQuoteSave(clearQuoteSessionDraftSaveTimer()); await quoteSessionDraftSavePromise;
+    return { sent: posts.slice(before) };
+  },
   async tag([id, tag]) { const { section, index } = place(id); applyBasisTag(section.id, tag, index); return look(); },
   // Staff press the tick or X of a block: one group's lines of each section it has.
   async block([group, tag]) { for (const section of [...state.quoteBasisSections]) retagBasisSectionConfirmLines(section.id, tag, group); return look(); },
