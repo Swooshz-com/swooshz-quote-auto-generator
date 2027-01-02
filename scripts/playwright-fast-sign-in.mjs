@@ -920,10 +920,10 @@ async function copiedStays(checks) {
   const { page, run } = checks;
   const quote = await PicturedQuote.make(checks);
   const windows = [];
-  for (const address of ["203.0.113.71", "203.0.113.72"]) windows.push(await openedWithoutPictures(checks, quote, address));
+  for (const address of ["203.0.113.71", "203.0.113.72", "203.0.113.73"]) windows.push(await openedWithoutPictures(checks, quote, address));
   await run.api(page, "DELETE", `${LIST}/${quote.id}`);
-  // Returns the copy's id, with the same person signed in again in another window.
-  const signedInBeside = async ({ fresh, held }, atSave = (sent) => sent.fallback()) => {
+  // Returns the copy's id, with the same person signed in again in another window. meanwhile: what staff do in this one first.
+  const signedInBeside = async ({ fresh, held }, { atSave = (sent) => sent.fallback(), meanwhile = null } = {}) => {
     await held.stop();
     await fresh.evaluate(() => {
       const { setItem } = Storage.prototype;
@@ -937,7 +937,8 @@ async function copiedStays(checks) {
     await comesTrue(fresh, () => state.authenticationRecoveryRequested && !state.quoteSessionRestoreBusy);
     checks.expect([new URL(fresh.url()).pathname, await notice(fresh), (await run.api(page, "GET", `${LIST}/${copy()}`)).status], ["/", [], 404], "the window whose sign-in ended while it saved the copy");
     await fresh.route(`**${LIST}`, (sent) => (sent.request().method() === "POST" ? atSave(sent) : sent.fallback()));
-    await fresh.evaluate(() => window.roomAgain());
+    if (meanwhile) await meanwhile(fresh);
+    else await fresh.evaluate(() => window.roomAgain());
     const beside = await fresh.context().newPage();
     await signIn(beside, run.server.baseUrl);
     await opened(beside);
@@ -964,7 +965,7 @@ async function copiedStays(checks) {
   await fresh.context().close();
 
   const { fresh: refused } = windows[1];
-  const unsaved = await signedInBeside(windows[1], (sent) => sent.fulfill({ json: { status: "saved" } }));
+  const unsaved = await signedInBeside(windows[1], { atSave: (sent) => sent.fulfill({ json: { status: "saved" } }) });
   checks.expect(await comesTrue(refused, () => !state.authenticationRecoveryRequested && quoteSaveConflict.held() && !quoteSessionDraftSavePromise && !appIsBusy()), true, "the new quote can still be saved after an answer that does not name it");
   await refused.waitForTimeout(500);
   const said = await allSaid(refused);
@@ -974,5 +975,24 @@ async function copiedStays(checks) {
   const later = await allSaid(refused);
   checks.expect(later.filter(([title, words]) => title === "Quote not saved" && words.startsWith("Your work is in a new quote now") && words.endsWith(NOT_COPIED)).length, 1, `the files that a new quote lacks are not said after a refresh (${JSON.stringify(later)})`);
   await refused.context().close();
+
+  // A size stood in a box left open, which the window closed to leave, and it still has no room: both are said, one after the other.
+  const { fresh: both } = windows[2];
+  const sized = await signedInBeside(windows[2], { meanwhile: async (one) => {
+    await run.openPanel(one, "basis");
+    await one.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
+    await one.locator("#basisReviewSurface .basis-quantity-input").fill("3");
+    // Nobody touches it for long enough, and the window hears of the sign-out, as from another one.
+    await one.evaluate(() => {
+      SignInElsewhere.LEFT_ALONE_MS = 0;
+      SignInElsewhere.ASK_AGAIN_MS = SignInElsewhere.ASK_AGAIN_MS.map((ms) => ms / 10);
+      void signInElsewhere.signedOut();
+    });
+    checks.expect(await comesTrue(one, () => entryNotKept?.text === "3" && !appIsBusy()), true, "the size is not kept to be told");
+  } });
+  checks.expect(await comesTrue(both, () => !elements.excelGeneratingModal.hidden && !quoteHasUnsentChange()), true, "a window with two things to say does not go on");
+  checks.expect(await allSaid(both), [["Not saved", 'You were typing "3" when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.'], await copiedWithoutFiles(both, sized)],
+    "what a window with two things to say tells");
+  await both.context().close();
 }
 await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, copiedSignedOut, copiedStays, lost, currency });
