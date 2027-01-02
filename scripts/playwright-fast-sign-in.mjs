@@ -646,20 +646,23 @@ async function limits(checks) {
 
 const NOT_COPIED = "4 files could not be copied, because the other quote no longer has them. Add them again. Code: NOT_FOUND.";
 
+// A browser that never had the quote's pictures opens it, and they stay on their way until held stops.
+async function openedWithoutPictures({ run }, { id }, address, unsent = [`${LIST}/${id}`]) {
+  const fresh = await run.signedInPage({ address });
+  await opened(fresh);
+  let reads = 0;
+  const held = await new HeldAnswers(fresh, [`${LIST}/${id}`], { only: (request) => follows(request) && (reads += 1) === 1, unsent }).start();
+  await run.openDashboardQuote(fresh, id, { picturesFollow: true });
+  return { fresh, held };
+}
+
 // A quote deleted on another computer before its pictures were here: its copy has what can still be had, and staff read
 // what cannot. The same files chosen again are in the copy.
 async function copied(checks) {
   const { page, run } = checks;
   const quote = await PicturedQuote.make(checks);
   const path = `${LIST}/${quote.id}`;
-  const freshWithout = async (address, unsent = [path]) => {
-    const fresh = await run.signedInPage({ address }); // a browser that never had the pictures
-    await opened(fresh);
-    let reads = 0;
-    const held = await new HeldAnswers(fresh, [path], { only: (request) => follows(request) && (reads += 1) === 1, unsent }).start();
-    await run.openDashboardQuote(fresh, quote.id, { picturesFollow: true });
-    return { fresh, held };
-  };
+  const freshWithout = (address, unsent) => openedWithoutPictures(checks, quote, address, unsent);
   // A copy of a quote left while its pictures were on their way has them all, also once that late answer is here.
   const early = await freshWithout("203.0.113.73", []);
   await leave({ page: early.fresh, flow: new QuoteFlow(run, early.fresh) });
@@ -716,6 +719,64 @@ async function copied(checks) {
   await comesTrue(other, () => !refusedQuoteSave.own().unsent && !quoteHasUnsentChange());
   checks.expect([saves >= 3, await other.evaluate(() => [elements.excelGeneratingModal.hidden, elements.excelGeneratingMessage.textContent])], [true, [false, both[1]]], "the box that names the missing files closed by itself");
   await other.context().close();
+}
+
+// The sign-in ends while the copy of a deleted quote is saved: once the same person is back, the page says which quote their
+// work is in and how many files it lacks, once. A copy that has all its files says nothing.
+async function copiedSignedOut(checks) {
+  const { page, run } = checks;
+  const quote = await PicturedQuote.make(checks);
+  const { fresh, held } = await openedWithoutPictures(checks, quote, "203.0.113.71");
+  const whole = await run.signedInPage({ address: "203.0.113.72" });
+  await opened(whole);
+  await run.openDashboardQuote(whole, quote.id);
+  await run.api(page, "DELETE", `${LIST}/${quote.id}`);
+  await held.stop();
+  const notice = (one) => one.evaluate(() => (elements.excelGeneratingModal.hidden ? [] : [elements.excelGeneratingTitle.textContent, elements.excelGeneratingMessage.textContent]));
+  // Returns the copy's id, with the same person signed in again.
+  const signedOutWhileSaving = async (one) => {
+    await run.openPanel(one, "customer");
+    await one.locator("#projectNumberEditor").fill("SQ-CHANGED");
+    await one.locator("#projectNumberEditor").press("Tab");
+    const save = one.getByRole("button", { name: "Save as a new quote" });
+    await save.waitFor({ state: "visible", ...WAIT });
+    let copy = "";
+    const route = async (sent) => {
+      if (sent.request().method() !== "POST") return sent.fallback();
+      copy ||= sent.request().postDataJSON().session_id;
+      await run.api(one, "POST", "/logout");
+      return sent.fallback();
+    };
+    await one.route(`**${LIST}`, route);
+    await save.click();
+    await one.waitForURL("**/login", WAIT);
+    await one.unroute(`**${LIST}`, route);
+    await signIn(one, run.server.baseUrl);
+    await opened(one);
+    await new QuoteFlow(run, one).idle();
+    return copy;
+  };
+  const filesOf = async (id) => (await checks.quote(id)).draft_files.map((file) => file.file_role);
+
+  const copy = await signedOutWhileSaving(fresh);
+  const [title, message = ""] = await notice(fresh);
+  const reference = await fresh.evaluate((id) => dashboardShortSessionReference({ session_id: id }), copy);
+  checks.expect([await fresh.evaluate(() => state.activeAppView), copy !== quote.id, await filesOf(copy)], ["dashboard", true, ["quote_company_logo"]], "the copy whose save ended the sign-in");
+  checks.expect([title, message], ["Saved as a new quote", `Your work is saved as a new quote, Ref ${reference}. The other quote was not changed. ${NOT_COPIED}`],
+    "files that could not be copied are not said after a new sign-in");
+  await fresh.screenshot({ path: `${run.runRoot}/not-copied.png` });
+  if (title) await fresh.locator("#excelGeneratingCloseButton").click();
+  await fresh.reload();
+  await opened(fresh);
+  await run.openDashboardQuote(fresh, copy);
+  await fresh.reload();
+  await opened(fresh);
+  checks.expect(await notice(fresh), [], "files that could not be copied are said again");
+  await fresh.context().close();
+
+  const second = await signedOutWhileSaving(whole);
+  checks.expect([await notice(whole), (await filesOf(second)).length], [[], quote.files.length], "a copy that has all its files says that some are missing");
+  await whole.context().close();
 }
 
 // The connection fails while the pictures are on their way. Lost once, they are asked for again; and a file added meanwhile
@@ -845,4 +906,4 @@ async function watchUnavailable(page) {
   return () => page.evaluate(() => window.everUnavailable);
 }
 
-await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, lost, currency });
+await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, copiedSignedOut, lost, currency });

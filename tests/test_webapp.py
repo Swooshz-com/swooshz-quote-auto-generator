@@ -25298,7 +25298,7 @@ const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
 function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
 const browserTabRecovery = { touch() {} };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
-let entryNotKept = null;
+let entryNotKept = null, filesNotCopied = null;
 const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
@@ -28300,6 +28300,7 @@ const document = { activeElement: null };
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
 function recoveryEntryNotKept() { return null; }
+function recoveryFilesNotCopied() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28371,7 +28372,7 @@ function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
-let entryNotKept = null;
+let entryNotKept = null, filesNotCopied = null;
 const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
@@ -28598,6 +28599,7 @@ const elements = {
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
 function recoveryEntryNotKept() { return null; }
+function recoveryFilesNotCopied() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28681,7 +28683,7 @@ function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
-let entryNotKept = null;
+let entryNotKept = null, filesNotCopied = null;
 const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
@@ -28895,6 +28897,7 @@ const elements = {};
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
 function recoveryEntryNotKept() { return null; }
+function recoveryFilesNotCopied() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28967,7 +28970,7 @@ function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
-let entryNotKept = null;
+let entryNotKept = null, filesNotCopied = null;
 const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
@@ -29344,7 +29347,7 @@ let browserRecoveryEpoch = 0;
 // This page's tab id (#209): its recovery records and stored files carry it.
 const browserTabRecovery = { id: "b".repeat(32), touch: () => {}, key: name => `${name}:${"b".repeat(32)}` };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
-let entryNotKept = null;
+let entryNotKept = null, filesNotCopied = null;
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 let quoteSessionDraftSaveTimer = null;

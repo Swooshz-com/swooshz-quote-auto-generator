@@ -7964,6 +7964,7 @@ function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
   const acknowledged = recoveryAcknowledgement();
   const copy = { ...snapshot, page: ownQuoteSaves.page, cleanAt: acknowledged ? { ...acknowledged, open: recoveryWorkIsOpen(snapshot.basisChat) } : null };
   if (entryNotKept && entryNotKept.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) copy.entryNotKept = entryNotKept;
+  if (filesNotCopied && filesNotCopied.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) copy.filesNotCopied = filesNotCopied;
   const reMessage = halfTypedReMessage.now();
   if (reMessage) copy.reMessage = reMessage;
   if (filesWaiting.files.length) copy.filesWaiting = filesWaiting.forCopy();
@@ -8647,6 +8648,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   ownQuoteSaves.restore(isOwnedBrowserSnapshot ? savedState : null);
   if (isOwnedBrowserSnapshot) {
     entryNotKept = recoveryEntryNotKept(savedState);
+    filesNotCopied = recoveryFilesNotCopied(savedState);
     halfTypedReMessage.restore(savedState);
     filesWaiting.restore(savedState);
   } else filesWaiting.drop((file) => !file.sessionId);
@@ -23115,6 +23117,49 @@ function sayEntryNotKept() {
   });
 }
 
+// The files that "Save as a new quote" could not copy, { count, sessionId } of the new quote: kept with the tab's browser copy
+// until staff have been told, also when the sign-in ends while the copy is saved (#429).
+let filesNotCopied = null;
+
+function recoveryFilesNotCopied(copy) {
+  const { count, sessionId } = isPlainObject(copy.filesNotCopied) ? copy.filesNotCopied : {};
+  return Number.isInteger(count) && count > 0 && sessionId && sessionId === safeQuoteSessionId(copy.quoteSessionId || "") ? { count, sessionId } : null;
+}
+
+// What a message about the new quote ends with, or "" when it has all its files.
+function filesNotCopiedWords(count) {
+  const them = count === 1 ? "it" : "them";
+  return count ? ` ${withErrorCode(`${count} file${count === 1 ? "" : "s"} could not be copied, because the other quote no longer has ${them}. Add ${them} again.`, "NOT_FOUND")}` : "";
+}
+
+function filesNotCopiedAreSaid() {
+  if (!filesNotCopied) return;
+  filesNotCopied = null;
+  saveSessionState();
+}
+
+// The page opened again before it could say so.
+function sayFilesNotCopied() {
+  const note = filesNotCopied;
+  if (!note) return;
+  const saved = validQuoteDraftVersion(state.pricingDraftVersion) && safeQuoteSessionId(state.quoteSessionId || "") === note.sessionId;
+  showQuoteNotSavedModal((saved ? savedAsNewQuoteWords(note.sessionId) : inNewQuoteWords(note.sessionId)) + filesNotCopiedWords(note.count), saved ? "Saved as a new quote" : undefined, {
+    isTrue: () => filesNotCopied === note,
+    waits: () => !elements.excelGeneratingModal.hidden,
+    anyView: true,
+    shown: filesNotCopiedAreSaid,
+  });
+}
+
+function savedAsNewQuoteWords(sessionId) {
+  const reference = dashboardShortSessionReference({ session_id: sessionId });
+  return `Your work is saved as a new quote${reference ? `, Ref ${reference}` : ""}. The other quote was not changed.`;
+}
+
+function inNewQuoteWords(sessionId) {
+  return `Your work is in a new quote now, Ref ${dashboardShortSessionReference({ session_id: sessionId })}.`;
+}
+
 // Signing out in another window cleared this one's copy as well: with nothing unsaved here, it stays cleared (#209).
 function clearedCopyStaysCleared() {
   try {
@@ -24675,8 +24720,8 @@ function newQuoteNotMadeMessage(data) {
 // Basis decisions and Output, has no Excel or PDF of its own and no source prices: Confirm prices it for itself, and a
 // copy of a confirmed quote is priced in place. Returns { session, typedTaxStays }, { error } (the message staff see,
 // empty for the save's own; with notSaved the copy was made and only its last save failed), or null once isCurrent()
-// says the work was replaced.
-async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targetSessionId, isCurrent) {
+// says the work was replaced. onFiles: called once the copy has every file that it can have.
+async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targetSessionId, isCurrent, onFiles = () => {}) {
   const sourceHasOutput = draftHasOutput(draftState);
   const source = draftState;
   draftState = {
@@ -24703,6 +24748,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
   draftFileContents.noteCopy(targetSessionId, sourceSessionId, draftFiles);
   await draftFileContents.load(draftFiles);
+  onFiles();
   // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:
   // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
   // It holds no price of its source's, so a pricing reference changed since then is taken as it is now.
@@ -29307,7 +29353,10 @@ class QuoteSaveConflict {
         const referencesRead = await readReferencesToOpenQuote();
         if (!pageStays()) return false;
         copied = referencesRead || state.authenticationRecoveryRequested
-          ? await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, newClientQuoteSessionId(), isCurrent)
+          ? await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, newClientQuoteSessionId(), isCurrent, () => {
+            const count = draftFileContents.unloaded().length;
+            filesNotCopied = count ? { count, sessionId: safeQuoteSessionId(state.quoteSessionId) } : null;
+          })
           : { error: withErrorCode(COPY_REFERENCES_UNREAD_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE") };
         // Gone with a quote deleted before its pictures were here: staff hear of it, as the copy lacks them (#429).
         filesMissing = draftFileContents.unloaded().length;
@@ -29320,39 +29369,38 @@ class QuoteSaveConflict {
       }
     }
     if (!copied || !isCurrent()) return false;
-    const them = filesMissing === 1 ? "it" : "them";
-    const missing = filesMissing ? ` ${withErrorCode(`${filesMissing} file${filesMissing === 1 ? "" : "s"} could not be copied, because the other quote no longer has ${them}. Add ${them} again.`, "NOT_FOUND")}` : "";
+    const missing = filesNotCopiedWords(filesMissing);
     if (copied.notSaved) {
       // The work is on this page as the new quote, with its prices: the next save sends them.
       showCopyOnPage(copied);
-      const here = `Your work is in a new quote now, Ref ${dashboardShortSessionReference({ session_id: state.quoteSessionId })}.`;
+      const here = inNewQuoteWords(state.quoteSessionId);
       // Held, as when the answer was cut off, the dialog has its two ways out and says why.
       const held = this.held();
       const failure = held ? copied.notSaved : { ...copied.notSaved, copy_unsaved: `${here} ${NEW_QUOTE_LAST_SAVE_FAILED_MESSAGE}` };
       // The dialog closes by itself once a save goes through, but not while it also names files to add again.
       refusedQuoteSave.refused(filesMissing ? copied.notSaved : failure);
-      showQuoteNotSavedModal((held ? `${here} ` : "") + quoteSessionDraftSynchronizationFailureMessage(failure) + missing);
+      showQuoteNotSavedModal((held ? `${here} ` : "") + quoteSessionDraftSynchronizationFailureMessage(failure) + missing, undefined, { shown: filesNotCopiedAreSaid });
       return false;
     }
     if (!copied.session) {
-      showQuoteNotSavedModal((copied.error || "Your work could not be saved as a new quote. Please try again.") + missing);
+      showQuoteNotSavedModal((copied.error || "Your work could not be saved as a new quote. Please try again.") + missing, undefined, { shown: filesNotCopiedAreSaid });
       return false;
     }
     // Staff go on in the new quote as it was saved, as Modify quote opens it.
     const opened = await modifyDashboardQuote(copied.session.session_id);
     if (!isCurrent()) return false;
     if (!opened) showQuoteFlow();
-    const reference = dashboardShortSessionReference(copied.session);
     showExcelGeneratingModal({
       eyebrow: "Quote workspace",
       title: "Saved as a new quote",
-      message: `Your work is saved as a new quote${reference ? `, Ref ${reference}` : ""}. The other quote was not changed.${copied.typedTaxStays ? ` ${COMMERCIAL_DETAILS_REASON}` : ""}${missing}`,
+      message: `${savedAsNewQuoteWords(copied.session.session_id)}${copied.typedTaxStays ? ` ${COMMERCIAL_DETAILS_REASON}` : ""}${missing}`,
     });
     elements.excelGeneratingSpinner.hidden = true;
     elements.excelGeneratingActions.hidden = false;
     elements.excelGeneratingActionButton.hidden = true;
     elements.excelGeneratingModal.classList.add("is-ready");
     elements.excelGeneratingCloseButton?.focus();
+    filesNotCopiedAreSaid();
     return true;
   }
 
@@ -30574,6 +30622,7 @@ async function boot() {
   quoteSaveConflict.report({ once: true });
   halfTypedReMessage.sayIfNotPutBack();
   sayEntryNotKept();
+  sayFilesNotCopied();
   quoteSaveConflict.noteSize();
   if (newSignIn) saveWorkspaceViewState();
   if (takenFrom && !state.quoteSessionDraftSaveStarted) await sayNewQuoteWasLeft(filesGoneFromQuote());
