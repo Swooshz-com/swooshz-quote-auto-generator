@@ -33,6 +33,9 @@ CHECKS = {
     'leftAlone': (
         'aBoxLeftOpenHoldsTheWindowForFiveMinutes',
         'everyBoxAWindowClosedIsNamedExceptOneTypedAgain',
+        'aClosedPriceIsNamedAfterAnotherUnitAndOtherWordsForItsLine',
+        'aClosedPriceIsNamedAfterTheDeleteQuestion',
+        'theOthersAreNamedWhenResetDraftPutBackOneClosedSize',
     ),
     'samePerson': (
         'theChangeIsThereAfterSigningInAgain',

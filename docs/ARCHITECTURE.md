@@ -294,8 +294,9 @@ request is only what the page says. The page decides no more than whether to ask
   typed there since. The server decides at Confirm.
 - **A block's X and then its tick** puts back every line that X took out: the X notes its block on them (`block_x`), and the
   tick finds them wherever they stand since. One that Re gave other words then asks for its price. Two stay out, for staff to
-  tick themselves: a line they X'd again on its own, and one that got another item meanwhile, as nobody saw that price. A
-  block left with no line is not shown; its lines go back by a tick where they stand.
+  tick themselves: a line that moved to another block and that they X'd again on its own, and one that got another item
+  meanwhile, as nobody saw that price. Every line that stands in the block goes in with its tick, also one staff X'd on its own. A block
+  left with no line is not shown; its lines go back by a tick where they stand.
   The note stays on the line of the Quote Basis: no row, price or Quotation API answer holds it.
 - A saved quote is not rewritten: it changes when staff next confirm it.
 

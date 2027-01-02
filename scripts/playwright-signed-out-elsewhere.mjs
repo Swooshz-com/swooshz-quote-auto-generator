@@ -1058,20 +1058,26 @@ async function leftAlone() {
       detail: { before, after, described, stay, stayOn, typed, wrong, unsaid, on, saidAtOnce } };
   });
 
-  // Without room for its own copy the window stays, and closes one box after the other. Staff read all of them once it goes on,
-  // except the one they typed again (#209 row 135).
-  await testCase("everyBoxAWindowClosedIsNamedExceptOneTypedAgain", async (page) => {
-    const PRICE = "unit_price_override", cell = (field, at = "edit") => page.locator(`#pricingMatchesBody [data-output-${at}-field="${field}"]`).first();
-    const openCell = async (field) => {
-      await run.openPanel(page, "output");
-      await cell(field).dblclick();
-      return cell(field, "editor");
-    };
-    const openSize = async () => {
-      await run.openPanel(page, "basis");
-      await page.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
-      return page.locator("#basisReviewSurface .basis-quantity-input");
-    };
+  // Without room for its own copy a window stays, and closes one box after the other. Staff read all of them once it goes on,
+  // except one they gave something else since (#209 row 135).
+  const PRICE = "unit_price_override";
+  const openCell = async (page, field) => {
+    await run.openPanel(page, "output");
+    await page.locator(`#pricingMatchesBody [data-output-edit-field="${field}"]`).first().dblclick();
+    return page.locator(`#pricingMatchesBody [data-output-editor-field="${field}"]`).first();
+  };
+  const openSize = async (page) => {
+    await run.openPanel(page, "basis");
+    await page.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
+    return page.locator("#basisReviewSurface .basis-quantity-input");
+  };
+  const types = async (page, field, words) => {
+    const box = await openCell(page, field);
+    await box.fill(words);
+    // Enter starts a new line in a description.
+    await box.press(field === "description" ? "Tab" : "Enter");
+  };
+  const windowThatClosed = async (page, ...boxes) => {
     await page.context().clock.install();
     const { id, other } = await twoWindows(page);
     await noRoomForTheCopy(page);
@@ -1085,8 +1091,8 @@ async function leftAlone() {
     await refusedOnce(page);
     await page.locator("#stepMessagePopupClose").click();
     const closed = [];
-    for (const [opens, words] of [[() => openCell(PRICE), "5"], [() => openCell("quantity"), "3"], [openSize, "4"]]) {
-      const box = await opens();
+    for (const [opens, words] of boxes) {
+      const box = await opens(page);
       await box.fill(words);
       await page.evaluate(() => window.signOutIsDone());
       for (let half = 0; half < 12 && await box.count(); half += 1) {
@@ -1095,18 +1101,71 @@ async function leftAlone() {
       }
       closed.push(await box.count());
     }
-    const again = await openCell(PRICE);
-    await again.fill("7");
-    await again.press("Enter");
-    await signInAt(other);
-    const on = await goesOn(page);
+    return { id, other, closed: closed.every((left) => !left) };
+  };
+  const price = (page) => openCell(page, PRICE), quantity = (page) => openCell(page, "quantity");
+  const notKept = (words) => `You were typing ${words} when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.`;
+  const readsNext = async (page) => {
     await page.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 5000 }).catch(() => {});
-    const read = await page.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent));
+    return page.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent));
+  };
+  const savedRow = async (page, id) => {
     await page.locator("#excelGeneratingCloseButton").click({ timeout: 2000 }).catch(() => {});
     await settled(page);
-    const { quantity, effective_unit_price: price } = (await run.record(id)).draft_state.outputRows[0];
-    return { ok: on && closed.join() === "0,0,0" && read === 'You were typing "3" and "4" when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.'
-      && Number(price) === 7 && Number(quantity) !== 3, detail: { on, closed, read, price, quantity } };
+    return (await run.record(id)).draft_state.outputRows[0];
+  };
+
+  await testCase("everyBoxAWindowClosedIsNamedExceptOneTypedAgain", async (page) => {
+    const { id, other, closed } = await windowThatClosed(page, [price, "5"], [quantity, "3"], [openSize, "4"]);
+    await types(page, PRICE, "7");
+    await signInAt(other);
+    const on = await goesOn(page), read = await readsNext(page), row = await savedRow(page, id);
+    return { ok: on && closed && read === notKept('"3" and "4"') && Number(row.effective_unit_price) === 7 && Number(row.quantity) !== 3, detail: { on, closed, read, row } };
+  });
+
+  await testCase("aClosedPriceIsNamedAfterAnotherUnitAndOtherWordsForItsLine", async (page) => {
+    const { id, other, closed } = await windowThatClosed(page, [price, "5"]);
+    await types(page, "unit", "sets");
+    await types(page, "description", "Synthetic other words");
+    await signInAt(other);
+    const on = await goesOn(page), read = await readsNext(page), row = await savedRow(page, id);
+    return { ok: on && closed && read === notKept('"5"') && row.unit === "sets" && row.description === "Synthetic other words", detail: { on, closed, read, row } };
+  });
+
+  // The message waits behind a box that staff have open as the window goes on, and what they do in that box is saved first.
+  await testCase("aClosedPriceIsNamedAfterTheDeleteQuestion", async (page) => {
+    const { id, other, closed } = await windowThatClosed(page, [price, "5"]);
+    const rows = () => page.evaluate(() => state.outputRows.length), before = await rows();
+    await page.locator("[data-output-delete-row]").nth(1).click();
+    await signInAt(other);
+    const on = await goesOn(page);
+    await settled(page);
+    const behind = await page.evaluate(() => !elements.outputDeleteModal.hidden && elements.excelGeneratingModal.hidden);
+    await page.locator("#confirmOutputDeleteButton").click();
+    const read = await readsNext(page), deleted = before - await rows(), row = await savedRow(page, id);
+    return { ok: on && closed && behind && deleted === 1 && read === notKept('"5"'), detail: { on, closed, behind, deleted, read, row } };
+  });
+
+  await testCase("theOthersAreNamedWhenResetDraftPutBackOneClosedSize", async (page) => {
+    const sizedBefore = async () => {
+      const box = await openSize(page);
+      await box.fill("9");
+      await box.press("Enter");
+      return openSize(page);
+    };
+    const size = () => page.evaluate(() => state.quoteBasisSections[0].lines[0].quantity);
+    const { other, closed } = await windowThatClosed(page, [price, "5"], [sizedBefore, "4"]);
+    const before = await size();
+    await page.locator("#resetQuoteBasisButton").click();
+    await page.locator("#confirmResetDraftButton").waitFor({ state: "visible", timeout: 5000 });
+    await signInAt(other);
+    const on = await goesOn(page);
+    await settled(page);
+    const behind = await page.evaluate(() => waitingQuoteNotice.notices.map(({ message }) => message).join());
+    await page.locator("#confirmResetDraftButton").click();
+    const read = await readsNext(page), after = await size();
+    return { ok: on && closed && behind === notKept('"5" and "4"') && Number(before) === 9 && Number(after) !== 9 && read === notKept('"5"'),
+      detail: { on, closed, behind, before, after, read } };
   });
 }
 

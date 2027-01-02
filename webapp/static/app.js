@@ -23148,20 +23148,30 @@ function placeOfBox(box) {
   return box?.dataset.basisSection ? [box.dataset.basisSection, box.dataset.basisLineIndex] : ["currency"];
 }
 
-// What the quote holds there, or "" when that row or line is no longer there. Of a price its authority: another exchange rate
-// shows another number for the same price.
+// What the quote holds there, or "" when that row or line, or the row's price, is no longer there. Of a price who gave it, and
+// its amount and currency: not the number shown, which another exchange rate changes, nor the line's unit, words or section.
 function quoteHoldsAt([at, part]) {
   if (at === "currency") return committedOutputCurrency;
   const row = state.outputRows.find((each) => outputRowIdentity(each) === at);
-  if (row) return JSON.stringify(part === "unit_price_override" ? outputPriceAuthority(row) : row[part]);
+  if (row && part === "unit_price_override") {
+    const authority = outputPriceAuthority(row), price = pricingAuthorityPrice(authority);
+    return price === null ? "" : JSON.stringify([authority.variant, price, authority.price_currency]);
+  }
+  if (row) return JSON.stringify(row[part]);
   const line = basisSections().find(({ id }) => id === at)?.lines[Number(part)];
   return line ? JSON.stringify([line.quantity, line.unit]) : "";
 }
 
-// Staff gave a closed box's place something else since: that one is done.
+// Staff gave a closed box's place something else since: that one is done. A message that waits behind another box goes on with
+// the others, in its turn.
 function forgetEntriesTypedAgain() {
-  if (!entryNotKept?.boxes || entryNotKept.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return;
-  setEntriesNotKept(entryNotKept.boxes.filter(({ place, held }) => !place || [held, ""].includes(quoteHoldsAt(place))), entryNotKept.sessionId);
+  const entry = entryNotKept;
+  if (!entry?.boxes || entry.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return;
+  const left = entry.boxes.filter(({ place, held }) => !place || [held, ""].includes(quoteHoldsAt(place)));
+  if (left.length === entry.boxes.length) return;
+  const waiting = waitingQuoteNotice.notices.find((notice) => notice.entry === entry);
+  setEntriesNotKept(left, entry.sessionId);
+  if (waiting && entryNotKept?.text) Object.assign(waiting, entryNotKeptNotice(entryNotKept));
 }
 
 function recoveryEntryNotKept(copy) {
@@ -23222,12 +23232,12 @@ function keepOpenEntries({ leftAlone = false } = {}) {
   closeBasisQuantityEditor(size);
 }
 
-function sayEntryNotKept() {
-  const entry = entryNotKept;
-  if (!entry?.text) return;
+function entryNotKeptNotice(entry) {
   const onItsQuote = state.activeAppView === "quote" && safeQuoteSessionId(state.quoteSessionId || "") === entry.sessionId;
   const where = onItsQuote ? "" : ` in quote Ref ${dashboardShortSessionReference({ session_id: entry.sessionId })}`;
-  showQuoteNotSavedModal(withErrorCode(`You were typing "${entry.text}"${where} when this page was left, and it was not saved. Enter it again.`, "NEEDS_INPUT"), "Not saved", {
+  return {
+    entry,
+    message: withErrorCode(`You were typing "${entry.text}"${where} when this page was left, and it was not saved. Enter it again.`, "NEEDS_INPUT"),
     isTrue: () => entryNotKept === entry,
     // After a message that is on the screen already.
     waits: () => !elements.excelGeneratingModal.hidden,
@@ -23236,7 +23246,13 @@ function sayEntryNotKept() {
       entryNotKept = null;
       saveSessionState();
     },
-  });
+  };
+}
+
+function sayEntryNotKept() {
+  if (!entryNotKept?.text) return;
+  const { message, ...notice } = entryNotKeptNotice(entryNotKept);
+  showQuoteNotSavedModal(message, "Not saved", notice);
 }
 
 // Signing out in another window cleared this one's copy as well: with nothing unsaved here, it stays cleared (#209).
