@@ -180,6 +180,9 @@ const MAX_REFERENCE_PDF_MIB = 48;
 const FILE_READ_MAX_MS = 60000;
 // How long staff wait for a server that does not answer, before the page says so (#209).
 const SERVER_ANSWER_LIMIT_MS = 60000;
+// The same for a request too large to go at once, such as a copy's first save with its pictures, or one that names a stored 3D
+// file, which the server reads and stores again: this long without any of it going up, then without an answer.
+const UPLOAD_ANSWER_LIMIT_MS = 5 * SERVER_ANSWER_LIMIT_MS;
 const MAX_REFERENCE_TOTAL_MIB = 128;
 const MAX_REFERENCE_PDF_PAGES = 96;
 const DEFAULT_DATE_LABEL = "Date:";
@@ -3323,9 +3326,18 @@ const PICKED_REFERENCE_GONE_SOURCE = "picked_reference_gone";
 function dropPickedReferenceThatIsGone() {
   if (!state.pricingReferenceSelectionIntent || !state.pricingReferences.length || pickedPricingReference()) return;
   resetPendingPricingReferenceSelection();
+  sayPickedReferenceIsGone();
+}
+
+function sayPickedReferenceIsGone() {
   const next = currentPricingReference() && !pricingReferenceChoiceIsOwed()
     ? ", so the quote stays with the one it had. Pick another there if it should not." : ". Pick another one.";
   renderMessages([withErrorCode(`The pricing reference picked on Upload is no longer there${next}`, "PRICING_REFERENCE_UNAVAILABLE")], "error", { source: PICKED_REFERENCE_GONE_SOURCE });
+}
+
+// Said, and still on the screen: a new sign-in does not take staff away from it.
+function pickedReferenceGoneIsSaid() {
+  return stepMessagePopup.isOpen() && stepMessagePopup.source === PICKED_REFERENCE_GONE_SOURCE;
 }
 
 // The list of pricing references. While a choice is owed it starts with an entry that is none of them, so picking the
@@ -6123,11 +6135,24 @@ class SignInElsewhere {
   // browser without room for their copies.
   static ASK_AGAIN_MS = [3000, 6000, 12000, 30000];
 
+  // This long after the last key or press, a box left open no longer keeps a signed-out window, and the customer's quote in it,
+  // on the screen (#209 row 130).
+  static LEFT_ALONE_MS = 5 * 60 * 1000;
+
   constructor() {
     this.words = 0;
     // The word whose question goes on now, or 0.
     this.asking = 0;
     this.heardSignOut = false;
+    this.touchedAt = Date.now();
+  }
+
+  bind() {
+    for (const type of ["keydown", "input", "pointerdown"]) window.addEventListener(type, () => { this.touchedAt = Date.now(); }, true);
+  }
+
+  leftAlone() {
+    return Date.now() - this.touchedAt >= SignInElsewhere.LEFT_ALONE_MS;
   }
 
   newWord() {
@@ -6195,6 +6220,8 @@ class SignInElsewhere {
     state.authenticationRecoveryRequested = false;
     renderMessages([], "", { source: "sign_in" });
     if (logout.quoteIsUnsent()) queueQuoteSessionDraftStateSave();
+    // A box left open may have closed by itself meanwhile, and no refresh follows that would say what stood in it.
+    sayEntryNotKept();
     // The sign-in message stood in the place of the one about an answer of the AI that this page still has to read. It is
     // said each time, also when staff closed the last one's.
     if (unreadDraftJob()) {
@@ -8851,10 +8878,16 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   const whose = own ? OwnQuoteSaves.whose(own, recoveryDraftFingerprint(quoteSessionDraftComparisonKey()), data.page_saves) : "other";
   if (clean || (whose === "saved" && !recoveryWorkIsOpen())) {
     const view = state.activeAppView;
+    // No save holds a pricing reference that Next has not taken: it stays picked over the newer version, with the rate in its box.
+    const picked = untakenPricingReference() ? state.pricingReferenceSelectionIntent : null;
+    const pickedRate = { [state.exchangeRateBoxKey]: elements.quoteExchangeRate.value };
+    const pickWasGone = pickedReferenceGoneIsSaid();
     if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote", openPanel: state.activeSidePanel }) === true) {
       mergeDashboardQuoteSession({ ...session, has_draft_state: true });
       rememberRestoredQuoteSessionBaseline(sessionId);
       state.activeAppView = view;
+      if (pickWasGone) sayPickedReferenceIsGone();
+      if (picked) pickPricingReferenceAgain(picked, pickedRate);
       return;
     }
   }
@@ -14070,6 +14103,19 @@ function keepTypedPricesWithReference() {
   state.outputRows = state.outputRows.map(goOn(normalizeOutputRow));
 }
 
+// What staff had picked, over a newer version of the quote. One that version has taken meanwhile is no pick any more.
+function pickPricingReferenceAgain(picked, rate) {
+  state.pricingReferenceSelectionIntent = picked;
+  if (state.quoteViewOnly || !untakenPricingReference()) {
+    resetPendingPricingReferenceSelection();
+    return;
+  }
+  state.leftExchangeRates = { ...state.leftExchangeRates, ...rate };
+  renderProfileOptions();
+  updateSidePanelNav();
+  saveSessionState();
+}
+
 function handleProfileSelectionChange() {
   const nextReference = pricingReferenceFromSelectionValue(elements.profileSelect?.value || "");
   state.pricingReferenceSelectionIntent = nextReference
@@ -16465,7 +16511,7 @@ class OutputItemQuestion {
         { price_mode: "Priced", pricing_authority: { variant: "historical" } });
       const rows = before.outputRows.map((entry) => (entry === row ? unpriced : entry));
       state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems(rows));
-      const answered = await rowsPricedByServer(rows, rows, new Set([id]), isCurrent, failure);
+      const answered = await rowsPricedByServer(rows, rows, new Set([id]), isCurrent, { failure });
       if (!isCurrent()) return;
       const answer = answered && state.lineItems.find((entry) => HeldOutput.idOf(entry) === id);
       // The row as Confirm gives it, in the section of its item.
@@ -18717,7 +18763,7 @@ function applyBasisTag(sectionId, nextTag, lineIndex = null, group = null) {
 
 // The tick and X, and Re's Include or Exclude after Apply, all save a tag change through here.
 function commitBasisTagPlan(plan) {
-  const { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack } = plan;
+  const { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged } = plan;
   const outputsCleared = deferralChanged && HeldOutput.clearForBasisChange();
   const deletedRowsBack = HeldOutput.tagged(changedLineIds);
   if (pricingChanges.size) {
@@ -18736,12 +18782,24 @@ function commitBasisTagPlan(plan) {
   if (outputsCleared) updateQuoteBasisCard("edited");
   else updateBasisLines([...changedLineIds, ...pricingChanges.keys()], "edited");
   // Only the changed lines are sent (#429), or the whole quote when this click set Output aside or brings back a row
-  // deleted there (what staff did there is saved with it), or changed a line that has no id to send it by.
-  const wholeQuote = outputsCleared || deletedRowsBack || rowsBack.size > 0 || changedLineIds.some((id) => !id);
+  // deleted there (what staff did there is saved with it), or changed a line's words or one that has no id to send it by.
+  const wholeQuote = outputsCleared || deletedRowsBack || rowsBack.size > 0 || wordsChanged || changedLineIds.some((id) => !id);
   keepQuoteChange({
     quoteGenerated: false,
     ...(wholeQuote ? {} : { lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))] }),
   });
+}
+
+// A tag in the words decides a line whatever its own tag says ("Include: rubber mat" stored as Exclude is shown and billed). X and the
+// tick take such tags off, as the page reads them and with a size read on the way, so that the press decides (#334).
+function basisLineWithoutTagsInWords(stored) {
+  let line = stored;
+  for (;;) {
+    const [[read, more], [otherwise]] = ["Include", "Exclude"].map((tag) => normalizeBasisLines({ ...line, tag }));
+    if (!read || more || read.tag !== otherwise.tag || read.text === line.text) return line;
+    line = { ...line, text: read.text, tag: line === stored ? read.tag : line.tag,
+      ...(read.quantity === undefined ? {} : { quantity: read.quantity }), ...(read.unit ? { unit: read.unit } : {}) };
+  }
 }
 
 function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null) {
@@ -18755,9 +18813,13 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
   // Lines X'd or ticked that lost their row when it was deleted in Output: the analysis' row comes back with the line.
   const rowsBack = new Set();
   const deleted = new Set(HeldOutput.deletedIds());
-  section.lines = (section.lines || []).map((line, index) => {
-    if (lineIndex !== null && lineIndex !== index) return line;
-    if (group && (basisLineIsInformationalDimension(line) || basisPricingGroup(line, section) !== group)) return line;
+  let wordsChanged = false;
+  section.lines = (section.lines || []).map((stored, index) => {
+    if (lineIndex !== null && lineIndex !== index) return stored;
+    // The block is the one the card shows the line in.
+    const [shown = stored] = group ? normalizeBasisLines(stored) : [];
+    if (group && (basisLineIsInformationalDimension(shown) || basisPricingGroup(shown, section) !== group)) return stored;
+    const line = basisLineWithoutTagsInWords(stored);
     const row = basisPricingRow(line, section);
     const offer = nextTag === "Exclude" ? "" : basisUnmatchedOffer(line, row, section);
     if (offer && row.deferred_pricing !== offer) {
@@ -18781,8 +18843,9 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     const customPricing = isCustomPricingBasisLine(line) || resolvedTag === "Custom";
     const customConfirmed = customPricing && nextTag !== "Exclude";
     const currentTag = normalizeBasisTag(line.tag);
-    if (currentTag === resolvedTag && (!customPricing || Boolean(line.custom_confirmed) === customConfirmed)) return line;
+    if (line === stored && currentTag === resolvedTag && (!customPricing || Boolean(line.custom_confirmed) === customConfirmed)) return stored;
     changed = true;
+    wordsChanged = wordsChanged || line !== stored;
     changedLineIds.push(line.id || line.source_line_item_id || "");
     return {
       ...line,
@@ -18791,7 +18854,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     };
   });
   if (!changed && !pricingChanges.size) return null;
-  return { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack };
+  return { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged };
 }
 
 function basisChatIntroMessage() {
@@ -20687,14 +20750,14 @@ function pricedFromOldReference(row) {
 // Output would ask staff for prices the next press of Confirm fills in, so those rows are asked for here, each once,
 // until none is left (#445). A line ticked back in whose old price is refused, or whose row staff changed or deleted,
 // still asks for one.
-async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices = null, isSettled = () => false } = {}) {
+async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices = null, isSettled = () => false, answerLimit = false } = {}) {
   const wanted = copiedPrices || ((row) => !isSettled(row));
   const idOf = (row) => String(row?.source_basis_line_id || "");
   const atLastConfirm = new Set(state.originalOutputRows.filter((row) => row.pricing_authority?.variant === "catalog").map(idOf));
   const sent = new Set(state.lineItems.filter((row) => pricedFromOldReference(row) || (!row.reincluded_catalog_selection
     && (row.pricing_authority?.variant === "catalog" ? atLastConfirm.has(idOf(row)) : !["manual", "included"].includes(row.pricing_authority?.variant)))).map(idOf));
   const asked = new Set();
-  const request = { keepRowsAsSent: Boolean(copiedPrices), asked };
+  const request = { keepRowsAsSent: Boolean(copiedPrices), asked, answerLimit };
   const { outputRows, outputErrors } = state;
   let result = await requestLineItemPrices({ ...request, waitForPaint, asks: wanted });
   let issues = state.pricingIssues;
@@ -20729,7 +20792,8 @@ function settlePricingSelection(result, expectedVersion, sending) {
 }
 
 // One request of the above. `asks` says which rows may ask for a catalogue price; those sent are added to `asked`.
-async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = false, asks, asked }) {
+// answerLimit: for a new copy, which ends when the server never answers; Confirm waits for as long as its prices take (#209).
+async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = false, asks, asked, answerLimit = false }) {
   const conflict = (requestSuperseded = false) => ({
     ok: false,
     data: { status: "conflict", ...(requestSuperseded ? { request_superseded: true } : {}) },
@@ -20784,7 +20848,8 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
   try {
     if (waitForPaint) await waitForUiPaint();
     if (hold) {
-      while (quoteSessionDraftSavePromise && isCurrent()) await quoteSessionDraftSavePromise.catch(() => null);
+      // A copy's own saves are in by now: one still on its way is of a quote left before, and may never be answered.
+      while (!answerLimit && quoteSessionDraftSavePromise && isCurrent()) await quoteSessionDraftSavePromise.catch(() => null);
       if (!isCurrent()) return conflict(true);
       if (state.pricingDraftVersion === false) return conflict();
       selections = quoteSessionDraftStateCanSave() ? pendingPricingSelections(asks) : [];
@@ -20804,7 +20869,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
           ...payload,
           pricing_selections: selections,
           expected_draft_version: expectedVersion,
-        }, { isCurrent, sessionId, persistSession: false, headers: sending.headers });
+        }, { isCurrent, sessionId, persistSession: false, headers: sending.headers, answerLimit });
         if (!isCurrent()) return conflict(true);
         const refusedUnsaved = settlePricingSelection(result, expectedVersion, sending);
         if (result.ok) {
@@ -20854,7 +20919,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
   if (!result) {
     const url = "/api/line-items/normalize";
     const payload = { ...buildLineItemNormalizePayload(), ...keepRows };
-    result = ownAnswer(url, await postJson(url, payload, { isCurrent: isSessionCurrent, sessionId }), pricedRowsAreComplete(payload.line_items));
+    result = ownAnswer(url, await postJson(url, payload, { isCurrent: isSessionCurrent, sessionId, answerLimit }), pricedRowsAreComplete(payload.line_items));
     if (!isSessionCurrent()) return conflict(true);
   }
   if (!result.ok) return result;
@@ -21437,7 +21502,7 @@ async function askEndedOutputPrices(before) {
     state.lineItems = state.lineItems.map((row) => (ended.has(idOf(row)) ? copiedQuotePricingRow(row) : row));
     const wanted = new Set(catalogue.map(idOf));
     priced = quoteCommercialReviewRequired() ? null
-      : await rowsPricedByServer(rows.map((row) => (wanted.has(idOf(row)) ? unpriced(row) : row)), rows, wanted, isCurrent, failure);
+      : await rowsPricedByServer(rows.map((row) => (wanted.has(idOf(row)) ? unpriced(row) : row)), rows, wanted, isCurrent, { failure });
     if (!isCurrent()) return false;
     state.outputRows = priced || withoutAnswer;
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
@@ -21488,9 +21553,14 @@ async function fetchPostJsonResponse(url, payload, options = {}) {
   const headers = { "Content-Type": "application/json", ...options.headers };
   if (state.csrfToken) headers[state.csrfHeaderName] = state.csrfToken;
   const body = stringifyPricingReferenceJson(payload, options.pricingReferenceOrders);
+  const leaving = state.isPageUnloading || document.visibilityState === "hidden";
+  // A body with more characters than that has more bytes too: a large one, such as an import's, is never encoded to be measured.
+  const isSmall = (leaving || options.answerLimit) && body.length <= 60 * 1024 && new TextEncoder().encode(body).length <= 60 * 1024;
   // A browser finishes a request of a page it is closing only with keepalive, and refuses one of more than 64 KiB.
-  const keepalive = (state.isPageUnloading || document.visibilityState === "hidden") && new TextEncoder().encode(body).length <= 60 * 1024;
-  return fetch(url, { method: "POST", headers, body, ...(keepalive ? { keepalive } : {}) });
+  const sent = { method: "POST", headers, body, ...(leaving && isSmall ? { keepalive: true } : {}) };
+  // Only a caller that asks is limited: an import the AI reads, or Confirm, is answered when its work is done.
+  if (!options.answerLimit) return fetch(url, sent);
+  return isSmall && !options.namesStoredFiles ? fetchAnswer(url, sent) : uploadAnswer(url, sent);
 }
 
 
@@ -21938,9 +22008,10 @@ async function recoverRequiredAuthentication(status, data = {}, { unasked = fals
         && !state.quoteBasisSections.length && !state.activeJob && !activeOutputEditor && !state.browserRecoveryFileOperations
         && !["clientName", "projectTitle", "showName", "projectNumber"].some(name => String(elements[name]?.value || "").trim());
       if (cleanBoot) state.authenticationRecoveryBoot = true;
-      // The first time this page is about to leave. A page that stayed asks again and again, which takes nothing that staff are typing.
-      else if (asksAgain && entryIsOpen()) throw new Error("An entry is open.");
-      else if (!state.isBooting && !appIsBusy()) keepOpenEntries();
+      // The first time this page is about to leave. A page that stayed asks again and again, which takes nothing that staff are
+      // typing, until nobody has touched it for a while.
+      else if (asksAgain && entryIsOpen() && !signInElsewhere.leftAlone()) throw new Error("An entry is open.");
+      else if (!state.isBooting && !appIsBusy()) keepOpenEntries({ leftAlone: asksAgain });
       if (!cleanBoot && (state.isBooting || !scope || entryIsHalfDone() || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
       clearQuoteSessionDraftSaveTimer();
       if (!isCurrent()) return false;
@@ -22066,14 +22137,39 @@ async function postJson(url, payload, options = {}) {
 
 // A question to the server. One whose answer has not started to arrive in time ends as a lost connection; one that has
 // started takes as long as it needs, as a quote with its pictures does on a slow line. A caller's own signal comes instead.
-async function fetchAnswer(url, { signal, headers } = {}) {
+// Of what a caller gives, fetch gets only what is named here.
+async function fetchAnswer(url, { signal, headers, method, body, keepalive } = {}) {
   const unanswered = new AbortController();
   const timer = signal ? null : setTimeout(() => unanswered.abort(), SERVER_ANSWER_LIMIT_MS);
   try {
-    return await fetch(url, { signal: signal || unanswered.signal, ...(headers ? { headers } : {}) });
+    return await fetch(url, { signal: signal || unanswered.signal, headers, method, body, keepalive });
   } finally {
     clearTimeout(timer);
   }
+}
+
+// The same for a POST with much to send: its time counts only while nothing of it goes up, and once it is all up. fetch does
+// not tell that, so this one is an XMLHttpRequest.
+async function uploadAnswer(url, { headers, body }) {
+  const request = new XMLHttpRequest();
+  let timer = null;
+  const wait = () => { clearTimeout(timer); timer = setTimeout(() => request.abort(), UPLOAD_ANSWER_LIMIT_MS); };
+  try {
+    await new Promise((resolve, reject) => {
+      const lost = () => reject(new TypeError("No answer from the server."));
+      request.open("POST", url);
+      Object.entries(headers).forEach(([name, value]) => request.setRequestHeader(name, value));
+      Object.assign(request.upload, { onprogress: wait, onload: wait });
+      request.onreadystatechange = () => { if (request.readyState === XMLHttpRequest.HEADERS_RECEIVED) clearTimeout(timer); };
+      Object.assign(request, { onload: resolve, onerror: lost, onabort: lost });
+      wait();
+      request.send(body);
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+  // A status without a body, such as 204, takes none, not even an empty one.
+  return new Response(request.responseText || null, { status: request.status });
 }
 
 async function getJson(url, options = {}) {
@@ -22502,7 +22598,8 @@ async function saveCurrentQuoteSession(options = {}) {
       const holdsAll = Boolean(payload.draft_files) || !draftFileContents.listIsOwed();
       const holdsNothingNew = holdsAll && !payload.draft_files && Boolean(payloadFingerprint) && recoveryAcknowledgement()?.draft === payloadFingerprint;
       const sending = ownQuoteSaves.send(holdsAll ? payloadFingerprint : "", { change: !holdsNothingNew });
-      result = await postJson("/api/quote-sessions", payload, { persistSession: false, sessionId: requestedContextSessionId, headers: sending.headers });
+      result = await postJson("/api/quote-sessions", payload, { persistSession: false, sessionId: requestedContextSessionId, headers: sending.headers,
+        answerLimit: options.answerLimit, namesStoredFiles: payload.draft_files?.some((file) => file.held === true) });
       ownQuoteSaves.answered(sending, result);
     }
     const { ok, data } = result;
@@ -23007,11 +23104,24 @@ function entryIsOpen() {
   return Boolean(activeOutputEditor || openBasisQuantityBox() || unusedCurrencyReason());
 }
 
-// What staff are typing as the page is left counts as entered, as when they click elsewhere.
-function keepOpenEntries() {
+// What staff are typing as the page is left counts as entered, as when they click elsewhere. Not in a window left alone, where it
+// may be half a number: the quote keeps what it had, and staff read what stood in the box. Only the words of a description
+// count there too. A box left empty is closed as with Escape.
+function keepOpenEntries({ leftAlone = false } = {}) {
   const notKept = (box) => {
     entryNotKept = { text: String(box?.value ?? "").trim().slice(0, 80), sessionId: safeQuoteSessionId(state.quoteSessionId || "") };
   };
+  const closesUntaken = (box) => {
+    const typed = Boolean(box.value.trim());
+    if (!leftAlone || (typed && box.dataset.outputEditorField === "description")) return false;
+    if (typed && box.value !== box.defaultValue) notKept(box);
+    return true;
+  };
+  if (activeOutputEditor && closesUntaken(activeOutputEditor.editor)) {
+    revokeOutputEditor();
+    renderPricingMatches(state.outputRows);
+    resumeBlockedOutputDraftSave();
+  }
   if (commitActiveOutputEditor() === "blocked") {
     notKept(activeOutputEditor?.editor || elements.quoteCurrencyCustom);
     // Without it, the quote and its browser copy take everything else.
@@ -23025,9 +23135,11 @@ function keepOpenEntries() {
   }
   const size = openBasisQuantityBox();
   if (!size) return;
-  commitBasisQuantityEditor(size, { report: false });
-  if (size.dataset.basisQuantityDone) return;
-  notKept(size);
+  if (!closesUntaken(size)) {
+    commitBasisQuantityEditor(size, { report: false });
+    if (size.dataset.basisQuantityDone) return;
+    notKept(size);
+  }
   closeBasisQuantityEditor(size);
 }
 
@@ -23382,7 +23494,7 @@ function hasCurrentQuoteDraft() {
 // The server's answer to deleting the quote, `gone` once it says the quote is: deleted now, or already not there.
 async function deleteQuoteSessionRecord(sessionId = "") {
   if (!safeQuoteSessionId(sessionId)) return { gone: true };
-  const answer = await deleteQuoteSessionById(sessionId);
+  const answer = await deleteQuoteSessionById(sessionId, { answerLimit: true });
   return { ...answer, gone: answer.ok || (answer.status === 404 && answer.data?.status === "not_found") };
 }
 
@@ -24371,7 +24483,7 @@ function restampCopiedCustomerStepCheckpoint() {
 // Asks the server, as Confirm does, for the catalogue price of these lines (wanted), without rebuilding a row: a row
 // (rows) with an answer becomes its row in sourceRows at that price, any other stays as given. state.lineItems then holds
 // the server's rows. Null, with nothing changed, when the server did not answer.
-async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent, failure = {}) {
+async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent, { failure = {}, answerLimit = false } = {}) {
   const { lineItems } = state;
   const { idOf } = HeldOutput;
   const lines = includedBasisLines();
@@ -24380,7 +24492,7 @@ async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent, failure =
     const quantity = wanted.has(idOf(row)) ? numberOrNull(lines.get(idOf(row))?.quantity) : null;
     return quantity === null || quantity === numberOrNull(row.quantity) ? row : normalizeLineItem({ ...row, quantity });
   });
-  const refreshed = await refreshLineItemsFromServer({ copiedPrices: (row) => wanted.has(idOf(row)) });
+  const refreshed = await refreshLineItemsFromServer({ copiedPrices: (row) => wanted.has(idOf(row)), answerLimit });
   if (!isCurrent()) return null;
   if (!refreshed.ok) {
     state.lineItems = lineItems;
@@ -24410,7 +24522,7 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
   if (quoteCommercialReviewRequired() || pendingPricingReferenceSelectionChanged() || missingUploadFields().length) return { session: savedSession };
   const wanted = new Set(sourceRows.filter(copiedRowHasCataloguePrice).map(HeldOutput.idOf).filter(Boolean));
   if (wanted.size) {
-    const priced = await rowsPricedByServer(copiedRows, sourceRows, wanted, isCurrent);
+    const priced = await rowsPricedByServer(copiedRows, sourceRows, wanted, isCurrent, { answerLimit: true });
     if (!isCurrent()) return null;
     if (!priced) return { session: savedSession };
     copiedRows = priced;
@@ -24423,7 +24535,7 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
   setWorkflowStage("completed");
   state.activeSidePanel = firstUnfinishedStep();
   const saveFailure = {};
-  const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure,
+  const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure, answerLimit: true,
     includeDraftFiles: !draftFileContents.listIsConfirmed(targetSessionId, sessionFileRecordsFromDraft()) });
   if (!isCurrent()) return null;
   return session ? { session } : { error: state.quoteSessionLoadError, notSaved: saveFailure.failure || {} };
@@ -24652,7 +24764,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   const normalizePayload = { ...buildLineItemNormalizePayload(), keep_rows_as_sent: true,
     ...copiedPricingOffersRequest(source.originalAnalysisSnapshot, sourceSessionId, source.knownDetailsSize?.proposal?.applied) };
   // A refusal never saves the copy on its own (persistSession).
-  const normalized = await postJson("/api/line-items/normalize", normalizePayload, { persistSession: false });
+  const normalized = await postJson("/api/line-items/normalize", normalizePayload, { persistSession: false, answerLimit: true });
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
   if (!normalized.ok) return { error: newQuoteNotMadeMessage(normalized.data || {}), neverSaved: true };
   if (!sameLineItemSourceOrder(normalized.data?.line_items, normalizePayload.line_items)) {
@@ -24693,7 +24805,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   state.quoteSessionRestoredSessionId = "";
   state.quoteSessionRestoredDraftKey = "";
   const saveFailure = {};
-  const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure });
+  const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure, answerLimit: true });
   if (!session) return { error: state.quoteSessionLoadError, neverSaved: saveFailure.failure?.quote_too_long === true };
   const made = sourceHasOutput && source.basisConfirmed === true && state.basisConfirmed
     ? await priceDuplicatedOutput(session, isCurrent, targetSessionId, source.outputRows, copiedRows) : { session };
@@ -25328,22 +25440,24 @@ function renderDashboardSelectionControls(filtered) {
   }
 }
 
-async function deleteQuoteSessionById(sessionId) {
+// answerLimit: for the delete behind a cover that staff cannot close. The Dashboard's own take as long as they need.
+async function deleteQuoteSessionById(sessionId, { answerLimit = false } = {}) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   if (!safeSessionId) return false;
   const url = `/api/quote-sessions/${encodeURIComponent(safeSessionId)}`;
   const headers = {};
   if (state.csrfToken) headers[state.csrfHeaderName] = state.csrfToken;
+  const ask = answerLimit ? fetchAnswer : fetch;
   let response;
   let data;
   try {
-    response = await fetch(url, { method: "DELETE", headers });
+    response = await ask(url, { method: "DELETE", headers });
     data = await jsonFromResponse(response);
     if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, data, authenticationRecovery: true };
     if (response.status === 403 && await refreshSessionToken()) {
       const retryHeaders = {};
       if (state.csrfToken) retryHeaders[state.csrfHeaderName] = state.csrfToken;
-      response = await fetch(url, { method: "DELETE", headers: retryHeaders });
+      response = await ask(url, { method: "DELETE", headers: retryHeaders });
       data = await jsonFromResponse(response);
       if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, data, authenticationRecovery: true };
     } else if (state.authenticationRecoveryRequested) {
@@ -29787,6 +29901,7 @@ function wireEvents() {
   stepMessagePopup.bind();
   logout.bind();
   halfDoneMark.bind();
+  signInElsewhere.bind();
   wireRichTextEditors();
   if (elements.pricingReferenceFile) {
     elements.pricingReferenceFile.accept = PRICING_REFERENCE_FILE_ACCEPT;
@@ -30422,7 +30537,7 @@ async function boot() {
     }
     const quoteRestored = await setInitialValues();
     if (workspaceView) applyWorkspaceViewState(workspaceView, { quoteRestored });
-    const settled = quoteRestored && !adoptedLegacyCopy && keptQuoteIsSettled();
+    const settled = quoteRestored && !adoptedLegacyCopy && keptQuoteIsSettled() && !pickedReferenceGoneIsSaid();
     // A new sign-in leaves such a quote for the Dashboard, as below.
     if (settled && newSignIn && state.activeAppView === "quote" && keptQuoteIsOnDashboard()) {
       state.activeAppView = "dashboard";
@@ -30476,8 +30591,9 @@ async function boot() {
     // because leaving would discard it. So does a quote this page cannot save:
     // it says so below, so its work is never dropped by Modify later (#209).
     // And so does a copy that was refused just now: leaving would close what says why (#445). A picked pricing reference that
-    // Next has not taken would go too.
-    if (newSignIn && !goesOn && !resumesAnalysis && !quoteSaveConflict.held() && keptQuoteIsOnDashboard() && !untakenPricingReference()) {
+    // Next has not taken would go too, and so would the message that it is gone.
+    if (newSignIn && !goesOn && !resumesAnalysis && !quoteSaveConflict.held() && keptQuoteIsOnDashboard() && !untakenPricingReference()
+      && !pickedReferenceGoneIsSaid()) {
       await returnToDashboard();
     }
   } else {

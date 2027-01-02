@@ -64,7 +64,7 @@ async function check(mode, kept = {}) {
     whatsNewPanel: { load: async () => calls.push(['whats-new']) },
     restoredWorkspaceViewState: () => (kept.view ? { activeAppView: kept.view, signInId: kept.newSignIn ? 'before' : 'now' } : null),
     clearDashboardOperation() { action = null; }, saveWorkspaceViewState() {}, overlayKeptForSignIn: () => '',
-    keptQuoteIsSettled: () => kept.settled === true, keptQuoteIsOnDashboard: () => kept.onDashboard !== false,
+    keptQuoteIsSettled: () => kept.settled === true, pickedReferenceGoneIsSaid: () => false, keptQuoteIsOnDashboard: () => kept.onDashboard !== false,
     untakenPricingReference: () => kept.picked || null,
     returnToDashboard: async () => calls.push(['return-to-dashboard']),
     authenticationRecoveryMarkerPresent: () => false,

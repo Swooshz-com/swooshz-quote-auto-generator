@@ -1,7 +1,7 @@
 """Which listed item a line is once staff have changed its words (#430 row 6), against made-up price lists of ten kinds.
 
-`tests/fixtures/revised-lines.json`: the first eight lists were written before the rule was tried on them, the last three hold the
-wordings two reviews found wrong, and more like them. Each list has its items as [id, name, unit, short
+`tests/fixtures/revised-lines.json`: the first eight lists were written before the rule was tried on them, the last four hold the
+wordings three reviews found wrong, and more like them. Each list has its items as [id, name, unit, short
 labels] and its lines as [the item before, the new words, what is right]: an item's id, "ask" where the words leave it open, or "" where
 nothing listed is right and the old item must go. A wrong item costs money, and being asked costs a click: the counts below may
 only move towards fewer wrong items, or fewer questions with no more wrong items."""
@@ -20,6 +20,8 @@ KNOWN_WRONG = {
     ("logo", "3D acrylic logo, backlit"),
     ("logo", "3D acrylic logo with light behind"),
 }
+# Right, and asked all the same: the line gives a second length, which may be the item's own.
+RIGHT_BUT_ASKED = {"Truss 3m, base plate 500mm"}
 
 
 def row(identity, name, unit, labels=()):
@@ -62,7 +64,15 @@ class RevisedLineTests(unittest.TestCase):
                 else:
                     wrong.add((own, words))
         self.assertEqual(wrong, KNOWN_WRONG)
-        self.assertEqual(dict(counts), {"right": 525, "asked": 83})
+        self.assertEqual(dict(counts), {"right": 536, "asked": 87})
+
+    def test_another_size_behind_a_name_or_an_item_only_mentioned_asks_and_offers_it(self):
+        kind = "another size behind a name, and items only mentioned"
+        for own, words, right in LISTS[kind]["lines"]:
+            if right == "ask":
+                with self.subTest(words):
+                    found = self.lists[kind].after(own, words)
+                    self.assertEqual((found.outcome, found.item_ids), (ALIKE, ["counter" if own == "graphic" else own]))
 
     def test_no_other_line_takes_an_item_whose_name_is_broken_carried_on_or_taken_away(self):
         entry = LISTS["names broken, carried on or taken away"]
@@ -72,7 +82,10 @@ class RevisedLineTests(unittest.TestCase):
             for item in ("other", None):
                 with self.subTest(words, item=item):
                     found = prices.after(item, words, before="Projector")
-                    self.assertEqual((found.outcome, found.item_ids) if right == own else found.outcome in (SAME, TAKEN), (TAKEN, [own]) if right == own else False)
+                    if right == own:
+                        self.assertEqual((found.outcome, found.item_ids), (ALIKE if words in RIGHT_BUT_ASKED else TAKEN, [own]))
+                    else:
+                        self.assertNotIn(found.outcome, (SAME, TAKEN))
 
     def test_any_word_that_denies_removes_or_replaces_asks_whatever_it_belongs_to(self):
         prices = PriceList([["a1", "Poster A1", "nos"]])
@@ -105,7 +118,7 @@ class RevisedLineTests(unittest.TestCase):
                     if found.outcome in (SAME, TAKEN):
                         self.assertEqual(found.item_ids, [other], (own, found))
                     counts[found.outcome in (SAME, TAKEN)] += 1
-        self.assertEqual(dict(counts), {True: 3182, False: 50})
+        self.assertEqual(dict(counts), {True: 3224, False: 50})
 
     def test_the_owners_own_case(self):
         found = self.alike.after("p100a", "100mm raised platform with wooden edging, full floor coverage beneath carpet and turf finishes")

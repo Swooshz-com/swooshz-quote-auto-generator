@@ -25336,14 +25336,14 @@ def revise_worded_numbers(text: Any) -> set[Decimal]:
     return {number for number, _start, _end in revise_worded_number_spans(text)}
 
 
-def revise_worded_number_spans(text: Any) -> list[tuple[Decimal, int, int]]:
+def revise_worded_number_spans(text: Any, *, any_one: bool = False) -> list[tuple[Decimal, int, int]]:
     """The numbers written in words ("thirty-six sqm" is 36), each with where it starts and ends. A "one" before no unit
-    is no number ("this one")."""
+    is no number ("this one"), unless `any_one`."""
     cleaned = clean_multiline(text)
     numbers = []
     for match in REVISE_WORDED_NUMBER_RE.finditer(cleaned):
         words = [word for word in re.split(r"[\s-]+", match.group().lower()) if word != "and"]
-        if words == ["one"] and not revise_unit_at(cleaned[match.end():])[0]:
+        if words == ["one"] and not any_one and not revise_unit_at(cleaned[match.end():])[0]:
             continue
         total = group = 0
         for value in map(REVISE_NUMBER_WORDS.get, words):
@@ -25365,6 +25365,11 @@ REVISE_ASKING_WORDS = frozenset(
 REVISE_CLAUSE_MARK = r"[;!?\n()\[\]]|[.,:](?!\d)"
 REVISE_CLAUSE_END_RE = re.compile(rf"{REVISE_CLAUSE_MARK}|\b(?:and|or|but|then|also|plus)\b", re.IGNORECASE)
 REVISE_WORD_RE = re.compile(r"[^\W\d_]+")
+# A plain request for a size: these words right in front of its number, and its unit or one of these ends right behind it.
+REVISE_SIZE_ASKED_RE = re.compile(
+    r"\b(?:make\s+(?:it|them|that)|(?:change|set|update|revise)(?:\s+it)?\s+to|should\s+be|(?P<size>qty|quantity|total)(?:\s+(?:to|is|should\s+be))?)\s*[:=]?\s*$",
+    re.IGNORECASE)
+REVISE_SIZE_ENDS_RE = re.compile(rf"\s*(?:\Z|{REVISE_CLAUSE_MARK}|&|(?:and|or|for|please|pls)\b)", re.IGNORECASE)
 # Beside a number typed without "am" or a colon: it may be an hour ("from 9", "9 to 5", "10\u70b9").
 REVISE_HOUR_BEFORE_RE = re.compile(r"(?:\b(?:from|at|after|before|between|till|until)|[\d;]\s*(?:-|\u2013|to|and|till|until))\s*$")
 REVISE_HOUR_AFTER_RE = re.compile(r"\s*(?:(?:-|\u2013|to|and|till|until)\s*[\d;]|[\u70b9\u9ede])")
@@ -25377,6 +25382,8 @@ REVISE_CUT_SHORT_RE = re.compile(r"\b([^\W\d_]{1,4})\.\s*(?=\d)")
 # The end of "it's" and "we'll", which names nothing.
 REVISE_WORD_END_RE = re.compile(r"(?<=[^\W\d_])['\u2019][^\W\d_]{1,2}\b")
 REVISE_SMALL_LENGTH_RE = re.compile(r"(?:mm|cm|millimet(?:re|er)s?|centimet(?:re|er)s?)")
+REVISE_LENGTH_RE = re.compile(rf"{REVISE_SMALL_LENGTH_RE.pattern}|inch(?:es)?|ft|foot|feet")
+REVISE_HOUR_UNITS = frozenset({"h", "hr", "hrs", "hour", "hours"})
 # "600 x 900": the two sides of one thing. "10x 600mm" is ten of them.
 REVISE_SIDES_RE = re.compile(r"\d(?:\s*[mc]?m)?(\s*)[x\u00d7]\1(?=\d)")
 # What joins the numbers of a list, as in "halls 5, 6 and 7".
@@ -25522,6 +25529,32 @@ def revise_without_times(text: Any, said: set[int]) -> str:
     return cleaned
 
 
+# Hours with no colon, "am" or "pm" of their own: "half past 9", "2200 hrs", the 10 of "10 to 11 pm", "from 22.00", "9 to 5".
+REVISE_HOUR_RANGE = r"(?:\s*[-\u2013]\s*|\s+(?:to|till|until)\s+)"
+REVISE_HOUR_SPELLINGS_RE = re.compile(
+    rf"\b(?:half|quarter)[\s-]+past\s+(?:\d{{1,2}}|{'|'.join(REVISE_NUMBER_WORDS)})\b"
+    rf"|(?P<digits>(?<![\w.,:])(?:[01]\d|2[0-3])[0-5]\d(?=(?:{REVISE_HOUR_RANGE}\d{{4}})?\s*(?:h|hrs?)\b))"
+    rf"|(?<![\w.,:])\d{{1,2}}(?:\.[0-5]\d)?(?={REVISE_HOUR_RANGE}\d{{1,2}}(?:[:.][0-5]\d)?\s*(?:[ap]\.?m\b|o['\u2019]?clock\b))"
+    r"|(?P<dotted>\b(?:from|at|after|before|between|till|until)\s+(?:[01]?\d|2[0-4])\.[0-5]\d(?![\d.]))"
+    r"|(?<![\w.,:])(?P<opens>1[0-2]|[1-9])(?:-|\s+(?:to|till|until)\s+)(?P<closes>1[0-2]|[1-9])(?![\w:]|[.,]\d)", re.IGNORECASE)
+
+
+def revise_without_hours(text: Any, line: dict[str, Any]) -> str:
+    """The text without such hours, to judge the size of this line. Kept, as a size it may be: a number in a clause that asks for a size
+    ("qty 5 - 9am setup") or with a unit, a range from the line's own size ("9 to 5" of 9 nos), "22.00" on a line in sqm or metres, "1200 hrs" on one in hours."""
+    own, unit = revise_line_quantity_number(line.get("quantity")), normalize_pricing_unit(line.get("unit"))
+
+    def cut(match: re.Match[str]) -> str:
+        clause, after = REVISE_CLAUSE_END_RE.split(match.string[:match.start()])[-1].lower(), match.string[match.end():]
+        asks = any(word in {"qty", "quantity", "total"} or revise_word_key(word) in REVISE_ASKING_WORDS for word in REVISE_WORD_RE.findall(clause))
+        falls = not match["opens"] or int(match["opens"]) > int(match["closes"]) and int(match["opens"]) != own and not re.match(r"\s*[^\W\d_]+[^s\W\d_]s\b", after)
+        kept = asks or not falls or match["dotted"] and pricing_unit_quantity_basis(unit) in {"area:sqm", "length:metre"} or (
+            match["digits"] and unit in REVISE_HOUR_UNITS)
+        return match[0] if kept or revise_unit_at(after)[0] else ";"
+
+    return REVISE_HOUR_SPELLINGS_RE.sub(cut, clean_multiline(text))
+
+
 def revise_sentence_count(text: str) -> int:
     return sum(bool(part.strip()) for part in re.split(r"[.!?](?:\s|$)", text))
 
@@ -25636,6 +25669,58 @@ def revise_words_leave_a_size_out(
     return not all(map(is_wording, typed))
 
 
+def revise_misses_a_size(payload: dict[str, Any], current_line: dict[str, Any], new_text: str, unit: str, tag: Any) -> bool:
+    """Whether a reply that keeps the line's number leaves out another one that staff plainly asked for: "make it 10 and white", "qty: one".
+    Only that one shape counts, with no unit or with the line's or the reply's: "make it 2 colour" words the line. So may the hour of a time the
+    reply changes: "make it 10" of "from 9 pm". Nor is a number left out that the reply newly gives as a measure, as often as staff typed it:
+    "height should be 2400" as "2400mm high". A line staff exclude bills nothing."""
+    if tag is not None and normalize_basis_tag(tag) == "Exclude":
+        return False
+    own = revise_line_quantity_number(current_line.get("quantity"))
+    units = {pricing_unit_quantity_basis(normalize_pricing_unit(current_line.get("unit")) or "nos"), pricing_unit_quantity_basis(unit)} - {""}
+    # The units no row reader knows go by their own word: hours, days, pax, trips.
+    names = {revise_word_key(each.removeprefix("other:")) for each in units if each.startswith("other:")}
+    names |= REVISE_HOUR_UNITS if names & REVISE_HOUR_UNITS else set()
+    own_name = re.compile(rf"\s*(?:{'|'.join(map(re.escape, names))})s?(?!\w)", re.IGNORECASE) if names else None
+    old_times, new_times = ({time[0] for time in revise_clock_times(text)} for text in (current_line.get("text"), new_text))
+    hours = {minute // 60 % 12 for minute in new_times - old_times} if old_times - new_times else set()
+
+    def is_a_measure(place: ReviseNumber) -> bool:
+        """ "2400mm", "65 inch", "900 wide" or "height 2400"; in the line's own unit only with its side: "2.4m high" of a wall sold by the metre,
+        where a length is its size. "10 deep red doors" gives no side, and "12h" or "12d" may be hours or days."""
+        named = bool(own_name and place.thing and own_name.fullmatch(place.thing[0]))
+        in_own_unit, things = named or place.counts in units, place.thing[named:]
+        if not in_own_unit and (place.counts == "length:metre" or things and REVISE_LENGTH_RE.fullmatch(things[0])):
+            return True
+        sides = [*(things if len(things) == 1 else ()), *([place.label] if place.named else ())]
+        return place.counts in {"", "length:metre"} and any(
+            word in {"thick", "thickness"} or revise_word_names_a_side(word) and (len(word) > 1 or place.counts)
+            and not ((in_own_unit or "length:metre" in units) and word.startswith("l")) for word in sides)
+
+    old, new = ReviseNumber.all_in(current_line.get("text")), ReviseNumber.all_in(new_text)
+    typed = Counter(place.value for message in revise_operator_messages(payload) for place in ReviseNumber.all_in(message))
+
+    def is_left_out(number: Decimal, message: str, start: int, end: int) -> bool:
+        asked, after = REVISE_SIZE_ASKED_RE.search(message[:start]), message[end:]
+        counts, unit_end = revise_unit_at(after)
+        named = own_name.match(after) if own_name and not counts else None
+        in_own_unit = bool(named) or counts in units
+        beside = REVISE_WORD_RE.match(after[named.end() if named else unit_end:].lstrip().lower())
+        # "Make it 2.4m high" is no size of a wall sold by the metre; "3m long" is, and "10 nos deep red" is ten.
+        by_length = counts == "length:metre" or named and REVISE_LENGTH_RE.fullmatch(named[0].strip().lower())
+        high = bool(by_length and beside) and not beside[0].startswith("l") and revise_word_names_a_side(beside[0])
+        if not asked or not (in_own_unit and not high or REVISE_SIZE_ENDS_RE.match(after)):
+            return False
+        # "Make it 10 nos" and "qty 10" are never "10mm thick".
+        told = sum(place.value == number and is_a_measure(place) and (not in_own_unit or place.counts in units) for place in new)
+        return bool(asked["size"]) or not 0 < typed[number] <= told - sum(place.value == number for place in old)
+
+    return any(
+        number != own and number % 12 not in hours and is_left_out(number, message, start, end) for message in revise_operator_messages(payload)
+        for number, start, end in [*((Decimal(match[0].replace(",", "")), *match.span()) for match in REVISE_LINE_NUMBER_RE.finditer(message)),
+                                   *revise_worded_number_spans(message, any_one=True)])
+
+
 def revise_note_size(
     payload: dict[str, Any], current_line: dict[str, Any], replacement_line: dict[str, Any], quantity: Decimal | None, unit: str,
 ) -> tuple[Decimal | None, str]:
@@ -25674,7 +25759,7 @@ def revise_note_size(
         left_out = revise_words_leave_a_size_out(numbers, old_words, new_words, sized=sized, time_changed=bool(old_times - new_times))
         own_size, new_size = leading_quantity_prefix(old_text), leading_quantity_prefix(new_text)
         resized = sized and own_size and new_size and any(own_size[key] != new_size[key] for key in ("quantity", "unit"))
-        if (left_out or resized) and (tag is None or normalize_basis_tag(tag) != "Exclude"):
+        if (left_out or resized) and (tag is None or normalize_basis_tag(tag) != "Exclude") or revise_misses_a_size(payload, current_line, new_text, unit, tag):
             revise_line_refused("note_size_unconfirmed")
         return None, ""
 
@@ -25792,7 +25877,7 @@ def revise_line_numbers_are_stated(
         return False
     quantity = revise_line_quantity_number(replacement.get("quantity"))
     if quantity is None or quantity in revise_line_stated_numbers(
-            payload, current_line, [revise_without_times(text, times) for text in texts]):
+            payload, current_line, [revise_without_times(revise_without_hours(text, current_line), times) for text in texts]):
         return True
     if normalize_pricing_unit(replacement.get("unit")) != "sqm":
         return False
@@ -30292,6 +30377,9 @@ def revise_line_sections(
         revise_line_refused("unchanged")
     if not revise_line_numbers_are_stated(payload, current_line, replacement):
         revise_line_refused("number_unstated")
+    if not note and revise_line_quantity_number(replacement.get("quantity")) == revise_line_quantity_number(current_line.get("quantity")) and (
+            revise_misses_a_size(payload, current_line, text, unit, replacement_line.get("tag"))):
+        revise_line_refused("note_size_unconfirmed")
 
     next_sections = copy.deepcopy(sections)
     next_sections[section_index]["lines"][line_index] = replacement
