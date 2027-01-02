@@ -4336,6 +4336,7 @@ class TemplateQuoteRenderer:
         self.table_rows: tuple[int, int] | None = None
         self.entries: list[dict[str, Any]] = []
         self.number_cells: set[tuple[int, int]] = set()
+        self.date_cells: dict[tuple[int, int], int] = {}  # each with the last column of its block
         self.previous_band: str | None = None
 
     def _block(self, block_type: str) -> dict[str, Any] | None:
@@ -4381,29 +4382,51 @@ class TemplateQuoteRenderer:
         after = max(0.0, after - taken)
         return {"center": 2 * min(before, after), "right": before}.get(align, after)
 
+    def _number_words(self, cell: ET.Element, *, date: bool) -> tuple[float, int]:
+        """Points the words of a number's cell take as they print, and how many letters they are."""
+        font, size, bold = self.styles.text_shape(cell.get("s"))
+        value = cell.find(f"{NS_MAIN}v")
+        if value is not None:
+            words = quote_date_display_text(str(self.brief.get("quote_date", ""))) if date else f"{float(value.text):,.2f}"
+            return self._words_width(words, font, size, bold), len(words)
+        points = letters = 0
+        for part in list(cell.iter(f"{NS_MAIN}r")) or [cell]:
+            text, weight = "".join(node.text or "" for node in part.iter(f"{NS_MAIN}t")), part.find(f"{NS_MAIN}rPr/{NS_MAIN}b")
+            points += self._words_width(text, font, size, bold if weight is None else weight.get("val") != "0")
+            letters += len(text)
+        return points, letters
+
     def _keep_numbers_whole(self) -> None:
-        """Print a number that is wider than its room in smaller type: an amount would print as ###, and a number written as
-        text would lose its end. An amount has its own column; a text runs on to the next filled cell of its row."""
-        rows = {row for row, _ in self.number_cells}
+        """Print a number that is wider than its room in smaller type: an amount or a date would print as ###, and a number
+        written as text would lose its end. An amount has its own column and a date its block; a text in one column runs on
+        to the next filled cell of its row."""
+        numbers = {(row, col): col for row, col in self.number_cells} | self.date_cells
+        rows = {row for row, _ in numbers}
         filled: dict[int, dict[int, ET.Element]] = {row: {} for row in rows}
         for cell in self.root.iter(f"{NS_MAIN}c"):
             row, col = parse_cell_ref(cell.get("r"))
             if row in rows and ooxml_cell_has_payload(cell):
                 filled[row][col] = cell
         padding = quote_template.CELL_TEXT_PADDING_POINTS
-        for row, col in sorted(self.number_cells):
+        for (row, col), last in sorted(numbers.items()):
             cell = filled[row].get(col)
             if cell is None:
                 continue
-            value = cell.find(f"{NS_MAIN}v")
-            own = self._width_units(col, col) * self._width_unit()
-            if value is not None:
-                words, room = f"{float(value.text):,.2f}", own - padding
+            date = (row, col) in self.date_cells
+            words, letters = self._number_words(cell, date=date)
+            own = self._width_units(col, last) * self._width_unit()
+            alone = cell.find(f"{NS_MAIN}v") is not None or last > col
+            spill = 0.0 if alone else self._spill(col, self.styles.text_flow(cell.get("s"))[0], filled[row])
+            if spill:
+                room = own + spill - padding / 2
+                if date:
+                    # In smaller type it would lose the empty cells beside it, so only where it is cut at the exact width.
+                    theme = self.template["theme"]
+                    room = (own + spill) * quote_template.DIGIT_EM[theme["font"]] * theme["size_pt"] / self._width_unit() - padding / 2
             else:
-                words = "".join(node.text or "" for node in cell.iter(f"{NS_MAIN}t"))
-                spill = self._spill(col, self.styles.text_flow(cell.get("s"))[0], filled[row])
-                room = own + spill - padding / (2 if spill else 1)
-            if self._words_width(words, *self.styles.text_shape(cell.get("s"))) > room:
+                room = own - padding
+                words += letters * quote_template.DRAWN_CHARACTER_ALLOWANCE_PT
+            if words > room:
                 cell.set("s", self.styles.shrunk(cell.get("s")))
 
     def _new_worksheet(self) -> ET.Element:
@@ -4594,6 +4617,7 @@ class TemplateQuoteRenderer:
                     self._rich(row, col, runs, date_style)
                 else:
                     set_ooxml_cell(self.root, row, col, excel_date_serial(str(self.brief.get("quote_date", ""))), date_style)
+                self.date_cells[row, col] = last
                 if last > col:
                     ensure_merge_ref(self.root, f"{cell_ref(row, col)}:{cell_ref(row, last)}")
             elif field == "project_title":

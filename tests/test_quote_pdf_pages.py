@@ -341,7 +341,7 @@ class QuotePdfPagesTest(unittest.TestCase):
 
 
 def narrow_number_template():
-    """Every number of the quote stands in a column 4 wide, the narrowest the reader takes."""
+    """Every number of the quote stands in a column 4 wide, the narrowest the reader takes, and its date in one 12 wide."""
     definition = standard_in_calibri_13()
     definition["grid"]["columns"] = [{"width": width} for width in (4, 40, 4, 4, 12, 40)]
     definition["page"].update(first_page_rows=45, page_rows=45)
@@ -349,6 +349,7 @@ def narrow_number_template():
     definition["header"]["rows"] = 4
     definition["blocks"] = [
         {**logo, "row": 1, "rows": 3, "col": 6, "span": 1},
+        {"type": "quote_details", "area": "header", "row": 2, "rows": 1, "col": 5, "span": 1, "fields": ["quote_date"]},
         {"type": "item_table", "area": "body", "col": 1, "span": 5, "currency_row": False, "columns": [
             {"key": "position", "label": "#", "col": 1, "span": 1, "align": "left"},
             {"key": "description", "label": "Service", "col": 2, "span": 1, "align": "left"},
@@ -378,7 +379,7 @@ class NarrowNumberColumnTest(unittest.TestCase):
         lines = made_up_lines(11, 1)
         for line in lines:
             line.amount = line.quantity * line.unit_price_override
-        brief = made_up_brief(terms=10, notes=0, words=1)
+        brief = {**made_up_brief(terms=10, notes=0, words=1), "quote_date": "2026-09-26"}
         with tempfile.TemporaryDirectory() as tmp:
             xlsx, pdf = Path(tmp) / "quotation.xlsx", Path(tmp) / "quotation.pdf"
             quote.write_template_quote_xlsx(narrow_number_template(), xlsx, brief, lines)
@@ -397,7 +398,7 @@ class NarrowNumberColumnTest(unittest.TestCase):
         self.assertFalse([text for text in printed if "#" in text and text != "#"], "an amount printed as ###")
         total = sum(line.amount for line in lines)
         tax = quote.tax_cents(total, quote.quote_tax_rate(brief))
-        for number in ("20.00", "70.00", f"{total:,.2f}", f"{tax:,.2f}", f"{total + tax:,.2f}", "1.11", "10.00"):
+        for number in ("20.00", "70.00", f"{total:,.2f}", f"{tax:,.2f}", f"{total + tax:,.2f}", "1.11", "10.00", "26September2026"):
             self.assertIn(number, printed)
 
         def beside(number, text):

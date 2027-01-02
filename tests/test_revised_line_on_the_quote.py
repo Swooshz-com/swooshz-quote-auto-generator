@@ -70,7 +70,7 @@ class RevisedLineOnTheQuoteTest(unittest.TestCase):
             for detail in (", \u767d\u8272", "\uff0c\u6696\u5149", " (\u9760\u8fd1\u5165\u53e3)", ", \u0e2a\u0e35\u0e02\u0e32\u0e27", ", \u0431\u0435\u043b\u044b\u0439", ", white"):
                 for size in ({}, {"quantity": 6}):
                     with self.subTest(name=ascii(name), detail=ascii(detail), **size):
-                        _sent, after = self.ask(current, words + detail, "add it, make it 6", {"stool": listed}, **size)
+                        _sent, after = self.ask(current, words + detail, "add it, make it 6" if size else "add it", {"stool": listed}, **size)
                         self.assertEqual((after["text"], after.get("own_words"), after.get("pricing_keyword")), (words + detail, True, "stool"))
                         self.assertEqual(webapp.printed_words(after, listed["description"]), webapp.clean_customer_quote_line_text(words + detail))
 

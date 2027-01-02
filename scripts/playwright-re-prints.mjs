@@ -130,11 +130,11 @@ const parts = {
     await run.openDashboardQuote(other.page, id);
     await run.openPanel(other.page, "output");
     await printed(other, "in another browser");
-    await flow.toDashboard();
-    await duplicateQuote(page, id);
-    await run.openPanel(page, "basis");
-    await flow.confirmPricing();
-    await printed(flow, "of a copy");
+    await other.toDashboard();
+    await duplicateQuote(other.page, id);
+    await run.openPanel(other.page, "basis");
+    await other.confirmPricing();
+    await printed(other, "of a copy");
   },
 
   // Words typed into a row of Output that are another listed item: the page asks, and only a yes changes the row.
@@ -335,8 +335,11 @@ const parts = {
 
 try {
   await parts[part]();
-  run.finish({ part });
+  // On a fast computer a whole part can fall in one minute: too many saves fail here, whether or not the app refused one.
+  assert(!run.saves.tooMany(), "too many saves");
+  run.finish({ part, saves: run.saves.totals() });
 } catch (error) {
+  if (run.saves.tooMany()) console.error(run.saves.tooMany());
   run.fail(error);
 } finally {
   await run.close();

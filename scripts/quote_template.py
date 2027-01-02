@@ -299,6 +299,10 @@ MIN_PRINT_SCALE = 0.13
 # of the unit at Calibri 11.6 at 96 dpi), so the reader accepts font sizes in half-point steps only.
 MIN_HINTED_DIGIT_RATIO = 0.92
 FONT_SIZE_STEP_PT = 0.5
+# Excel draws each character of a number in whole pixels of its display, so a number can be drawn wider than its letters'
+# own widths: by at most 0.461 points a character over 7 to 20 points, both fonts, nine display scalings, numbers and the
+# dates of all twelve months (widths read from Windows). In small type that is enough to show ### where the widths fit.
+DRAWN_CHARACTER_ALLOWANCE_PT = 0.47
 # A quantity column must hold this many digits at the item table's font size; a longer quantity on a
 # quote is refused when the quote is made. Digit advance as a fraction of the font size.
 MIN_QUANTITY_DIGITS = 3
@@ -669,13 +673,15 @@ def _visible_width_units(grid: dict[str, Any], first: int, span: int) -> float:
 
 
 def text_em(character: str, font: str, bold: bool) -> float:
-    """Advance of a character as a fraction of its font size: as measured for the letters of LETTER_WIDTHS, their accented
-    forms and the no-break space, and none for a mark over a letter. Any other counts as a full em, which Chinese, Japanese
-    and Korean letters are; most others are narrower, so a line of them is broken too early rather than cut."""
+    """Advance of a character as a fraction of its font size: its own in LETTER_WIDTHS, else that of the letter it is an
+    accented form of, and none for a mark over a letter. The own one comes first because some vowels are two signs side by
+    side. Any other counts as a full em, which Chinese, Japanese and Korean letters are; most others are narrower, so a line
+    of them is broken too early rather than cut."""
     if unicodedata.category(character) in {"Mn", "Me"}:
         return 0.0
     letter = " " if character == "\u00a0" else unicodedata.normalize("NFD", character)[0]
-    return LETTER_WIDTHS[font][1 if bold else 0].get(letter, FONT_UNITS_PER_EM) / FONT_UNITS_PER_EM
+    widths = LETTER_WIDTHS[font][1 if bold else 0]
+    return widths.get(character, widths.get(letter, FONT_UNITS_PER_EM)) / FONT_UNITS_PER_EM
 
 
 def width_unit_points(theme: dict[str, Any]) -> float:

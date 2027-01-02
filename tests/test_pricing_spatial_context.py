@@ -652,7 +652,7 @@ const postJson = async (path, payload) => {
 // The tab's recovery acknowledgement (#209) is covered by the rendered tab test.
 function setRecoveryAcknowledgedDraft() {}
 function recoveryDraftFingerprint() { return ""; }
-const draftFileContents = { listIsOwed: () => false };
+const draftFileContents = { listIsOwed: () => false, onStanding() {} };
 function extract(start, end) {
   const first = app.indexOf(start);
   const last = app.indexOf(end, first);

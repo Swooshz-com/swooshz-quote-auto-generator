@@ -84,6 +84,10 @@
   --red: #c4372f;
   --red-soft: #fff1ef;
   --red-border: #efaca5;
+  --red-ink: #8f1f1a;
+  --file-saved: #15803d;
+  --file-saved-tint: rgba(22, 163, 74, 0.26);
+  --file-missing-tint: rgba(196, 55, 47, 0.26);
   --accent: #f5c84c;
   --coral: #e15f4f;
 
@@ -4456,6 +4460,71 @@ h3 {
   letter-spacing: 0;
 }
 
+/* The mark on a file's picture: a tint and a large tick or cross, or a small tick in the corner. */
+.file-picture {
+  display: grid;
+  position: relative;
+}
+
+.file-mark {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
+/* The picture of a PDF or a 3D file starts lower in its card (.file-item span). */
+span.file-thumb + .file-mark {
+  top: 4px;
+}
+
+.file-mark[data-standing="saved"] {
+  background: var(--file-saved-tint);
+}
+
+.file-mark[data-standing="missing"] {
+  background: var(--file-missing-tint);
+}
+
+.file-mark.is-small {
+  place-items: end start;
+  padding: 6px;
+  background: none;
+}
+
+.file-mark-disc {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--file-saved);
+}
+
+.is-small .file-mark-disc {
+  width: 22px;
+  height: 22px;
+}
+
+.is-missing .file-mark-disc {
+  background: var(--red);
+}
+
+.file-mark-disc svg {
+  width: 62%;
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.file-item.is-missing {
+  border-color: var(--red-border);
+}
+
 .side-workspace .file-list {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
@@ -4537,6 +4606,10 @@ h3 {
   margin-top: 4px;
   color: var(--muted);
   font-size: 12px;
+}
+
+.file-item.is-missing strong + span {
+  color: var(--red-ink);
 }
 
 /* ============================================================
@@ -9868,7 +9941,7 @@ body.privacy-page {
 .qt-zoom button:hover { background: var(--bg); }
 .qt-scope .qt-zoom button:focus-visible { outline-offset: -2px; }
 .qt-zoom-value { display: grid; place-items: center; min-width: 56px; border-right: 1px solid var(--line); border-left: 1px solid var(--line); color: var(--ink-secondary); font-size: 13px; font-weight: 750; font-variant-numeric: tabular-nums; }
-/* The page area scrolls on its own; QuoteTemplatesSettings.fitStage sets its height to what the Settings window has left. */
+/* The page area scrolls on its own; QuoteTemplatesSettings.fitStage ends it with the menu beside it, or with the Settings window when that is further down. */
 .qt-stage { overflow: auto; }
 .qt-paper-wrap { --qt-z: 1; width: max-content; margin: 0 auto; padding-top: calc(4px / var(--qt-z)); }
 
@@ -9910,6 +9983,8 @@ body.privacy-page {
 .qt-scope .qt-block.has-problem { background: var(--red-soft); outline: calc(2px / var(--qt-z)) solid var(--red); }
 .qt-tag { position: absolute; bottom: 100%; left: calc(-2px / var(--qt-z)); z-index: 4; display: none; margin-bottom: calc(4px / var(--qt-z)); padding: calc(2px / var(--qt-z)) calc(8px / var(--qt-z)); border-radius: calc(var(--radius-sm) / var(--qt-z)); background: var(--ink-secondary); color: var(--on-color); font-family: Inter, 'Inter Fallback', sans-serif; font-size: calc(12px / var(--qt-z)); font-weight: 750; line-height: 1.3; white-space: nowrap; pointer-events: none; }
 .qt-block:hover .qt-tag, .qt-block:focus-visible .qt-tag, .qt-block.is-selected .qt-tag, .qt-block.has-problem .qt-tag { display: block; }
+.qt-tag.is-below { top: 100%; bottom: auto; margin: calc(4px / var(--qt-z)) 0 0; }
+.qt-tag.is-inside { top: 0; right: 0; bottom: auto; left: auto; margin: 0; }
 .qt-block.is-selected .qt-tag { background: var(--blue); }
 .qt-block.has-problem .qt-tag { background: var(--red); }
 .qt-handle { position: absolute; top: 50%; right: calc(-7px / var(--qt-z)); z-index: 5; width: calc(12px / var(--qt-z)); height: calc(28px / var(--qt-z)); border: calc(2px / var(--qt-z)) solid var(--blue); border-radius: calc(var(--radius-sm) / var(--qt-z)); background: var(--paper); cursor: ew-resize; transform: translateY(-50%); }
