@@ -1,6 +1,6 @@
 // scripts/live-feature-run.mjs against the app itself, on this machine with made-up data: a run stopped half way and cleaned
 // up twice, a run without the staff sign-in whose extra steps meet the request limit, a lost answer and a staff quote, and
-// runs that cannot take their items away themselves.
+// runs that cannot take their items away themselves, or cannot say how they went.
 // After each one, what staff had before is the same, byte for byte.
 // Run: node --test tests/test_live_feature_run_stops.mjs (CI job "Validate app: rehearsal check").
 import assert from "node:assert/strict";
@@ -190,6 +190,111 @@ test("the run's own clean-up breaks off half way: the screen ends with what is l
   const said = [];
   assert.equal(await drive(app.again(settings, { command: "clean", list }), (line) => said.push(line)), 0, said.join("\n"));
   assert.deepEqual(await app.everything(), before, "something of the run is left");
+});
+
+// A step that saves a quote of the run as its page does, and says what the app answered.
+const savesQuote = (headers = {}) => step("admin", "DB-04", "Saves a quote", async (kit, page) => {
+  await page.home();
+  return page.page.evaluate(async (headers) => {
+    const id = "quote-" + "d".repeat(24);
+    const session = await (await fetch("/api/session")).json();
+    const { status } = await fetch("/api/quote-sessions", { method: "POST", headers: { "content-type": "application/json", [session.csrf_header]: session.csrf_token, ...headers },
+      body: JSON.stringify({ expected_draft_version: "", quote_session: { session_id: id, draft_state: { quoteSessionId: id, workflowStage: "customer" } } }) });
+    return { status };
+  }, headers);
+});
+// What else happens while the run is at work.
+const meanwhile = (what) => step("admin", "DB-01", "Something happens meanwhile", async () => { await what(); });
+const cleanUpOf = async (settings, out) => {
+  const said = [];
+  const code = await drive(app.again(settings, { command: "clean", list: path.join(out, "items.jsonl") }), (line) => said.push(line), { wait: soon });
+  return { code, said };
+};
+// None of these runs meets the request limit, and no save of theirs comes late.
+const soon = (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 500)));
+
+test("the app is gone before the run made anything: the run fails and says why, and not that something is left", { timeout: 200000 }, async (t) => {
+  const before = await app.everything();
+  let off = false;
+  const front = await gateway(app.run.server.baseUrl, { down: () => off });
+  t.after(front.close);
+  const settings = app.settings({ cap: 0, baseUrl: front.baseUrl });
+  const printed = [];
+  const code = await drive(settings, (line) => {
+    printed.push(line);
+    // The clean-up has given up by then, and the run still signs out.
+    if (line.startsWith("The app could not be looked through after the clean-up: ")) off = false;
+  }, { coreSteps: [meanwhile(() => { off = true; })], wait: soon });
+  const { result } = outputOf(settings);
+  assert.deepEqual([code, result.clean_up.ok, result.clean_up.left, Boolean(result.clean_up.not_checked)], [1, false, [], true], printed.join("\n"));
+  assert.ok(COUNTED.test(printed.at(-1)) && !printed.join("\n").includes(LEFT), printed.join("\n"));
+  assert.ok(printed.includes(`The app could not be looked through after the clean-up: ${result.clean_up.not_checked}.`), printed.join("\n"));
+  assert.deepEqual(await app.everything(), before);
+});
+
+test("a person sets another default template during the run: a line of its own says so, the run is no pass, and nothing is said to be left", { timeout: 200000 }, async (t) => {
+  const before = await app.everything();
+  const setDefault = async (id) => assert.equal((await app.run.api(app.pages.admin, "POST", "/api/settings/quote-templates/default", { template_id: id })).status, 200);
+  const was = JSON.parse(before.templates).default_template_id;
+  assert.notEqual(was, "standard");
+  t.after(() => setDefault(was));
+  const settings = app.settings({ cap: 0 });
+  const printed = [];
+  const code = await drive(settings, (line) => printed.push(line), { coreSteps: [savesQuote(), meanwhile(() => setDefault("standard"))], wait: soon });
+  const { out, result } = outputOf(settings);
+  const line = `The workspace's default template was ${was} before the run, and is standard now. The run did not set it: it never may. Ask the admins who did.`;
+  assert.equal(printed.filter((text) => text === line).length, 1, printed.join("\n"));
+  assert.deepEqual([code, result.result, result.counts.fail, result.clean_up.ok, result.clean_up.removed.length, result.clean_up.default_template_same, result.clean_up.default_template_now], [1, "fail", 0, true, 1, false, "standard"], printed.join("\n"));
+  assert.ok(COUNTED.test(printed.at(-1)) && !printed.join("\n").includes(LEFT), printed.join("\n"));
+  // The clean command only says whether something of the run is left.
+  const { code: cleaned, said } = await cleanUpOf(settings, out);
+  assert.deepEqual([cleaned, said], [0, [line, "PASS: 0 items taken away, nothing of the run is left."]]);
+  assertNothingPrivate(out, settings, [...printed, ...said]);
+  await setDefault(was);
+  assert.deepEqual(await app.everything(), before, "something of the run is left");
+});
+
+test("a save that was never answered: the run and every clean-up after it end with the sentence, since it may still appear", { timeout: 200000 }, async (t) => {
+  const before = await app.everything();
+  const front = await gateway(app.run.server.baseUrl, { down: ({ headers }) => headers["x-no-answer"] === "1" });
+  t.after(front.close);
+  const settings = app.settings({ cap: 0, baseUrl: front.baseUrl });
+  const printed = [];
+  await drive(settings, (line) => printed.push(line), { coreSteps: [savesQuote({ "x-no-answer": "1" })], wait: soon });
+  const { out, result, row } = outputOf(settings);
+  assert.deepEqual([row("DB-04", "A").steps[0].saw, result.clean_up.ok, result.clean_up.left, result.clean_up.not_seen.length], [{ status: 502 }, true, [], 1], printed.join("\n"));
+  saysLeftLast(printed, out);
+  const { code, said } = await cleanUpOf(settings, out);
+  assert.deepEqual([code, said.at(-2)], [0, "PASS: 0 items taken away, nothing else of the run is there now, but 1 may still appear."], said.join("\n"));
+  saysLeftLast(said, out);
+  assert.deepEqual(await app.everything(), before);
+});
+
+test("the result cannot be written: the run says that it ran, and ends with the line that takes its items away when some are left", { timeout: 200000 }, async (t) => {
+  const before = await app.everything();
+  let off = false;
+  const front = await gateway(app.run.server.baseUrl, { down: () => off });
+  t.after(front.close);
+  for (const isLeft of [true, false]) {
+    const settings = app.settings({ cap: 0, baseUrl: front.baseUrl });
+    const logs = path.join(settings.work, "live-run");
+    // A folder is where the file must go.
+    const block = meanwhile(() => { fs.mkdirSync(path.join(logs, fs.readdirSync(logs)[0], "result.json")); off = isLeft; });
+    const printed = [];
+    const code = await drive(settings, (line) => { printed.push(line); if (line.startsWith("Left behind: ")) off = false; }, { coreSteps: [savesQuote(), block], wait: soon });
+    const out = path.join(logs, fs.readdirSync(logs)[0]);
+    assert.equal(code, 1, printed.join("\n"));
+    assert.ok(!printed.join("\n").includes("Not started"), printed.join("\n"));
+    const counted = printed.findIndex((line) => COUNTED.test(line));
+    assert.match(printed[counted - 1], /^The run ran to its end, but its result could not be written in .+ \(EISDIR\)\. What is on this screen is all there is of it\.$/, printed.join("\n"));
+    assert.ok(!printed[counted].includes("See "), "it names a file that is not there");
+    if (isLeft) {
+      saysLeftLast(printed, out);
+      const { code: cleaned, said } = await cleanUpOf(settings, out);
+      assert.deepEqual([cleaned, said], [0, ["PASS: 1 items taken away, nothing of the run is left."]]);
+    } else assert.ok(counted === printed.length - 1 && !printed.join("\n").includes(LEFT), printed.join("\n"));
+    assert.deepEqual(await app.everything(), before, "something of the run is left");
+  }
 });
 
 test("stopped half way: cleaning up twice takes away the run's items only", { timeout: STOPPED_RUN_TEST_MS }, async () => {
