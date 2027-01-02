@@ -9,9 +9,11 @@ recorded input size against the same reserve without loading the app.
 
 from __future__ import annotations
 
+from webapp import plan_limits
+
 
 # The most one draft request may carry.
-MAX_REFERENCE_IMAGES = 8
+MAX_REFERENCE_IMAGES = plan_limits.limit("files_per_quote").most
 MAX_RENDERED_PDF_PAGES = 12
 MAX_PROMPT_CATALOG_VISUAL_IMAGES = 8
 MAX_DRAFT_BATCH_CALLS = 18

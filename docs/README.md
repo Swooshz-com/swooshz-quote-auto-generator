@@ -15,6 +15,8 @@ See [the repo map](repo-map.md) (`docs/repo-map.md`) for parts, entry points, so
 - `docs/README.md`: this index. Every file in `docs/` has a line here.
 - `docs/ARCHITECTURE.md`: how drafting, pricing, the quote service, request
   database work, access checks, publication and generation records fit together.
+- [Plan limits](plan-limits.md): everything a purchased plan could change, with today's values, and
+  the safety limits staff can meet. Made from `webapp/plan_limits.py`, the one home of those values.
 - [Error codes](error-codes.md): the one list, and every place staff see a failure.
 - [Quotation API contract proposal](quotation-api-v1.md) and
   [machine-readable spec](quotation-api-v1.openapi.json): proposed server-to-server

@@ -518,6 +518,16 @@ the owner-approved CI lane.
   execution. Those require later implementation tests and independent review.
   Existing discovery includes this module. Browser and owner UAT are not required.
 
+- What a plan could change: Run `python -m unittest tests.test_plan_limits` after a
+  change to `webapp/plan_limits.py`, to a limit it lists or to a safety limit shown in
+  `docs/plan-limits.md`, and `python scripts/build_plan_limits_page.py` to write the
+  page again. It holds today's values written out once, refuses a number outside its
+  range or on an entry nothing keeps to, and finds a listed limit written as a plain
+  number in `webapp/*.py`, a page number in `app.js` or `index.html` that differs from
+  the list or is a further copy, a new `SQAG_` setting with LIMIT, MAX or QUOTA in its
+  name, and a new constant named `*_LIMIT` or `*_PER_` a minute, day, workspace, quote
+  and so on. It cannot see a plan limit under another name, such as `MAX_PROFILES`.
+
 - Generated Quotation API spec: Run `python scripts/build_api_spec.py --check`,
   `python scripts/check_api_compat.py` and
   `python -m unittest tests.api_spec.test_api_spec_generation tests.api_spec.test_api_compat`.

@@ -26,6 +26,7 @@ import hashlib
 import json
 import re
 
+from webapp import plan_limits
 from webapp.api_catalogue import CALLER_POLICIES, CATALOGUE, SCOPES
 from webapp.quote_api_auth import ServiceCredential
 from webapp.quote_context import QuoteContext
@@ -33,11 +34,11 @@ from webapp.quote_context import QuoteContext
 
 MAX_REVISION = 9223372036854775806
 # Sandbox quotas, also enforced by migration 012's column checks.
-CREATES_PER_MINUTE_PER_TENANT = 15
-ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT = 100
-ACTIVE_JOBS_PER_TENANT = 2
+CREATES_PER_MINUTE_PER_TENANT = plan_limits.limit("api_requests_per_minute").most
+ACCEPTED_REQUESTS_PER_UTC_DAY_PER_TENANT = plan_limits.limit("api_requests_per_day").most
+ACTIVE_JOBS_PER_TENANT = plan_limits.limit("api_jobs_at_once").most
 # Every read counts (status, basis, result, file); the published limit keeps its v1 name.
-POLLS_PER_MINUTE_PER_CALLER = 120
+POLLS_PER_MINUTE_PER_CALLER = plan_limits.limit("api_reads_per_minute").most
 MAX_TIME = 253402300799
 OPERATIONS = CATALOGUE.stored_operations()
 JOB_OPERATIONS = CATALOGUE.names(scope="quote.write")

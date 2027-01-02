@@ -186,6 +186,7 @@
   "tests/test_phone_quote_actions_browser.py": 62.8,
   "tests/test_phone_screens_browser.py": 36.8,
   "tests/test_pictures_by_name.py": 6.0,
+  "tests/test_plan_limits.py": 20,
   "tests/test_platform_integration_contract_docs.py": 0,
   "tests/test_postgres_metadata_storage.py": 0.4,
   "tests/test_postgres_migration_ledger.py": 25.5,
