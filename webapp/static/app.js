@@ -32127,7 +32127,7 @@ class QuoteTemplatesSettings {
     const blocks = [...document.querySelectorAll("#qtPaperWrap .qt-block")].map((node) => ({ node, box: node.getBoundingClientRect() }));
     const covers = (box, own) => blocks.some(({ node, box: other }) => node !== own && box.left < other.right - 0.5 && other.left < box.right - 0.5
       && box.top < other.bottom - 0.5 && other.top < box.bottom - 0.5);
-    blocks.filter(({ node }) => node.matches(".is-selected, .has-problem")).forEach(({ node, box }) => {
+    blocks.filter(({ node }) => ["is-selected", "has-problem"].some((name) => node.classList.contains(name))).forEach(({ node, box }) => {
       const label = node.querySelector(".qt-tag");
       label.classList.remove("is-below", "is-inside");
       const above = label.getBoundingClientRect();
