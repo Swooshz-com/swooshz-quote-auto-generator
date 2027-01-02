@@ -402,7 +402,7 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
     await fs.writeFile(path.join(out, "result.json"), JSON.stringify({ result: passed ? "pass" : "fail", ...result, lines }, null, 2) + "\n");
   } catch (error) {
     written = false;
-    print(`The run ran to its end, but its result could not be written in ${shown(out)} (${error.code ?? live.say(error)}). What is on this screen is all there is of it.`);
+    print(`The run did run, but its result could not be written in ${shown(out)} (${error.code ?? live.say(error)}). What is on this screen is all there is of it.`);
   }
   const well = passed && written;
   print(`${well ? "PASS" : "FAIL"}: ${result.counts.pass} lines pass, ${result.counts.part} only in part, ${result.counts.fail} fail, ${result.counts.not_run} not run.${written ? ` See ${shown(path.join(out, "lines.md"))}` : ""}`);

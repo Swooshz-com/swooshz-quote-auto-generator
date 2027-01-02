@@ -286,7 +286,7 @@ test("the result cannot be written: the run says that it ran, and ends with the 
     assert.equal(code, 1, printed.join("\n"));
     assert.ok(!printed.join("\n").includes("Not started"), printed.join("\n"));
     const counted = printed.findIndex((line) => COUNTED.test(line));
-    assert.match(printed[counted - 1], /^The run ran to its end, but its result could not be written in .+ \(EISDIR\)\. What is on this screen is all there is of it\.$/, printed.join("\n"));
+    assert.match(printed[counted - 1], /^The run did run, but its result could not be written in .+ \(EISDIR\)\. What is on this screen is all there is of it\.$/, printed.join("\n"));
     assert.ok(!printed[counted].includes("See "), "it names a file that is not there");
     if (isLeft) {
       saysLeftLast(printed, out);
