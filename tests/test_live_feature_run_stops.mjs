@@ -1,5 +1,6 @@
 // scripts/live-feature-run.mjs against the app itself, on this machine with made-up data: a run stopped half way and cleaned
-// up twice, and a run without the staff sign-in whose extra steps meet the request limit, a lost answer and a staff quote.
+// up twice, a run without the staff sign-in whose extra steps meet the request limit, a lost answer and a staff quote, and
+// runs that cannot take their items away themselves.
 // After each one, what staff had before is the same, byte for byte.
 // Run: node --test tests/test_live_feature_run_stops.mjs (CI job "Validate app: rehearsal check").
 import assert from "node:assert/strict";
@@ -11,13 +12,15 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { startForCtrlC } from "./ctrl_c.mjs";
-import { ADMIN_ENV, assertNothingPrivate, linesSoFar, outputOf, StaffsApp, stopWhen } from "./live_run_app.mjs";
+import { ADMIN_ENV, assertNothingPrivate, linesSoFar, outputOf, STAFF_ENV, StaffsApp, stopWhen } from "./live_run_app.mjs";
 import { drive } from "./live_run_driver.mjs";
+import { CORE_STEPS, step } from "../scripts/lib/live-run-steps.mjs";
 
 // Stands in front of the app, as a gateway does on live: it passes everything on, and answers 502 in place of the app's
 // own answer to the first request "lose" picks. The app has then done what it was asked, and the run never hears. A request
-// "limit" picks never reaches the app: it is answered 429, as over the request limit.
-async function gateway(baseUrl, { lose, limit }) {
+// "limit" picks never reaches the app: it is answered 429, as over the request limit. One "down" picks is answered 502
+// without the app. While "newer" says so, the app's page file is another version's.
+async function gateway(baseUrl, { lose = () => false, limit = () => false, down = () => false, newer = () => false }) {
   let lost = null;
   let limited = 0;
   // Always to the app: a request only says which path.
@@ -29,6 +32,13 @@ async function gateway(baseUrl, { lose, limit }) {
       response.writeHead(429, { "content-type": "application/json" });
       return response.end('{"status":"blocked","errors":["Too many requests."]}');
     }
+    if (down(request)) {
+      request.resume();
+      response.writeHead(502, { "content-type": "text/html" });
+      return response.end("<h1>Bad gateway</h1>");
+    }
+    const other = request.url.split("?")[0] === "/static/app.js" && newer();
+    if (other) delete request.headers["accept-encoding"];
     const door = `http://${request.headers.host}`;
     const headers = Object.fromEntries(Object.entries(request.headers).map(([name, value]) => [name, String(value).replaceAll(door, baseUrl)]));
     const onward = http.request({ hostname, port, path: request.url, method: request.method, headers: { ...headers, host } }, (answer) => {
@@ -37,6 +47,12 @@ async function gateway(baseUrl, { lose, limit }) {
         answer.resume();
         response.writeHead(502, { "content-type": "text/html" });
         return response.end("<h1>Bad gateway</h1>");
+      }
+      if (other && answer.statusCode === 200) {
+        const { "content-length": _, ...rest } = answer.headers;
+        response.writeHead(200, rest);
+        answer.on("data", (part) => response.write(part)).on("end", () => response.end("\n// another version\n"));
+        return answer;
       }
       const { location } = answer.headers;
       response.writeHead(answer.statusCode, { ...answer.headers, ...(location ? { location: location.replace(baseUrl, door) } : {}) });
@@ -88,6 +104,93 @@ function cleanLineIn(printed) {
   assert.match(printed, /how many lines pass/);
   return path.resolve(list);
 }
+
+// The one sentence for items that may still be there, with the whole line that takes them away: once, and the last thing on
+// the screen.
+const LEFT = "Clean-up is not complete";
+function saysLeftLast(printed, out) {
+  const list = path.join(out, "items.jsonl");
+  const last = printed.at(-1);
+  assert.equal(last, `${LEFT}: what run ${path.basename(out)} made is still on the app, or may be. Run this, started as the run was: node scripts/live-feature-run.mjs clean --run "${path.relative(process.cwd(), list)}" --allow-loopback-http`, printed.join("\n"));
+  assert.equal(printed.join("\n").split(LEFT).length, 2, `said twice: ${printed.join("\n")}`);
+  return path.resolve(last.match(/--run "([^"]+)"/)[1]);
+}
+// The steps up to the run's first quote. After them a template and a quote of the run are on the app.
+const UP_TO_A_QUOTE = CORE_STEPS.slice(0, 1 + CORE_STEPS.findIndex(({ seat, lines }) => seat !== "staff" && lines.includes("UP-02")));
+const isFirstQuote = (line) => /^(PASS|PART) +UP-02 .*\(admin/.test(line);
+const COUNTED = /^FAIL: \d+ lines pass, /;
+
+test("live gets another version during the run: the screen ends with what is left and the line that takes it away, and so does a clean-up that breaks off", { timeout: 200000 }, async (t) => {
+  const before = await app.everything();
+  let newer = true;
+  let cutAfterDelete = false;
+  let deletes = 0;
+  const front = await gateway(app.run.server.baseUrl, { newer: () => newer, down: ({ method }) => cutAfterDelete && (method === "DELETE" ? (deletes += 1) > 1 : deletes > 0) });
+  t.after(front.close);
+
+  // Another version from the start: nothing was made, so nothing is said to be left.
+  const never = [];
+  assert.equal(await drive(app.settings({ cap: 0, baseUrl: front.baseUrl }), (line) => never.push(line), { coreSteps: [] }), 1);
+  assert.ok(never.includes("The run stopped: the admin sign-in is another version of the app than the release"), never.join("\n"));
+  assert.ok(COUNTED.test(never.at(-1)) && !never.join("\n").includes(LEFT), never.join("\n"));
+
+  newer = false;
+  const settings = app.settings({ cap: 0, baseUrl: front.baseUrl });
+  const again = step("admin", "DB-01", "Signs in once more in another browser", async (kit) => { await kit.signIn("admin"); });
+  const printed = [];
+  assert.equal(await drive(settings, (line) => { printed.push(line); newer ||= isFirstQuote(line); }, { coreSteps: [...UP_TO_A_QUOTE, again] }), 1);
+  const { out, result } = outputOf(settings);
+  assert.deepEqual([result.stopped, result.clean_up.ok], ["the admin sign-in is another version of the app than the release", false]);
+  const list = saysLeftLast(printed, out);
+  assert.match(printed.at(-2), COUNTED);
+  const during = await app.everything();
+  assert.equal(during["admin quote ids"].length, before["admin quote ids"].length + 1, "the run left its quote");
+  assertNothingPrivate(out, settings, printed);
+
+  const clean = async (more = {}) => {
+    const said = [];
+    const code = await drive(app.again(settings, { command: "clean", list, ...more }), (line) => said.push(line));
+    return { code, said };
+  };
+  // Broken off before it took anything away: the admin sign-in given is a staff one.
+  const refused = await clean({ env: Object.fromEntries(Object.keys(ADMIN_ENV).map((name, at) => [name, Object.values(STAFF_ENV)[at]])) });
+  assert.deepEqual([refused.code, refused.said.at(-2)], [1, "FAIL: the admin sign-in is another role than the one in the OK"], refused.said.join("\n"));
+  saysLeftLast(refused.said, out);
+  // Broken off half way: the app is gone after the first delete.
+  cutAfterDelete = true;
+  const half = await clean();
+  assert.deepEqual([half.code, half.said.at(-2)], [1, "FAIL: something of the run is left, or could not be checked."], half.said.join("\n"));
+  saysLeftLast(half.said, out);
+  cutAfterDelete = false;
+  const whole = await clean();
+  assert.deepEqual([whole.code, whole.said.at(-1)], [0, "PASS: 1 items taken away, nothing of the run is left."], whole.said.join("\n"));
+  assert.ok(!whole.said.join("\n").includes(LEFT), whole.said.join("\n"));
+  assert.deepEqual(await app.everything(), before, "something of the run is left");
+});
+
+test("the run's own clean-up breaks off half way: the screen ends with what is left and the line that takes it away", { timeout: 200000 }, async (t) => {
+  const before = await app.everything();
+  let deletes = 0;
+  let back = false;
+  const front = await gateway(app.run.server.baseUrl, { down: ({ method }) => !back && (method === "DELETE" ? (deletes += 1) > 1 : deletes > 0) });
+  t.after(front.close);
+  const settings = app.settings({ cap: 0, baseUrl: front.baseUrl });
+  const printed = [];
+  const code = await drive(settings, (line) => {
+    printed.push(line);
+    // Stopped by hand there, so that the first delete is the clean-up's.
+    if (isFirstQuote(line)) process.listeners("SIGINT").at(-1)();
+    // The clean-up has given up by then, and the run still signs out.
+    back ||= line.startsWith("Left behind: ");
+  }, { coreSteps: UP_TO_A_QUOTE });
+  const { out, result } = outputOf(settings);
+  assert.deepEqual([code, result.stopped, result.clean_up.ok, result.clean_up.removed?.length, result.clean_up.left?.length], [1, "stopped by hand", false, 1, 1], printed.join("\n"));
+  const list = saysLeftLast(printed, out);
+  assert.match(printed.at(-2), COUNTED);
+  const said = [];
+  assert.equal(await drive(app.again(settings, { command: "clean", list }), (line) => said.push(line)), 0, said.join("\n"));
+  assert.deepEqual(await app.everything(), before, "something of the run is left");
+});
 
 test("stopped half way: cleaning up twice takes away the run's items only", { timeout: STOPPED_RUN_TEST_MS }, async () => {
   const before = await app.everything();
@@ -151,6 +254,7 @@ test("Ctrl+C half way: the run ends by its own clean-up, and nothing of it is le
   const { result } = outputOf(settings);
   assert.deepEqual([result.stopped, result.result, result.clean_up.ok, result.clean_up.left], ["stopped by hand", "fail", true, []]);
   assert.ok(result.clean_up.removed.some(({ kind }) => kind === "quote"), "there was no quote to take away");
+  assert.ok(!screen.includes(LEFT), screen);
   // Something else can end the run right after the press, as toolkit env run does on Windows: what it says at once must do then.
   const said = screen.split("\n").find((line) => line.startsWith("Stopped by hand."));
   assert.equal(cleanLineIn(said), path.join(logs, fs.readdirSync(logs)[0], "items.jsonl"));
