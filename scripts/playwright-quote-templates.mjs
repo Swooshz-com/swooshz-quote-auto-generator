@@ -863,9 +863,12 @@ try {
 
   const standard = await (await context.request.get(base + "/api/settings/quote-templates")).json();
   const definition = standard.templates.find((template) => template.builtin).definition;
+  // One of them holds a line of free text at the top that its two columns cut in print.
+  const cutLine = { type: "free_text", area: "header", row: 14, rows: 1, col: 1, span: 2, heading: "", lines: ["Prices exclude the organiser fees and the electrical works"], style: {} };
+  const withCutLine = definition.blocks.flatMap((block) => (block.type === "item_table" ? [cutLine, block] : [block]));
   for (let n = 2; n <= 10; n += 1) {
     const saved = await context.request.post(base + "/api/settings/quote-templates", {
-      headers: { ...csrf, Origin: base }, data: { definition: { ...definition, name: `Synthetic ${n}` } },
+      headers: { ...csrf, Origin: base }, data: { definition: { ...definition, ...(n === 8 ? { blocks: withCutLine } : {}), name: `Synthetic ${n}` } },
     });
     assert.equal(saved.status(), 200);
   }
@@ -980,6 +983,36 @@ try {
     } finally {
       await drawing.close();
     }
+  }
+
+  step("what the print would cut or print too small is named: free text at the top, a large total, the quote date; the template can still be saved");
+  {
+    await openTemplates(page);
+    await page.getByRole("button", { name: "Edit Synthetic 8", exact: true }).click();
+    await page.locator("#qtEditorView").waitFor({ state: "visible" });
+    const side = page.locator("#qtSide");
+    const noteIs = async (words) => assert.equal(await page.locator("#qtFooterNote").innerText(), words);
+    await noteIs('The free text "Prices exclude the organiser fees and th..." is wider than its block and will be cut in print. Let the block span more columns or widen one of them.');
+    assert.equal(await page.locator("#qtStatus").innerText(), "Ready to save");
+    await shot(page, "free-text-cut", ".pricing-reference-settings-panel");
+    const setSpan = async (columns) => {
+      await side.getByLabel("Spans (columns)", { exact: true }).fill(columns);
+      await side.getByLabel("Spans (columns)", { exact: true }).press("Tab");
+    };
+    await page.locator('#qtPaperWrap [data-block-type="free_text"]').filter({ hasText: "Prices exclude" }).click();
+    await setSpan("6");
+    await noteIs("Unsaved changes");
+    await page.getByRole("button", { name: /^Quote date, columns/ }).click();
+    await setSpan("1");
+    const date = "The quote date would print smaller than 6 points in its block. Let it span more columns or widen column A. Unsaved changes";
+    await noteIs(date);
+    await side.getByRole("button", { name: "Done, show page style" }).click();
+    await page.getByRole("button", { name: "Select column E" }).click();
+    await side.getByLabel("Width", { exact: true }).fill("6.5");
+    await side.getByLabel("Width", { exact: true }).press("Tab");
+    await noteIs(`A total over a million would print smaller than 6 points in the Estimate column. Widen column E. ${date}`);
+    await discard(page);
+    await page.locator("#pricingReferenceCloseButton").click();
   }
 
   step("at the limit New template is off and the limit message shows; delete one");

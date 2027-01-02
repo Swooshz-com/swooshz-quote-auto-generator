@@ -139,7 +139,10 @@ The quote date does the same in its block. A date typed bold, italic or underlin
 is a text: in a block of one column it runs on into the empty cells beside it, and
 gets smaller only where it does not fit there either. Excel draws each character
 in whole pixels, so 0.47 points a character are added to the words of a number with
-no room beside it (`DRAWN_CHARACTER_ALLOWANCE_PT`).
+no room beside it (`DRAWN_CHARACTER_ALLOWANCE_PT`). The template editor says so where a
+total over a million or the longest date would print under those 6 points, and names
+free text of the top section that is cut (`printNotes` in `webapp/static/app.js`); none
+of it stops a save.
 A description is broken into lines of a fixed number of letters. Its first line
 stands beside the quantity, the unit price or the amount, and its end would not
 print where that line is wider than its room (wide letters, as in a text in
