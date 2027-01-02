@@ -84,6 +84,144 @@ async function issuedLess(checks) {
   checks.expect([await checks.said(), await issuedFiles(checks, id)], ["", [false, false]], "the Excel stays after another price list and Next, or the message does");
 }
 
+// Whether the message on the screen names the issued files.
+const namesIssued = async (checks) => /The Dashboard still has this quote's issued/.test(await checks.said());
+
+// In the page: nothing waits to be saved or answered.
+const SAVED = () => !quoteSessionDraftSaveTimer && !ownQuoteSaves.unanswered() && !appIsBusy();
+
+// Waits until the server ended this quote's files.
+async function filesEnded(checks, id) {
+  const end = Date.now() + 40000;
+  while (Date.now() < end && (await issuedFiles(checks, id)).some(Boolean)) await checks.page.waitForTimeout(500);
+  return issuedFiles(checks, id);
+}
+
+// A finished quote opened from the Dashboard on this step, whose price list then changed. Its message is open once Download
+// Excel was refused on Output.
+async function waiting(checks, panel) {
+  const id = await checks.finished();
+  await checks.flow.toDashboard();
+  await checks.open(id, panel);
+  await checks.changeReference();
+  if (panel === "output") {
+    await checks.page.locator("#sideDownloadButton").click();
+    await checks.page.waitForFunction(() => !appIsBusy() && !elements.stepMessagePopup.hidden, null, { timeout: 60000 });
+    await checks.flow.idle();
+    checks.expect([await namesIssued(checks), await issuedFiles(checks, id)], [true, [true, false]], "a quote staff changed nothing of does not say where its Excel is");
+  }
+  return id;
+}
+
+// A change of staff's own ends the files too, so the message names them only while nothing was changed (#167 row 23).
+async function issuedEdited(checks) {
+  const { flow } = checks;
+  let id = await waiting(checks, "customer");
+  await checks.changeProjectNumber();
+  await checks.page.waitForFunction(() => !appIsBusy() && !elements.stepMessagePopup.hidden, null, { timeout: 60000 });
+  checks.expect([await namesIssued(checks), /pricing reference changed/.test(await checks.said())], [false, true], "after an edit on Customer the message still names the files, or is gone");
+  await flow.toDashboard();
+  checks.expect(await issuedFiles(checks, id), [false, false], "the edit on Customer was not saved");
+
+  await flow.openBrowser();
+  id = await waiting(checks, "output");
+  await checks.page.waitForTimeout(3000);
+  checks.expect(await namesIssued(checks), true, "the message stops naming the files although staff changed nothing");
+  await checks.run.openPanel(checks.page, "images");
+  checks.expect(await namesIssued(checks), true, "the message stops naming the files at a step change");
+  const details = checks.page.locator("#knownDetails");
+  const was = await details.inputValue();
+  await details.fill("Changed synthetic details");
+  checks.expect([await namesIssued(checks), /pricing reference changed/.test(await checks.said())], [false, true], "an open message still names the files after an edit on Upload, or is gone");
+  const ended = await filesEnded(checks, id);
+  await checks.page.waitForFunction(SAVED, null, { timeout: 40000 });
+  checks.expect([await namesIssued(checks), ended], [false, [false, false]], "once the edit is saved the message names the files again, or they stay");
+  await details.fill(was);
+  checks.expect(await namesIssued(checks), false, "an edit undone after it was saved names files that are gone");
+
+  // The same from Next, pressed with nothing chosen: that is another message.
+  await flow.openBrowser();
+  await waiting(checks, "output");
+  await checks.run.openPanel(checks.page, "images");
+  await checks.closeMessage();
+  await checks.page.locator("#sideNextButton").click({ force: true });
+  await checks.page.waitForTimeout(1500);
+  checks.expect([await checks.page.evaluate(() => stepMessagePopup.source), await namesIssued(checks)], ["blocked_step", true], "Next with nothing chosen does not say where the Excel is");
+  await checks.page.locator("#knownDetails").fill("Changed synthetic details");
+  checks.expect([await namesIssued(checks), /pricing reference changed/.test(await checks.said())], [false, true], "the message of Next still names the files after an edit, or is gone");
+}
+
+// A design file added on Upload, and taken off again: then the quote is as it was.
+async function addDesign({ run, page }) {
+  const held = await page.evaluate(() => state.images.length);
+  await page.locator("#imageInput").setInputFiles([{ name: "synthetic-added.png", mimeType: "image/png", buffer: await run.png(page, 640, 480) }]);
+  await page.waitForFunction((was) => state.images.length === was + 1, held, { timeout: 30000 });
+}
+const takeDesignOff = ({ page }) => page.locator('[aria-label="Remove synthetic-added.png"]').click();
+
+// A save that is refused, one that is answered, and one whose answer is lost: the message names the files only where the
+// Dashboard has them. A design file changed on Upload leaves the Excel there; an edit ends it, also one that is undone.
+async function issuedUnsaved(checks) {
+  const { page } = checks;
+  const route = "**/api/quote-sessions";
+  const id = await waiting(checks, "output");
+  await checks.run.openPanel(page, "images");
+  const posts = (answer) => async (sent) => (sent.request().method() === "POST" ? answer(sent) : sent.fallback());
+  const refuse = posts((sent) => sent.fulfill({ status: 429, contentType: "application/json", body: JSON.stringify({ error_code: "RATE_LIMITED", errors: ["Synthetic"] }) }));
+  await page.route(route, refuse);
+  await addDesign(checks);
+  await page.waitForTimeout(2500);
+  checks.expect([await namesIssued(checks), await issuedFiles(checks, id)], [false, [true, false]], "a change whose save was refused still names the files");
+  await page.unroute(route, refuse);
+  await page.waitForFunction(SAVED, null, { timeout: 40000 });
+  checks.expect([await namesIssued(checks), await issuedFiles(checks, id)], [true, [true, false]], "the added design saved, the message does not name the Excel again, or it is gone");
+  await takeDesignOff(checks);
+  await page.waitForFunction(SAVED, null, { timeout: 40000 });
+  checks.expect([await namesIssued(checks), await issuedFiles(checks, id)], [true, [true, false]], "the design taken off and saved, the message does not name the Excel again, or it is gone");
+
+  // The server took the edit, and this page never heard so.
+  const lose = posts(async (sent) => { await sent.fetch(); await sent.abort(); });
+  const details = page.locator("#knownDetails");
+  const was = await details.inputValue();
+  await page.route(route, lose);
+  await details.fill("Changed synthetic details");
+  const ended = await filesEnded(checks, id);
+  checks.expect([await namesIssued(checks), ended], [false, [false, false]], "an edit whose answer was lost still names the files");
+  await details.fill(was);
+  await page.waitForTimeout(500);
+  checks.expect(await namesIssued(checks), false, "an edit undone after the server took it names files that are gone");
+  await page.unroute(route, lose);
+  await page.waitForTimeout(3000);
+  checks.expect([await namesIssued(checks), await issuedFiles(checks, id)], [false, [false, false]], "once the server answers again the message names files that are gone");
+}
+
+// Another window changed the quote. This page learns it when its own next save is refused, and then no longer speaks of the
+// files, also when staff undo what they changed here and refresh.
+async function issuedElsewhere(checks) {
+  const { page } = checks;
+  const id = await waiting(checks, "output");
+  const other = await page.context().newPage();
+  await other.goto(checks.run.server.baseUrl);
+  await other.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
+  await checks.run.openDashboardQuote(other, id);
+  await checks.run.openPanel(other, "images");
+  await other.locator("#knownDetails").fill("Changed elsewhere");
+  checks.expect(await filesEnded(checks, id), [false, false], "the other window's change was not saved");
+  await other.close();
+  await checks.run.openPanel(page, "images");
+  await addDesign(checks);
+  await page.waitForFunction(() => state.pricingDraftVersion === false, null, { timeout: 30000 });
+  checks.expect(await namesIssued(checks), false, "a quote changed in another window still names its files after this page's save was refused");
+  await page.locator("#excelGeneratingCloseButton").click();
+  await takeDesignOff(checks);
+  await page.waitForTimeout(1000);
+  checks.expect(await namesIssued(checks), false, "the change undone here, the message names files that the other window's change ended");
+  await page.reload();
+  await page.waitForFunction(() => typeof state !== "undefined" && !state.isBooting && !appIsBusy(), null, { timeout: 60000 });
+  await page.waitForTimeout(1500);
+  checks.expect(await namesIssued(checks), false, "after a refresh the message names files that the other window's change ended");
+}
+
 // Quotes finished on the release before, by its own page and server, under each Sort by. That page saved the rows in the
 // order they were shown in. Among them: a quote in another currency with a PDF, photos, a title cut at a space, a
 // crossed-out line, a deleted row, typed prices, a reworded row and a copy.
@@ -319,4 +457,4 @@ async function profile(checks) {
   checks.expect((await checks.quote(ids[0])).quote_company_profile.display_name, "Synthetic Quote Company", "a quote is shown under a company it never used");
 }
 
-await new FinishedQuoteChecks("finished-quote-kept").runPart({ refused, issued, issuedLess, release, lost, old, signedOut, profile, listChanged, listDeleted, profileDeleted });
+await new FinishedQuoteChecks("finished-quote-kept").runPart({ refused, issued, issuedLess, issuedEdited, issuedUnsaved, issuedElsewhere, release, lost, old, signedOut, profile, listChanged, listDeleted, profileDeleted });

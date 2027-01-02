@@ -2272,7 +2272,7 @@ class BlockedStepMessage {
 
   show(reason) {
     const title = reason === UNRESOLVED_BASIS_LINES_MESSAGE ? BASIS_ROWS_NEED_DECISION_TITLE : this.options.title || AI_ANALYSIS_BLOCKED_TITLE;
-    renderMessages([withErrorCode(`${title} ${reason}`, this.options.code || blockedStepCode(reason))], "error", { source: BlockedStepMessage.SOURCE });
+    renderMessages([withErrorCode(`${title} ${withIssuedFiles(reason)}`, this.options.code || blockedStepCode(reason))], "error", { source: BlockedStepMessage.SOURCE });
   }
 }
 
@@ -4229,16 +4229,6 @@ function anotherPricingReferenceListed(deleted) {
     .some((reference) => reference?.id !== id || reference?.source !== source);
 }
 
-// The issued files the Dashboard still has, by the server's last answer on this quote, and what removes them (#167 row 23).
-function issuedFilesReviewText() {
-  const session = dashboardSessionById(state.quoteSessionId) || {};
-  const files = [["xlsx", "Excel"], ["pdf", "PDF"]].filter(([kind]) => {
-    const { exists, url, stale } = quoteSessionExport(session, kind);
-    return exists && url && !stale;
-  }).map(([, name]) => name);
-  return files.length ? ` The Dashboard still has this quote's issued ${files.join(" and ")}; choosing a pricing reference and pressing ${uploadNextName()} removes ${files.length > 1 ? "them" : "it"}.` : "";
-}
-
 // Why the quote waits for a pricing review and what ends it (#250). The list then shows no reference until staff choose
 // one, and the new prices arrive only at Confirm. A quote they can only view gives no steps: they cannot change its reference.
 function quoteCommercialReviewText(review = state.quoteCommercialReview) {
@@ -4246,15 +4236,30 @@ function quoteCommercialReviewText(review = state.quoteCommercialReview) {
   // A new quote in a workspace without a pricing reference took no prices that could have changed.
   if (!state.pricingReferences?.length && !review?.blocked_identity?.id && !state.pricingReferenceId) return MISSING_PRICING_REFERENCES_MESSAGE;
   if (review?.reason_code === "pricing_reference_digest_mismatch") {
-    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Upload step, choose the pricing reference, then press ${uploadNextName()}. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.${issuedFilesReviewText()}`;
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} the pricing reference changed after this quote took its prices. On the Upload step, choose the pricing reference, then press ${uploadNextName()}. The new prices come in when you press Confirm Quotation Basis on the Quote Basis step.`;
   }
   if (review?.reason_code === "pricing_reference_unavailable") {
     const steps = anotherPricingReferenceListed(review.blocked_identity)
       ? `On the Upload step, choose another pricing reference, then press ${uploadNextName()}.`
       : "Ask an admin to add a pricing reference, then open this quote in a new tab and choose it on the Upload step.";
-    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} this quote's pricing reference is no longer available. ${steps} This clears the Quote Basis and Output, so analyse again after it.${issuedFilesReviewText()}`;
+    return `${QUOTE_COMMERCIAL_REVIEW_LEAD} this quote's pricing reference is no longer available. ${steps} This clears the Quote Basis and Output, so analyse again after it.`;
   }
   return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
+}
+
+// The steps above in a message that is drawn again while it is open, with the issued files the Dashboard still has, by the
+// server's last answer on this quote, and what removes them (#167 row 23). A change of staff's own can remove them too, so it
+// names them only while the quote is as the server acknowledged it, and not once a save was refused because another tab or
+// person changed it. An edit that ends them stays a change when it is undone (markOutputRowsDirty).
+function withIssuedFiles(reason) {
+  if (!reason.startsWith(QUOTE_COMMERCIAL_REVIEW_LEAD) || reason === QUOTE_COMMERCIAL_REVIEW_MESSAGE) return reason;
+  const session = dashboardSessionById(state.quoteSessionId) || {};
+  const files = [["xlsx", "Excel"], ["pdf", "PDF"]].filter(([kind]) => {
+    const { exists, url, stale } = quoteSessionExport(session, kind);
+    return exists && url && !stale;
+  }).map(([, name]) => name);
+  if (!files.length || !validQuoteDraftVersion(state.pricingDraftVersion) || !onlyPricingReviewChangedDraft(quoteSessionDraftComparisonKey())) return reason;
+  return `${reason} The Dashboard still has this quote's issued ${files.join(" and ")}; choosing a pricing reference and pressing ${uploadNextName()} removes ${files.length > 1 ? "them" : "it"}.`;
 }
 
 function setQuoteCommercialReview(reason = "invalid_snapshot", id = state.pricingReferenceId, source = state.pricingReferenceSource) {
@@ -4276,13 +4281,25 @@ function renderQuoteCommercialReviewState() {
     renderMessages([], "", { source: "commercial_review" });
     return false;
   }
-  const review = state.quoteCommercialReview || {};
   // That the picked one is gone says to choose too, and why staff must do it again.
-  if (stepMessagePopup.source !== PICKED_REFERENCE_GONE_SOURCE) renderMessages([withErrorCode(quoteCommercialReviewText(review), "PRICING_REFERENCE_UNAVAILABLE")], "error", {
-    source: "commercial_review", key: JSON.stringify([review.reason_code, review.blocked_identity]),
-  });
+  if (stepMessagePopup.source !== PICKED_REFERENCE_GONE_SOURCE) sayQuoteCommercialReview();
   setResultStatus("Pricing review required", "is-warn");
   return true;
+}
+
+function sayQuoteCommercialReview() {
+  const review = state.quoteCommercialReview || {};
+  renderMessages([withErrorCode(withIssuedFiles(quoteCommercialReviewText(review)), "PRICING_REFERENCE_UNAVAILABLE")], "error", {
+    source: "commercial_review", key: JSON.stringify([review.reason_code, review.blocked_identity]),
+  });
+}
+
+// Staff changed the quote: an open message names the issued files only while that is true. After a save syncControlStates
+// draws it again.
+function redrawIssuedFiles() {
+  if (!quoteCommercialReviewRequired() || !stepMessagePopup.isOpen()) return;
+  if (stepMessagePopup.source === "commercial_review") sayQuoteCommercialReview();
+  else blockedStepMessage.refresh();
 }
 
 function clearQuoteCommercialReview() {
@@ -8064,6 +8081,7 @@ function saveSessionState() {
   if (commitActiveOutputEditor({ commit: false }) === "blocked") return;
   if (state.isBooting || !currentBrowserRecoveryScope()) return;
   browserTabRecovery.touch();
+  redrawIssuedFiles();
   try {
     if (state.activeAppView === "dashboard" && !safeQuoteSessionId(state.quoteSessionId) && !quoteDraftShouldPersistToDashboard()) {
       ownQuoteSaves.forget();

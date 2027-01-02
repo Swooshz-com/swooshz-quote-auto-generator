@@ -490,14 +490,14 @@ const [cases, dialogs] = [JSON.parse(fs.readFileSync(0, "utf8")), []];
 let room = true;
 eval(withDependencies(["saveSessionState", "canonicalQuoteBasisSections"], ["QuoteBasisTooLarge", "state", "elements", "source", "quoteSaveConflict", "QuoteSaveConflict",
   "commitActiveOutputEditor", "currentBrowserRecoveryScope", "browserTabRecovery", "ownQuoteSaves", "tabRecordKey", "buildRecoverySnapshot", "sessionFileRecordsFromDraft",
-  "acknowledgePricingReviewInDraft", "saveWorkspaceViewState", "keepSessionFiles", "window", "quoteDraftShouldPersistToDashboard", "filesWaiting"]));
+  "acknowledgePricingReviewInDraft", "redrawIssuedFiles", "saveWorkspaceViewState", "keepSessionFiles", "window", "quoteDraftShouldPersistToDashboard", "filesWaiting"]));
 eval(withDependencies(["QUOTE_TOO_LONG_ANSWER", "quoteSessionDraftSynchronizationFailureMessage", "quoteSessionSaveFailureFrom", "quoteBasisIsTooLong"],
   ["QuoteBasisTooLarge", "state", "elements", "source", "quoteSaveConflict", "canonicalQuoteBasisSections", "showQuoteNotSavedModal"]));
 var QuoteBasisTooLarge = eval("(" + /\nclass QuoteBasisTooLarge [^\n]+/.exec(source)[0].trim() + ")");
 var QuoteSaveConflict = eval("(" + /\nclass QuoteSaveConflict \{[^]*?\n\}/.exec(source)[0].trim() + ")");
 var commitActiveOutputEditor = () => "idle", currentBrowserRecoveryScope = () => "synthetic", browserTabRecovery = { touch() {} }, tabRecordKey = (key) => key;
 var ownQuoteSaves = { copyWritten() {}, forget() {} }, filesWaiting = { files: [] };
-var buildRecoverySnapshot = () => ({}), sessionFileRecordsFromDraft = () => [], acknowledgePricingReviewInDraft = () => {}, saveWorkspaceViewState = () => {};
+var buildRecoverySnapshot = () => ({}), sessionFileRecordsFromDraft = () => [], acknowledgePricingReviewInDraft = () => {}, redrawIssuedFiles = () => {}, saveWorkspaceViewState = () => {};
 var keepSessionFiles = async () => {}, showQuoteNotSavedModal = (message) => dialogs.at(-1).push(message);
 var window = { localStorage: { setItem() { if (!room) throw new Error("the browser is full"); } } };
 var state = { activeAppView: "quote", quoteSessionId: "quote-synthetic", pricingDraftVersion: "", quoteBasisSections: [] }, elements = {};

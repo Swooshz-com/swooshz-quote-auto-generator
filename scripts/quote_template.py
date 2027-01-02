@@ -300,12 +300,12 @@ MIN_PRINT_SCALE = 0.13
 MIN_HINTED_DIGIT_RATIO = 0.92
 FONT_SIZE_STEP_PT = 0.5
 # Excel draws each character of a number in whole pixels of its display, so a number can be drawn wider than its letters'
-# own widths: by at most 0.461 points a character over 8 to 20 points, and by up to 1.06 in bold type under 8 points, both
-# fonts, nine display scalings, numbers and the dates of all twelve months (widths read from Windows, and Excel's own
-# cells). In small type that is enough to show ### where the widths fit.
+# own widths: by at most 0.461 points a character over 8 to 20 points, both fonts, nine display scalings, numbers and the
+# dates of all twelve months (widths read from Windows). Under 8 points Excel's own cells need more than those widths: up to
+# 1.24 points a character, measured in bold Calibri 7.5. In small type that is enough to show ### where the widths fit.
 DRAWN_CHARACTER_ALLOWANCE_PT = 0.47
 SMALL_TYPE_PT = 8
-SMALL_TYPE_DRAWN_CHARACTER_ALLOWANCE_PT = 1.1
+SMALL_TYPE_DRAWN_CHARACTER_ALLOWANCE_PT = 1.25
 # A quantity column must hold this many digits at the item table's font size; a longer quantity on a
 # quote is refused when the quote is made. Digit advance as a fraction of the font size.
 MIN_QUANTITY_DIGITS = 3
