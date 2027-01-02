@@ -612,13 +612,13 @@ class ListedLinesTest(ListedLines):
             [("2 nos", "170.0"), ("3 nos", "195.0"), ("4 nos", "260.0"), ("5 nos", "60.0"), ("6 nos", "72.0"), ("7 nos", "84.0"), ("8 nos", "96.0"), ("9 nos", "108.0"), ("10 nos", "650.0")]))
 
     def test_a_thing_that_another_side_brings_waits_and_a_size_or_a_code_keeps_the_price(self):
-        """Rows 90, 91 and 93 from the AI's answer to the Excel, and as an API draft."""
+        """Rows 90, 91, 93 and 96 from the AI's answer to the Excel, and as an API draft."""
         self.list_items(listed("platform", "Platform", "nos", 65, object_families=["platform"]), listed("ramp", "Ramp to platform", "nos", 85, object_families=["access_slope"]),
                         listed("tv", "TV monitor", "nos", 200, object_families=["screen_unit"]), listed("bracket", "Wall bracket for TV monitor", "nos", 20, object_families=["fixing_kit"]),
                         listed("carpet", f"sqm {CARPET}", "sqm", 9, object_families=["floor_cover"]))
-        waits = {"size": ("[ Platform ] - 3m x 3m by client", "platform", 11, "nos"), "behind": ("Platform by client 3m x 3m", "platform", 12, "nos"), "client": ("Platform by client", "platform", 2, "nos"), "own": ("Client's own platform", "platform", 3, "nos"), "us": ("[ Platform ] - Not provided by us", "platform", 4, "nos"),
+        waits = {"round": ("Platform (1.2m x 0.5m by client)", "platform", 13, "nos"), "comma": ("Platform, 2 nos. by client", "platform", 14, "nos"), "size": ("[ Platform ] - 3m x 3m by client", "platform", 11, "nos"), "behind": ("Platform by client 3m x 3m", "platform", 12, "nos"), "client": ("Platform by client", "platform", 2, "nos"), "own": ("Client's own platform", "platform", 3, "nos"), "us": ("[ Platform ] - Not provided by us", "platform", 4, "nos"),
                  "brackets": ("Platform {by others}", "platform", 5, "nos"), "no": (f"\u4e0d\u8981 {CARPET}", "carpet", 6, "sqm"), "brings": (f"{CARPET} \u5ba2\u6237\u81ea\u5907", "carpet", 7, "sqm")}
-        priced = {"inches": ('TV monitor 55" + wall bracket 40cm deep', "tv", 8, "nos"), "print": ("Platform, design by client", "platform", 9, "nos"), "for": (f"\u4e3a\u5ba2\u6237\u63d0\u4f9b{CARPET}", "carpet", 10, "sqm")}
+        priced = {"white": ("Platform, white by client", "platform", 15, "nos"), "inches": ('TV monitor 55" + wall bracket 40cm deep', "tv", 8, "nos"), "print": ("Platform, design by client", "platform", 9, "nos"), "for": (f"\u4e3a\u5ba2\u6237\u63d0\u4f9b{CARPET}", "carpet", 10, "sqm")}
         lines = {**waits, **priced}
         staff = self.staff_draft(lines)
         for draft in (staff, self.api_draft(lines)):
@@ -627,7 +627,7 @@ class ListedLinesTest(ListedLines):
         self.assertEqual({row["source_basis_line_id"] for row in staff["line_items"] if row.get("effective_unit_price")}, set(priced))
         printed = self.excel(staff, {line_id: line[1] for line_id, line in waits.items()})
         self.assertEqual(sorted((size, amount) for _words, size, amount in printed), sorted(
-            [("2 nos", "130.0"), ("3 nos", "195.0"), ("4 nos", "260.0"), ("5 nos", "325.0"), ("6 sqm", "54.0"), ("7 sqm", "63.0"), ("8 nos", "1600.0"), ("9 nos", "585.0"), ("10 sqm", "90.0"), ("11 nos", "715.0"), ("12 nos", "780.0")]))
+            [("2 nos", "130.0"), ("3 nos", "195.0"), ("4 nos", "260.0"), ("5 nos", "325.0"), ("6 sqm", "54.0"), ("7 sqm", "63.0"), ("8 nos", "1600.0"), ("9 nos", "585.0"), ("10 sqm", "90.0"), ("11 nos", "715.0"), ("12 nos", "780.0"), ("13 nos", "845.0"), ("14 nos", "910.0"), ("15 nos", "975.0")]))
 
     def test_work_on_an_item_has_its_price_only_where_the_ai_names_the_item(self):
         """Row 92: the code compares words and cannot tell work from a thing, so the AI is told (`test_pricing_catalog_prompt`)."""
@@ -1074,7 +1074,7 @@ class LeftOpenTest(unittest.TestCase):
                             "No gazebo needed", "No gazebo provided for stage", "Gazebo not provided", "Gazebo is not needed", "Gazebo not supplied", "Gazebo supplied by others", "Gazebos are provided by others",
                             "Gazebo to be supplied by others", "Gazebo will be provided by others", "Gazebo, white, to be by others", "Gazebo is white, by others", "Gazebo - will be supplied by others", "Gazebo - is by others",
                             # Between the name and the denial stands only what the item is like.
-                            "Gazebo, white, by others", "Gazebo, white, round, 3m x 3m, 2 nos, not included", "Gazebo white by others", "Gazebo 3.5m not required", "Gazebo, 3m wide, by others",
+                            "Gazebo, white, by others", "Gazebo, 3m by others", "Gazebo, 3m wide by others", "Gazebo, white, round, 3m x 3m, 2 nos, not included", "Gazebo white by others", "Gazebo 3.5m not required", "Gazebo, 3m wide, by others",
                             # Why it is not there, behind a mark (row 89).
                             "Gazebo not included: client brings own", "Gazebo is not included\uff1aclient brings own", "Gazebo excluded: hall has one", "Gazebo not required\u2014see plan", "Gazebo by others\u2014see plan", "Gazebo, by others: see plan",
                             "No gazebo\u2014open corner"),
@@ -1085,7 +1085,7 @@ class LeftOpenTest(unittest.TestCase):
                   "Gazebo, no sides needed", "Gazebo, sides not provided", "Gazebo, white sides by others", "Gazebo, installation by others", "Gazebo supplied with sides", "Gazebo needed by Friday",
                   "Gazebo not supplied with sides", "Gazebo, not provided with sides", "Gazebo, sides to be supplied by others", "Gazebo, white to be supplied by others",
                   "Gazebo, not provided by hall", "Gazebo not supplied by others", "No gazebo provided by hall",  # So it is for the quote.
-                  "Gazebo, white by others", "Gazebo, 3m by others", "Gazebo, 3m wide by others",  # The phrase names what is by others.
+                  "Gazebo, white by others", "Gazebo, white 3m by others",  # The phrase names what is by others.
                   "Gazebo, is not included: sides", "Gazebo, white, not included: sides")),
                 # A material may be work of its own, which others do.
                 ("wall", ("Partition wall, curved, by others",), ("Partition wall, laminate, by others", "Partition wall, white by others")),
@@ -1118,11 +1118,15 @@ class LeftOpenTest(unittest.TestCase):
                   "Platform will no longer be required", "Platform \u3014by others\u3015", "Platform \u300cby others\u300d", "Platform {by others}", "Platform \u300aby client\u300b", "Platform x2 by others", "Platform \u00d72 by others",
                   # The mark behind a name in brackets is the app's own, and a line that waits has it without them.
                   "[ Platform ] - x2 by others", "[ Platform ] - 2 nos by others", "[ Platform ] - 3 metres wide by others", "[ Platform ] - 3m x 3m by client", "Platform - 3m x 3m by client", "Platform - x2 by others",
+                  # A phrase of its own that is nothing but a size or a count names no part, so it is the item's (row 96).
+                  "Platform (3m x 3m by client)", "Platform, 3m x 3m by client", "Platform, 2 nos by client", "Platform (x2 by client)", "Platform; 2 by client", "Platform: 600x900mm by client", "Platform, 3 metres wide by the hall",
+                  'Platform (55" by client)', "Platform, white, 3m x 3m by client", "[ Platform ] - white, 2 nos by client", "[ Platform ] - (3m x 3m by client)", "Platform (3m x 3m, by client)", "Platform\uff083m x 3m \u5ba2\u6237\u81ea\u5907\uff09", "Platform, 3m x 3m client's own",
                   # What the item is like or how many there are, behind the words.
                   "Platform by client 3m x 3m", "Platform by others 2 nos", "Platform by others x2", "Platform by client 2 nos", "Platform by client x2", "Platform by client white", "Platform by hall 3m wide", "[ Platform ] - by others 2 nos", "Platform by client 3m x 3m, white",
                   "Platform client's own 3m x 3m", "Platform not needed 3m x 3m", "Platform, ramp by others white, platform by client",
                   "Platform 3 metres wide by others", "Platform 6' by others", 'Platform 55" by client', "Platform A4 by others", "\u4e0d\u8981 platform", "\u4e0d\u8981 platform + ramp", "Platform \u5ba2\u6237\u81ea\u5907"),
-                 ("Platform, design by client", "Platform design by client", "Platform with logo by client", "Platform, ramp by client", "Platform, white by client", "Platform as requested by client", "Platform by client's request", "Platform approved by organiser",
+                 ("Platform, design by client", "Platform design by client", "Platform with logo by client", "Platform, ramp by client", "Platform, white by client", "Platform, white fabric by client", "Platform (white 3m x 3m by client)", "Platform (A4 by client)", "Platform, USB3 by client", "Platform, ramp, 3m by client", "Platform, 3m ramp by client",
+                  "Platform with ramp (3m x 3m by client)", "Platform, 2 nos by hall 5", "Platform, 3m x 3m by hall entrance", "Platform, 3m x 3m not by client", "Platform as requested by client", "Platform by client's request", "Platform approved by organiser",
                   "Platform by hall 5", "Platform by the hall 5", "Platform by hall 5A", "Platform by hall 5, white", "Platform by hall E2 3m wide", "Platform by venue 2", "[ Platform ] - by hall 5", "Platform, white and round by client",
                   "[ Platform ] - ramp by others", "Platform - ramp by others", "Platform - white, round by others", "[ Platform ] - white, round by others", "Platform by client logo", "Platform by others 2 nos ramp", "Platform not included 3m ramp", "[ Platform ] - not included 3m x 3m: ramp",
                   "Platform by the hallway", "Platform by hall entrance", "Platform not provided by client", "No platform provided by hall", "Platform, not by client", "Platform provided by us", "Platform, ramp not provided by us", "Platform not by usual route",
@@ -1142,6 +1146,23 @@ class LeftOpenTest(unittest.TestCase):
         for words in ("Bar stool \u300ccushion\u300d", "Bar stool {cushion}", "\u00abBar stool\u00bb cushion"):
             with self.subTest(words):
                 self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup["stool"], evidence), ["stool", "cushion"])
+
+    def test_a_size_or_a_count_that_another_side_brings_waits_behind_any_mark(self):
+        """Row 96: round brackets and a comma end as the dash does, also with a decimal, in feet or with a full stop."""
+        lookup = s.pricing_catalog_runtime_lookup({"items": [listed("platform", "Platform", "nos", object_families=["floor_base"]), listed("ramp", "Ramp to platform", "nos", object_families=["access_slope"])]})
+        evidence = quote_engine.CatalogEvidence(list(lookup.values()))
+        for measure in (
+                "3m", "2.5m", "3m x 3m", "3m x 2.5m", "2.5m x 3m", "1.2m x 0.6m", "1.2 x 2.4m", "1.2m x 2.4m", "0.6m x 0.6m", "6m x 4.5m", "1200 x 600", "1200mm x 600mm", "600 x 600 x 900mm", "1m x 1m x 1m", "1m x 0.5m x 1m",
+                "10 ft", "10 ft x 8 ft", "10ft x 8ft", "8 ft x 4 ft", '55"', "55 inch", "1.5m high", "2.4m wide", "1 no.", "2 nos.", "2 nos", "3 pcs.", "3 pcs", "12 sqm", "12 sqm.", "9 m2", "3mx3m", "2.5mx1.2m",
+                "2.44m x 1.22m", "0.9m x 0.9m x 2.1m", "4.5m wide x 2.5m high", "3.6 m x 2.4 m", "12.5 sqm", "60cm x 40.5cm", "10 feet x 10 feet", "6 ft high", "2.5 ft x 5 ft", "10' x 8'", "2 units.", "4 sets.", "1 lot.", "2 nos. 3m x 3m", "3m x 2.4m, 2 nos.",
+                "x2", "2x", "2 nos 1.2m x 0.6m", "2.4m long", "1 pc. 1.5m wide"):
+            for words in (f"Platform - {measure} by client", f"Platform ({measure} by client)", f"Platform, {measure} by client"):
+                with self.subTest(words):
+                    self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup["platform"], evidence), ["platform"])
+        for look in ("white", "White", "round", "USB3", "A4", "P2.5", "2 A4", "white 1.2m x 0.6m", "2 nos. white"):  # It may be that of a part.
+            for words in (f"Platform ({look} by client)", f"Platform, {look} by client"):
+                with self.subTest(words):
+                    self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup["platform"], evidence), [])
 
     def test_a_size_in_any_unit_or_a_code_says_only_what_the_item_is_like(self):
         """Row 91."""

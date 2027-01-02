@@ -2719,7 +2719,8 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   price Project management fee or Waste disposal.
 - `tests.test_sizes_only_in_words`: a line that the AI gave no quantity while its words hold one ("28nos pine arch", or a count as a
   phrase of its own behind an item in brackets) gets that one, without "Est.", before the AI is asked again. Where the words start with a number
-  that may be a count or a size, or hold a range or another count ("4 - 6 nos", "2 white, 3 nos", "USB3, 4 nos"), staff are asked; an API
+  that may be a count or a size, or hold a range or another count ("4 - 6 nos", "4 nos to 6 arches", "2 white, 3 nos", "USB3, 4 nos"), or count
+  the pieces of a set ("3 pcs sofa set"), staff are asked; an API
   quote takes the booth-size rule there.
 - `tests.test_lines_keep_their_listed_item`: a line the AI ties to a listed item keeps the item, its words and its price, in the
   staff Excel's cells and in the API draft. Where two items share a name, the AI's id decides, then the unit. Both are offered

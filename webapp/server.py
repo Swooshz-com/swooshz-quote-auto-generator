@@ -30771,8 +30771,10 @@ def admit_provider_quote_draft(parsed: Any, *, require_confidence: bool, _missin
         item_rows.append((row_id, row, row.get("description", "")))
     # Measured once every row carries its identity: that is how a note's own rows are found.
     note_entries = {id(entry) for line, rows in note_lines_with_rows(result) for entry in (line, *rows)}
+    # A size the app found for a line without one may differ from a count that its words leave open.
+    sized_ids = result.get(PREDICTED_SIZE_LINE_IDS_KEY) or []
     basis_rows, item_rows = (
-        [(row_id, provider_row_measurement(row, text, note=id(row) in note_entries)) for row_id, row, text in rows]
+        [(row_id, provider_row_measurement(row, text, note=id(row) in note_entries or row_id in sized_ids)) for row_id, row, text in rows]
         for rows in (basis_rows, item_rows))
     for rows in (basis_rows, item_rows):
         ids = [row_id for row_id, _ in rows if row_id]
@@ -30825,14 +30827,14 @@ def require_provider_row_coverage(
 
 
 def require_provider_amount_representable(
-    raw_rows: list[dict[str, Any]], catalog_lookup: dict[str, dict[str, Any]], exchange_rate: float | None,
+    raw_rows: list[dict[str, Any]], catalog_lookup: dict[str, dict[str, Any]], exchange_rate: float | None, sized_ids: Container[str] = (),
 ) -> None:
-    """Check trusted candidate arithmetic before normalisation can calculate a price."""
+    """Check trusted candidate arithmetic before normalisation can calculate a price. sized_ids: as in `admit_provider_quote_draft`."""
     for row in raw_rows:
         item = catalog_lookup.get(clean_text(row.get("pricing_keyword")))
         if not item:
             continue
-        quantity, _unit = provider_row_measurement(row, row["description"])
+        quantity, _unit = provider_row_measurement(row, row["description"], note=basis_line_id_of(row) in sized_ids)
         price = item.get("catalog_unit_price", item.get("sale_unit_price"))
         if quantity is None or price in (None, ""):
             continue
@@ -32030,7 +32032,8 @@ def normalize_ai_draft(
             auth_session=auth_session,
         )
         trusted_input_authorities = trusted_manual_included_input_authorities(trusted_input_items)
-    require_provider_amount_representable(measured_rows, catalog_lookup, quote_exchange_rate_from_payload(payload))
+    require_provider_amount_representable(measured_rows, catalog_lookup, quote_exchange_rate_from_payload(payload),
+                                          parsed.get(PREDICTED_SIZE_LINE_IDS_KEY) or [])
     line_items = normalize_line_items(
         {**payload, "line_items": raw_line_items},
         use_catalog=has_payload_context,
@@ -32983,15 +32986,20 @@ def raw_draft_line_catalog_entry(line: dict[str, Any], items: list[dict[str, Any
     return {}
 
 
-def raw_draft_line_sizes(line: dict[str, Any], items: list[dict[str, Any]]) -> list[tuple[float, str]]:
-    """Each size the AI gives a line, on the line and on its rows: the quantity field, or the count its words start with."""
+def raw_draft_line_sizes(line: dict[str, Any], items: list[dict[str, Any]],
+                         catalog: dict[str, dict[str, str]] | None = None) -> list[tuple[float, str]]:
+    """Each size the AI gives a line, on the line and on its rows: the quantity field, or the count its words start with. With the
+    price list, not a count that the words leave open (`leaves_its_count_open`)."""
     entries = [(line, line.get("text") or line.get("line") or line.get("description")), *((item, item.get("description")) for item in items)]
+    if catalog is not None:
+        entries = [(entry, text) for entry, text in entries
+                   if (parse_float_or_none(entry.get("quantity")) or 0) > 0 or not leaves_its_count_open(clean_text(text), catalog)]
     parts = [normalized_line_text_quantity_parts(text, entry.get("quantity"), entry.get("unit")) for entry, text in entries]
     return [(quantity, normalize_pricing_unit(part["unit"])) for part in parts if (quantity := parse_float_or_none(part["quantity"]) or 0) > 0]
 
 
 def raw_draft_line_needs_quantity(line: dict[str, Any], items: list[dict[str, Any]], catalog: dict[str, dict[str, str]]) -> bool:
-    positive = raw_draft_line_sizes(line, items)
+    positive = raw_draft_line_sizes(line, items, catalog)
     if not positive:
         return True
     # "1 lot" against a per-sqm or per-metre catalogue item is later cleared as unmeasured; size it instead.
@@ -33365,6 +33373,31 @@ def starts_with_a_listed_name(words: str, catalog: dict[str, dict[str, str]]) ->
     return any(name and words.casefold().startswith(name) for name in (entry.get("name", "") for entry in catalog.values()))
 
 
+# Behind a count, what makes it the first number of a range: "4 nos to 6", "50 sqm - 60 sqm".
+RANGE_GOES_ON_RE = re.compile(rf"\s*(?:(?P<word>(?:up\s+)?to|till|until|or)\b|[-\u2013\u2014~/])\s*(?=\d|(?:{'|'.join(REVISE_NUMBER_WORDS)})\b)", re.IGNORECASE)
+
+
+def leaves_its_count_open(words: str, catalog: dict[str, dict[str, str]]) -> bool:
+    """Whether the count that words without brackets start with is not how many there are, for a line without a quantity: it is the first
+    number of a range (#446 row 98), or the pieces of what is called a set, "3 pcs sofa set" (row 95)."""
+    size = WORDS_SIZE_RE.match(words)
+    if not size or starts_with_a_listed_name(words, catalog):
+        return False
+    count, unit, behind = leading_number(size["quantity"]) or 0, size["unit"], words[size.end():]
+    if goes_on := RANGE_GOES_ON_RE.match(behind):
+        other = next(iter(ReviseNumber.all_in(behind[goes_on.end():])), None)
+        if other is None or other.value <= count or other.measures or other.across is not None or other.compound or other.ordinal:
+            return False
+        if goes_on["word"]:
+            return other.counts in {"", pricing_unit_quantity_basis(normalize_quantity_prefix_unit(unit))}
+        # A dash may also stand in front of what the thing has: "2 nos - 6 spotlights", "2 nos - 4 pcs shelves".
+        again = WORDS_SIZE_RE.match(behind[goes_on.end():])
+        return bool(again) and not ONE_OF_SEVERAL_RE.search(behind) and len({spelt.casefold().rstrip("s.") for spelt in (unit, again["unit"])}) == 1
+    called = re.split(rf"{PHRASE_MARK}|[/&+]|{RELATIONS.pattern}", behind, maxsplit=1, flags=re.IGNORECASE)[0]
+    of_pieces = count > 1 and re.match(r"(?:pc|piece)", unit, re.IGNORECASE) and re.search(r"\bset\b", called, re.IGNORECASE)
+    return bool(of_pieces) and only_says_what_a_thing_is_like(called[of_pieces.end():])
+
+
 def read_sizes_only_the_words_hold(parsed: dict[str, Any], catalog: dict[str, dict[str, str]]) -> None:
     """Give a line without a quantity the one its words state (`SizeInWords`), where its item is counted so, and take that size off
     the words (#446 row 53). A joined one that says a line's own quantity again only leaves the words."""
@@ -33375,7 +33408,9 @@ def read_sizes_only_the_words_hold(parsed: dict[str, Any], catalog: dict[str, di
         stated = SizeInWords.of(words)
         if not stated or starts_with_a_listed_name(words, catalog):
             continue
-        sizes = raw_draft_line_sizes(line, rows)
+        sizes = raw_draft_line_sizes(line, rows, catalog)
+        if not sizes and leaves_its_count_open(words, catalog):
+            continue
         unit = raw_draft_line_catalog_entry(line, rows, catalog).get("unit", "")
         if sizes and not (stated.joined and all(quantity == stated.quantity and pricing_units_share_quantity_basis(own, stated.unit) for quantity, own in sizes)):
             continue
@@ -33410,7 +33445,7 @@ def may_state_a_count(detail: str, entry: dict[str, str], unit: str) -> bool:
 def ask_staff_about_unread_counts(parsed: dict[str, Any], payload: Any, missing: list[tuple[dict[str, Any], dict[str, Any]]],
                                   catalog: dict[str, dict[str, str]]) -> None:
     """Ask staff for the size of a line that the AI gave none, twice, and the booth-size rule would make 1, where its words hold a count
-    that cannot be read (`may_state_a_count`, #446 row 53). An API quote has no one to ask."""
+    that cannot be read (`may_state_a_count`, #446 row 53) or is left open (`leaves_its_count_open`). An API quote has no one to ask."""
     if analysis_has_no_staff(payload):
         return
     linked, booth_area = raw_draft_line_items_by_basis_line(parsed), draft_booth_area_sqm(parsed, payload)
@@ -33418,11 +33453,11 @@ def ask_staff_about_unread_counts(parsed: dict[str, Any], payload: Any, missing:
         rows = linked.get(clean_text(line.get("id")), [])
         entry = raw_draft_line_catalog_entry(line, rows, catalog)
         quantity, unit = booth_size_rule_quantity(line, entry, booth_area)
-        if raw_draft_line_sizes(line, rows) or quantity != 1:
+        if raw_draft_line_sizes(line, rows, catalog) or quantity != 1:
             continue
         words = clean_text(line.get("text") or line.get("line") or line.get("description"))
         detail = (bracketed_catalog_reference_parts(words) or ("", words))[1]
-        if not starts_with_a_listed_name(words, catalog) and may_state_a_count(detail, entry, unit):
+        if leaves_its_count_open(words, catalog) or not starts_with_a_listed_name(words, catalog) and may_state_a_count(detail, entry, unit):
             give_raw_draft_line_size(parsed, section, line, quantity, unit, catalog)
             mark_size_as_asked((line, *raw_draft_line_items_by_basis_line(parsed).get(clean_text(line.get("id")), [])), quantity, unit)
             parsed["_asked_sizes"][basis_line_id_of(line)] = f"no clear size for \"{words[:80]}\": check the files.{OTHER_SIZE_IN_WORDS}"
@@ -33435,12 +33470,12 @@ def complete_predicted_quantities(parsed, payload, auth_session, quantity_repair
     ask_staff_about_excluded_lines(parsed, payload)
     estimated = mark_ai_estimated_quantities(parsed)
     asked = ask_staff_about_two_sizes(parsed, payload)
+    parsed[PREDICTED_SIZE_LINE_IDS_KEY] = []  # Before the check, which reads it: an AI reply cannot bring its own.
     if precheck is not None:
         precheck(parsed)
         with_an_id_on_every_line(parsed)  # Each missing size is asked for, and written, by its line's id.
     # Always set, so an AI reply cannot bring its own. Read once every line has its id.
     parsed["_asked_sizes"] = {basis_line_id_of(line): gave for line, gave in asked}
-    parsed[PREDICTED_SIZE_LINE_IDS_KEY] = []
     for line in estimated:
         record_predicted_size(parsed, line)
     parsed[EXCLUDED_LINE_IDS_KEY] = [basis_line_id_of(line) for line in basis_lines_of(parsed)
