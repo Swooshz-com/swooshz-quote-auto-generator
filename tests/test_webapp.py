@@ -26196,6 +26196,7 @@ const BASIS_FIELDS = [
   ["electrical", "Electrical"],
 ];
 eval(source.match(/^const PRICING_AUTHORITY_[A-Z_]+ = [^]*?;$/gm).join("\n").replace(/^const /gm, "var "));
+const BASIS_PRICING_GROUPS = ["Matched", "Review", "Unmatched"];
 const PRICING_REFERENCE_SOURCES = new Set(["company", "local", "bundled"]);
 const state = {
   pricingReferenceId: "synthetic-exhibition-fixture-pricing",
@@ -27388,7 +27389,7 @@ function linesValue(value) { return Array.isArray(value) ? value.join("\n") : St
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "rateIsForThePick", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
