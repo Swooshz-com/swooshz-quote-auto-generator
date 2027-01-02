@@ -1,12 +1,12 @@
 // The exchange rate of a quote in another currency than its pricing reference, from Upload to the Excel (#443 rows 23,
 // 24, 16 and 9, #209 row 63). One line costs SGD 100. Synthetic data, no paid AI.
-// Run one part: node scripts/playwright-exchange-rate.mjs new|picked|old|changed.
+// Run one part: node scripts/playwright-exchange-rate.mjs new|picked|pickedOverNewer|old|changed.
 import fs from "node:fs/promises";
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 
-const PARTS = ["new", "picked", "old", "changed"], part = PARTS.find((name) => name === process.argv[2]);
+const PARTS = ["new", "picked", "pickedOverNewer", "old", "changed"], part = PARTS.find((name) => name === process.argv[2]);
 assert(part, "say which part to run: " + PARTS.join(" or "));
 const run = new SyntheticQuoteRun("exchange-rate-" + part);
 const staff = new OutputStaff(run);
@@ -70,9 +70,9 @@ async function check(flow, code, amounts, totals, when, words = LINES.map(({ tex
 
 const reference = async (page) => (await run.api(page, "GET", "/api/settings/pricing-references/synthetic-reference?source=company")).body.pricing_reference;
 // A second pricing reference with the same items at another cost.
-async function withAnotherReference(flow, { code, cost }) {
+async function withAnotherReference(flow, { code, cost, name = "Other" }) {
   const { page } = flow, { items, tax } = await reference(page);
-  const other = await run.api(page, "POST", "/api/settings/pricing-references", { id: "synthetic-other", label: "Synthetic Other", tax, currency: code,
+  const other = await run.api(page, "POST", "/api/settings/pricing-references", { id: "synthetic-" + name.toLowerCase(), label: "Synthetic " + name, tax, currency: code,
     items: items.map(({ sale_unit_price, ...item }) => ({ ...item, internal_cost: cost })) });
   same(other.status, 200, "the second pricing reference was not saved");
   await page.reload();
@@ -251,6 +251,109 @@ const parts = {
     await check(flow, "THB", [2650], [2650, 238.5, 2888.5], "once its rate is typed");
     await run.openPanel(page, "images");
     same(await page.locator("#selectedPricingReferenceSummary").textContent(), "Managed in Settings.", "Upload still speaks of a picked pricing reference that Next took");
+  },
+
+  // Another pricing reference is picked, with its rate, and Next has not taken it. Then the quote is saved on another computer,
+  // and this page is refreshed or signed in to again: the newer quote is on the page and the pick is still there, or staff read
+  // that it is gone (#209 row 129).
+  async pickedOverNewer(flow) {
+    const { page } = flow, OWN = "Synthetic Reference", OTHER = "Synthetic Other", GONE = "Synthetic Gone";
+    const IS_GONE = "The pricing reference picked on Upload is no longer there, so the quote stays with the one it had. Pick another there if it should not. Code: PRICING_REFERENCE_UNAVAILABLE.";
+    const WAITS = "Selected. Continue to apply this pricing reference.", TAKEN = "Managed in Settings.";
+    await withAnotherReference(flow, { code: "AUD", cost: 100 });
+    await run.buildToBasis(page, { atUpload: async () => {
+      await pick(page, OWN);
+      await currency(page, "USD");
+      await rate(page, "0.75");
+    } });
+    await staff.toOutput(page);
+    await flow.idle();
+    const id = await flow.quoteId(), other = await flow.secondBrowser(id);
+    const seen = () => page.evaluate(() => ({ view: state.activeAppView, step: state.activeSidePanel, details: elements.knownDetails.value, rows: state.outputRows.length > 0,
+      list: elements.profileSelect.selectedOptions[0]?.textContent, below: document.querySelector("#selectedPricingReferenceSummary").textContent, box: elements.quoteExchangeRate.value,
+      waits: Boolean(state.pricingReferenceSelectionIntent), rate: collectQuoteExchangeRate(), dialog: elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent }));
+    await run.openPanel(other.page, "images");
+    const savedElsewhere = async (selector, value) => {
+      await flow.idle();
+      await other.refresh();
+      await other.page.locator(selector).fill(value);
+      await other.page.locator(selector).press("Tab");
+      await other.idle();
+    };
+    const refresh = () => flow.refresh(), signIn = async () => { await page.context().clearCookies(); await flow.signInAgain(); };
+    const expectSeen = async (when, expected, sentence = "") => {
+      await flow.idle();
+      const sorted = (values) => Object.entries(values).sort();
+      same([sorted(await seen()), await said(page)], [sorted({ view: "quote", step: "images", rows: true, waits: false, rate: 0.75, dialog: "", ...expected }), sentence], "the page does not hold what it should " + when);
+    };
+    const pickOther = async (at = page) => {
+      await run.openPanel(at, "images");
+      await pick(at, OTHER);
+      await rate(at, "0.66");
+    };
+
+    await pickOther();
+    const stays = { list: OTHER, below: WAITS, box: "0.66", waits: true };
+    for (const [way, leave] of [["a refresh", refresh], ["a new sign-in", signIn], ["another refresh", refresh]]) {
+      await savedElsewhere("#knownDetails", "Typed before " + way);
+      await leave();
+      await expectSeen("after " + way, { ...stays, details: "Typed before " + way });
+    }
+    const details = "Typed before another refresh";
+
+    // The other computer changes the quote's own rate. Next asks before it takes the pick, and without the pick that rate shows.
+    await savedElsewhere("#quoteExchangeRate", "0.8");
+    await refresh();
+    await expectSeen("once the quote's own rate changed", { ...stays, details, rate: 0.8 });
+    const before = (await savedQuote(page, id)).draft_version;
+    await page.locator("#sideNextButton").click();
+    await page.locator("#quoteDependencyConfirmModal").waitFor({ state: "visible", timeout: 15000 });
+    same(await page.locator("#quoteDependencyConfirmTitle").textContent(), "Apply changed pricing reference?", "Next does not ask before it takes the pick");
+    await page.keyboard.press("Escape");
+    await expectSeen("once Next was not meant", { list: OWN, below: TAKEN, box: "0.8", details, rate: 0.8 });
+    same((await savedQuote(page, id)).draft_version, before, "the pick changed the saved quote before Next took it");
+
+    // The picked one is deleted meanwhile. It is said, also where a new sign-in would open the Dashboard.
+    for (const [way, leave, newer] of [["a refresh", refresh, "0.9"], ["a new sign-in", signIn, "0.95"], ["a new sign-in with nothing saved elsewhere", signIn, ""]]) {
+      await withAnotherReference(flow, { code: "AUD", cost: 100, name: "Gone" });
+      await flow.idle();
+      await pick(page, GONE);
+      await rate(page, "0.6");
+      if (newer) await savedElsewhere("#quoteExchangeRate", newer);
+      const { body: { save_revision: revision } } = await run.api(other.page, "GET", "/api/settings/pricing-references/synthetic-gone?source=company");
+      same((await run.api(other.page, "DELETE", `/api/settings/pricing-references/synthetic-gone?source=company&save_revision=${encodeURIComponent(revision)}`)).status, 200, "the picked pricing reference was not deleted");
+      await leave();
+      await expectSeen("once the picked one is gone, after " + way, { list: OWN, below: TAKEN, box: newer || "0.95", details, rate: Number(newer || "0.95") }, IS_GONE);
+      await dismiss(page);
+    }
+
+    // The newer version may only be looked at: no Next takes a pick there.
+    await pickOther();
+    await savedElsewhere("#knownDetails", "Typed before it was view only");
+    const quote = "**/api/quote-sessions/" + id, viewOnly = async (route) => {
+      const answer = await route.fetch(), body = await answer.json();
+      await route.fulfill({ response: answer, json: { ...body, quote_session: { ...body.quote_session, view_only: true } } });
+    };
+    await page.route(quote, viewOnly);
+    await refresh();
+    await flow.idle();
+    same(await page.evaluate(() => [state.quoteViewOnly, state.pricingReferenceSelectionIntent, elements.knownDetails.value]), [true, null, "Typed before it was view only"], "a pick waits on a quote that may only be looked at");
+    await page.unroute(quote, viewOnly);
+    await dismiss(page);
+    await staff.toDashboard(page);
+    await run.openDashboardQuote(page, id);
+
+    // The other computer takes the same one: nothing is picked any more.
+    await pickOther();
+    await flow.idle();
+    await other.refresh();
+    await pickOther(other.page);
+    await rate(other.page, "0.7");
+    await other.page.locator("#sideNextButton").click();
+    await other.page.locator("#confirmQuoteDependencyChangeButton").click();
+    await other.idle();
+    await refresh();
+    await expectSeen("once the other computer took the same one", { list: OTHER, below: TAKEN, box: "0.7", details: "Typed before it was view only", rows: false, rate: 0.7 });
   },
 
   // A quote saved before at a rate of 1 says so when it is opened, after a refresh and at Confirm. Staff follow the message
