@@ -48,6 +48,9 @@ class ChangedReferencePricesTest(unittest.TestCase):
     def test_an_item_picked_after_a_price_was_typed_asks_for_its_own_price(self):
         self.check('pickedItem')
 
+    def test_the_first_price_typed_after_a_lost_item_stays(self):
+        self.check('lostItem')
+
     def test_a_long_message_names_twenty_lines(self):
         self.check('longQuote')
 

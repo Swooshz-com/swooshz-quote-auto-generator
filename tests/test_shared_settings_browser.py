@@ -37,6 +37,9 @@ CHECKS = (
     'profileAfterARefresh',
     'profileOwnSaveUnheard',
     'profileOwnSaveByNameUnheard',
+    'profileOwnImportUnheard',
+    'importChangedWhileAsked',
+    'profileDeletedWhileAsked',
     'profileOwnSaveUnheardInAQuoteOpenedAgain',
     'profileInAQuoteOpenedAgain',
 )

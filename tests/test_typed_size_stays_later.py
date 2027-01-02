@@ -20,6 +20,7 @@ LINES = {
 }
 ANSWERS = (["type", ["crew", "3 days"]], ["type", ["stools", "6 nos"]], ["type", ["vase", "4 sets"]])
 CONFIRMED = (*ANSWERS, ["tick", None], ["confirm", None])
+OUT, BACK = ["block", ["Unmatched", "Exclude"]], ["block", ["Unmatched", "Include"]]
 
 
 class TypedSizeStaysLaterTest(unittest.TestCase):
@@ -128,6 +129,66 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
             shown = self.quote(*CONFIRMED, *typed, back, groups, ["sort", "category_name"], ["request", None])
             self.assertEqual({line: shown[-3][line] for line in LINES}, dict.fromkeys(LINES, "Unmatched"))
             self.assert_later(shown, canopy="8 nos", crew="3 cartons", stools="6 nos", vase="4 sets")
+
+    def test_a_blocks_tick_puts_back_a_line_sized_again_in_an_output_that_waits_for_confirm(self):
+        shown = self.quote(*CONFIRMED, ["output", ["canopy", "quantity", "3"]], ["keepOutput", None], ["type", ["crew", "4 days"]], ["save", None], ["open", "{quote}"],
+                           ["olderOutput", None], ["output", ["canopy", "quantity", "4"]], OUT, ["groups", None], BACK, ["confirm", None], ["request", None])
+        self.assertEqual(shown[-4]["canopy"], "Unmatched")
+        self.assert_later(shown, canopy="4 nos", crew="4 days", stools="6 nos", vase="4 sets")
+
+    def test_a_blocks_tick_puts_back_a_line_re_gave_other_words_after_its_x(self):
+        confirm, marks, opened = ["confirm", None], ["marks", None], (["save", None], ["open", "{quote}"])
+        revise, own_x = ["revise", ["canopy", {"text": "bespoke mural awning"}]], ["tag", ["canopy", "Exclude"]]
+        for name, steps in {"opened again between them": (OUT, revise, *opened), "confirmed between them": (OUT, confirm, revise)}.items():
+            with self.subTest(name):
+                shown = self.quote(*CONFIRMED, *steps, ["groups", None], BACK, confirm)
+                self.assertEqual(shown[-3]["canopy"], "Review")
+                # Other words need a price, which Output asks for: the line does not leave the quote unsaid.
+                self.assertIn("canopy", shown[-1]["later"])
+                self.assertTrue(shown[-1]["errors"])
+        for name, steps in {
+            "a line X'd by itself before it moved": (OUT, ["tag", ["canopy", "Include"]], own_x, revise),
+            "a line X'd again by itself after it moved": (OUT, revise, own_x),
+            "the same, saved and opened again": (OUT, revise, *opened, own_x, *opened),
+            "a line another block's X took over": (OUT, revise, ["block", ["Review", "Exclude"]]),
+        }.items():
+            with self.subTest(name + " stays out"):
+                shown = self.quote(*CONFIRMED, *steps, BACK, marks, confirm)
+                self.assertEqual([shown[-2][line][0] for line in ("canopy", "crew")], ["Exclude", "Custom"])
+                self.assertNotIn("canopy", shown[-1]["later"])
+
+    def test_a_blocks_tick_leaves_out_a_line_that_got_an_item_since_its_x(self):
+        # Nobody saw that item's price: staff tick the line themselves.
+        shown = self.quote(*CONFIRMED, OUT, ["revise", ["canopy", {"text": "carpet tile", "pricing_keyword": "carpet"}]], BACK, ["marks", None], ["confirm", None])
+        self.assertEqual(shown[-2]["canopy"], ["Exclude", ""])
+        self.assertNotIn("canopy", shown[-1]["later"])
+
+    def test_an_x_pressed_again_changes_only_whose_x_it_is(self):
+        # After a Confirm the Output and its files stay: nothing in the quote changed.
+        shown = self.quote(*CONFIRMED, ["block", ["Unmatched", "Exclude"]], ["confirm", None], ["marks", None], ["tag", ["canopy", "Exclude"]], ["marks", None])
+        before, after = shown[-3], shown[-1]
+        self.assertEqual([before["canopy"], after["canopy"]], [["Exclude", "Unmatched"], ["Exclude", ""]])
+        self.assertEqual({**after, "canopy": None}, {**before, "canopy": None})
+        self.assertTrue(after["confirmed"])
+
+    def test_the_block_noted_on_a_line_reaches_no_row_or_price(self):
+        # It is for the block's tick alone: with and without it the quote is saved, and its Excel asked for, alike.
+        again = (["tag", [line, "Exclude"]] for line in (*LINES, "sculpture"))
+        shown = self.quote(*CONFIRMED, OUT, ["confirm", None], ["draft", None], ["request", None], *again, ["draft", None], ["request", None])
+
+        def without(part, notes):
+            if isinstance(part, dict):
+                notes.append(part.get("block_x", ""))
+                return {key: without(value, notes) for key, value in part.items() if key not in ("block_x", "savedAt")}
+            return [without(each, notes) for each in part] if isinstance(part, list) else part
+        noted, ended = [], []
+        self.assertEqual([without(part, noted) for part in shown[-9:-7]], [without(part, ended) for part in shown[-2:]])
+        self.assertEqual((set(noted), set(ended)), ({"", "Unmatched"}, {""}))
+
+    def test_an_x_pressed_again_sends_only_its_line(self):
+        shown = self.quote(*CONFIRMED, ["block", ["Unmatched", "Exclude"]], ["save", None], ["tagSaved", ["canopy", "Exclude"]], ["open", "{quote}"], ["marks", None])
+        self.assertEqual(shown[-3]["sent"], ["/api/quote-sessions/line-decisions 200"])
+        self.assertEqual([shown[-1][line] for line in ("canopy", "crew")], [["Exclude", ""], ["Exclude", "Unmatched"]])
 
     def test_a_size_typed_in_both_places_reaches_the_excel(self):
         shown = self.quote(*ANSWERS, ["type", ["canopy", "6"]], ["tick", None], ["confirm", None], ["output", ["canopy", "quantity", "8"]], ["output", ["crew", "unit", "cartons"]],

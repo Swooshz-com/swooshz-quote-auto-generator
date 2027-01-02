@@ -40,6 +40,11 @@ ROWS = [
 ]
 
 
+# What QuoteLineDecisionsTest.block_marks_as_saved gives.
+BLOCK_MARKS = [{"ld-vinyl": None, "ld-banner": "Unmatched"}, {"ld-carpet": None, "ld-vinyl": None, "ld-banner": "Unmatched"},
+               {"ld-carpet": None, "ld-vinyl": None, "ld-banner": None}]
+
+
 def decisions(version, session_id, **overrides):
     """What the browser sends when the sculpture is ticked (its offer deferred), the vinyl is ticked back in
     (saved as excluded with its mark) and the banner is X'd, with Output cleared."""
@@ -270,6 +275,26 @@ class QuoteLineDecisionsTest(unittest.TestCase):
                 self.assertNotIn("reincluded_catalog_selection", rows["item-vinyl"])
                 self.assertEqual(rows["ld-carpet"], ROWS[0], "a row the click did not name changed")
 
+    def block_marks_as_saved(self, backend):
+        """The block saved with a line after its block's X (#209 row 122), after an X of another line, and after a page of an
+        earlier release, which names no block, X'd the line itself. tests/test_publication_storage_postgres.py asks the same."""
+        _, version = self.create(backend, "quote-ld-block")
+        saved = []
+        banner = {"section_id": "synthetic-features", "id": "ld-banner", "source_line_item_id": "", "tag": "Exclude", "custom_confirmed": False}
+        other = {**banner, "section_id": "synthetic-floors", "id": "ld-carpet"}
+        for line in ({**banner, "block_x": "Unmatched"}, other, banner):
+            status, body = backend.call("POST", ROUTE, decisions(version, "quote-ld-block", lines=[line], line_items=[]))
+            self.assertEqual(status, 200, body)
+            version = body["quote_session"]["draft_version"]
+            sections = backend.metadata("quote-ld-block")["draft_state"]["quoteBasisSections"]
+            saved.append({line["id"]: line.get("block_x") for section in sections for line in section["lines"] if line["tag"] == "Exclude"})
+        return saved
+
+    def test_the_block_whose_x_took_a_line_out_is_saved_until_the_lines_next_decision(self):
+        for backend_class in self.backends:
+            with self.subTest(storage=backend_class.name), backend_class(self).running() as backend:
+                self.assertEqual(self.block_marks_as_saved(backend), BLOCK_MARKS)
+
     def test_stale_version_is_refused_and_changes_nothing(self):
         for backend_class in self.backends:
             with self.subTest(storage=backend_class.name), backend_class(self).running() as backend:
@@ -376,6 +401,8 @@ class QuoteLineDecisionsTest(unittest.TestCase):
             "a tag the click never sets": {"lines": [{**line, "tag": "Confirm"}]},
             "line text": {"lines": [{**line, "text": "=HYPERLINK(\"https://example.test\")"}]},
             "a flag that is not true or false": {"lines": [{**line, "custom_confirmed": "true"}]},
+            "a block Quote Basis does not have": {"lines": [{**line, "block_x": "Elsewhere"}]},
+            "a block that is not text": {"lines": [{**line, "block_x": ["Review"]}]},
             "a line with no id": {"lines": [{**line, "id": "", "source_line_item_id": ""}]},
             "the same line twice": {"lines": [line, line]},
             "an id that is too long": {"lines": [{**line, "id": "x" * 201}]},

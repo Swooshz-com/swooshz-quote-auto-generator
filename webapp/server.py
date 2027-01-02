@@ -29525,6 +29525,8 @@ def save_quote_session_from_browser(
 # A tick or X saves only the lines it changed (#429): the decision fields below, merged into the saved
 # draft under the same version check and ledger lock as a whole-quote save, which they then go through.
 QUOTE_LINE_DECISION_TAGS = frozenset({"Include", "Custom", "Exclude"})
+# The blocks of Quote Basis whose X can take a line out (app.js BASIS_PRICING_GROUPS).
+QUOTE_LINE_DECISION_BLOCKS = ("Matched", "Review", "Unmatched")
 QUOTE_LINE_DECISION_ROW_FIELDS = ("deferred_pricing", "unmatched_pricing_offer", "reincluded_catalog_selection")
 QUOTE_LINE_DECISION_ID_CHARS = 200
 QUOTE_LINE_DECISION_VALUE_CHARS = 5000
@@ -29570,7 +29572,7 @@ def quote_line_decision_request(payload: Any) -> dict[str, Any] | None:
     parsed_lines = []
     seen_lines: set[tuple[str, str, str]] = set()
     for line in lines:
-        if not isinstance(line, dict) or set(line) - {"custom_pricing", "custom_confirmed"} != line_keys:
+        if not isinstance(line, dict) or set(line) - {"custom_pricing", "custom_confirmed", "block_x"} != line_keys:
             return None
         section_id = quote_line_decision_id(line["section_id"], required=True)
         line_id = quote_line_decision_id(line["id"], required=False)
@@ -29578,7 +29580,8 @@ def quote_line_decision_request(payload: Any) -> dict[str, Any] | None:
         identity = (section_id, line_id, source_id)
         if (None in identity or not (line_id or source_id) or identity in seen_lines
                 or line["tag"] not in QUOTE_LINE_DECISION_TAGS
-                or any(key in line and type(line[key]) is not bool for key in ("custom_pricing", "custom_confirmed"))):
+                or any(key in line and type(line[key]) is not bool for key in ("custom_pricing", "custom_confirmed"))
+                or ("block_x" in line and line["block_x"] not in QUOTE_LINE_DECISION_BLOCKS)):
             return None
         seen_lines.add(identity)
         parsed_lines.append(dict(line))
@@ -29627,6 +29630,10 @@ def merge_quote_line_decisions(draft_state: Any, request: dict[str, Any]) -> dic
         for key in ("custom_pricing", "custom_confirmed"):
             if key in decision:
                 matches[0][key] = decision[key]
+        # The block whose X took the line out goes with its decision: one without it ends it.
+        matches[0].pop("block_x", None)
+        if "block_x" in decision:
+            matches[0]["block_x"] = decision["block_x"]
         # A standard row's decision is also kept by its id, as a whole-quote save writes it (standardServiceDecision).
         services = draft.get("standardServiceRows")
         if isinstance(services, dict) and decision["id"] in services:

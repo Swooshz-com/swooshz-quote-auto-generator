@@ -7,14 +7,15 @@
 // a list price chosen after the analysis stays at Reset Draft (rows 52 and 57).
 // Quote Basis says what Output says of a line priced later at a size typed there (row 105), and an item picked for a line whose
 // price was typed brings its own price at the first Confirm, which Output names (row 61).
-// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|analysis|chosen|picked|long.
+// The first price typed for a line whose item an admin deleted stays at every later Confirm (row 121).
+// Run one part: node scripts/playwright-typed-prices.mjs waiting|currency|copies|prices|analysis|chosen|picked|lost|long.
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 import { SavedChanges } from "./lib/saved-changes.mjs";
 
-const part = ["waiting", "currency", "copies", "prices", "analysis", "chosen", "picked", "long"].find((name) => name === process.argv[2]);
-assert(part, "say which part to run: waiting, currency, copies, prices, analysis, chosen, picked or long");
+const part = ["waiting", "currency", "copies", "prices", "analysis", "chosen", "picked", "lost", "long"].find((name) => name === process.argv[2]);
+assert(part, "say which part to run: waiting, currency, copies, prices, analysis, chosen, picked, lost or long");
 const run = new SyntheticQuoteRun("typed-prices-" + part);
 const staff = new OutputStaff(run);
 const LATER = ["-", "Price to be discussed"], INCLUDED = ["Included", "Included"], ASKED = ["???", "???"];
@@ -130,6 +131,28 @@ async function confirmAgain(flow, expected, when) {
 const TYPED = [["vinyl", "SGD 11.00"], ["door", "SGD 500.00"]];
 
 const parts = {
+  // The admin deletes the items of two lines: Output asks for their prices, and what staff give first stays.
+  async lost({ flow, id }) {
+    const { items } = await flow.changeReference({});
+    await referenceChanged(flow, id, { items: items.filter((item) => ![NAMES.carpet, NAMES.chair].includes(item.description)) });
+    const given = { ...BEFORE, carpet: ["50.00", "500.00"] };
+    await confirmAgain(flow, { ...BEFORE, carpet: ASKED }, "after the items are gone");
+    await staff.typeInOutput(flow.page, "carpet", "unit_price_override", "50");
+    await checkOutput(flow, given, "with the first typed price");
+    for (const when of ["at the next Confirm", "at the one after"]) {
+      await confirmAgain(flow, given, when);
+      assert(!(await flow.page.locator("#outputSidePanel").innerText()).includes("was replaced"), "Output says a price was replaced " + when);
+    }
+    await flow.refresh();
+    await flow.idle();
+    await checkOutput(flow, given, "after a refresh");
+    await checkExcel(flow, { amounts: { carpet: 500, vinyl: 110, door: 1000, chair: "Included", counter: LATER[1] }, totals: [1610, 144.9, 1754.9], currency: "SGD" }, "after the items are gone");
+    // Another currency ends it, and Confirm names it first like the others.
+    await flow.toDashboard();
+    await referenceChanged(flow, id, { currency: "USD" });
+    await confirmTells(flow, [["carpet", "SGD 50.00"], ...TYPED], "after its item was deleted");
+  },
+
   // With no line to price later, only the prices themselves say that they are the old ones.
   async waiting({ flow, id }) {
     await referenceChanged(flow, id, { cost: 20, taxRate: 0.2 });
@@ -481,18 +504,50 @@ async function long() {
   const id = await flow.quoteId();
   await flow.toDashboard();
   await referenceChanged(flow, id, { currency: "EUR" });
+  // The message opens on a phone, with no change of size after it.
+  await page.setViewportSize({ width: 320, height: 568 });
   same(await confirm("told"), "basis", "Confirm says nothing on a long quote");
+  // On a phone it is taller than the screen: its X stays in reach, and the keys scroll the words to their end (#430).
+  for (const [width, height] of [[320, 568], [390, 844], [667, 375]]) {
+    await page.setViewportSize({ width, height });
+    const message = () => page.evaluate(() => {
+      const [popup, words, close] = ["#stepMessagePopup", "#stepMessagePopupMessages", "#stepMessagePopupClose"].map((one) => document.querySelector(one));
+      const range = document.createRange(), [box, shown, button] = [popup, words, close].map((one) => one.getBoundingClientRect());
+      const text = words.lastElementChild.firstChild, sees = (at) => {
+        range.setStart(text, at); range.setEnd(text, at + 1);
+        const letter = range.getBoundingClientRect();
+        return letter.top >= shown.top && letter.bottom <= shown.bottom;
+      };
+      return { inside: box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth,
+        xInReach: close.contains(document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2)),
+        sees: [sees(0), sees(text.length - 1)], focused: document.activeElement === words, stop: words.tabIndex };
+    });
+    // The page hears of its new size with the next frame.
+    await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+    // Chrome lets the keys into every box that scrolls; Safari only into one that Tab stops at (stop).
+    const first = await message();
+    await page.locator("#stepMessagePopupClose").focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("End");
+    await page.waitForFunction(() => { const { scrollTop, scrollHeight, clientHeight } = document.querySelector("#stepMessagePopupMessages"); return scrollTop + clientHeight >= scrollHeight - 1; });
+    same([first, await message()], [{ inside: true, xInReach: true, sees: [true, false], focused: false, stop: 0 }, { inside: true, xInReach: true, sees: [false, true], focused: true, stop: 0 }],
+      `the message cannot be read and closed on a screen of ${width} x ${height}`);
+    await page.keyboard.press("Home");
+    await page.waitForFunction(() => document.querySelector("#stepMessagePopupMessages").scrollTop === 0);
+    await page.evaluate(() => document.activeElement.blur());
+  }
   const told = [];
   for (const [width, height] of [[1280, 900], [1366, 768]]) {
     await page.setViewportSize({ width, height });
     told.push(await page.evaluate(() => {
     const [popup, words, close] = ["#stepMessagePopup", "#stepMessagePopupMessages", "#stepMessagePopupClose"].map((one) => document.querySelector(one));
     const inside = (box) => box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth;
-    return { named: words.innerText.split("SGD 500.00").length - 1, more: words.innerText.includes(" and 20 more, so they no longer count."), inside: [popup, close].map((one) => inside(one.getBoundingClientRect())) };
+    return { named: words.innerText.split("SGD 500.00").length - 1, more: words.innerText.includes(" and 20 more, so they no longer count."), inside: [popup, close].map((one) => inside(one.getBoundingClientRect())),
+      stops: words.tabIndex === 0, scrolls: words.scrollHeight > words.clientHeight };
     }));
   }
   // The first 20 by name, then how many more: 40 would take the message off the screen.
-  same(told, Array(2).fill({ named: 20, more: true, inside: [true, true] }), "the message on a long quote cannot be read and closed");
+  same(told, told.map(({ scrolls }) => ({ named: 20, more: true, inside: [true, true], stops: scrolls, scrolls })), "the message on a long quote cannot be read and closed");
   await page.setViewportSize({ width: 1280, height: 900 });
   same(await confirm("after"), "output", "a second Confirm did not go on");
   await rows("???");
