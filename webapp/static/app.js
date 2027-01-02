@@ -16892,7 +16892,7 @@ function hasOpenClarificationQuestion() {
 
 function askedQuantityReason(sections = state.quoteBasisSections) {
   const line = basisSections(sections).flatMap((section) => section.lines || []).find(basisQuantityIsAsked);
-  return line ? `The size of "${line.text}" is not clear from the files. Click its quantity and type the right one with its unit.` : "";
+  return line ? `The analysis gave no one clear size for "${line.text}". Click its quantity and type the right one with its unit.` : "";
 }
 
 function basisConfirmBlockReason(sections = state.quoteBasisSections) {
