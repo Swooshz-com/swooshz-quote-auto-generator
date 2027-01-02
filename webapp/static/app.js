@@ -6239,8 +6239,6 @@ class SignInElsewhere {
     state.authenticationRecoveryRequested = false;
     renderMessages([], "", { source: "sign_in" });
     if (logout.quoteIsUnsent()) queueQuoteSessionDraftStateSave();
-    // No refresh follows that would say it. Said once that save is in, as it tells that the new quote is saved.
-    sayFilesNotCopied({ afterSave: true });
     // The sign-in message stood in the place of the one about an answer of the AI that this page still has to read. It is
     // said each time, also when staff closed the last one's.
     if (unreadDraftJob()) {
@@ -6250,6 +6248,8 @@ class SignInElsewhere {
       renderMessages([], "", { source: "basis_chat" });
       sayUnreadReReply();
     }
+    // No refresh follows that would say it. Said once that save is in, as it tells that the new quote is saved.
+    sayFilesNotCopied({ afterSave: true });
   }
 }
 
