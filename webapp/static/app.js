@@ -23261,10 +23261,8 @@ function quoteHoldsAt([at, part]) {
 function forgetEntriesTypedAgain() {
   const entry = entryNotKept;
   if (!entry?.boxes || entry.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return;
-  const left = entry.boxes.filter(({ place, held }) => !place || [held, ""].includes(quoteHoldsAt(place)));
-  if (left.length === entry.boxes.length) return;
   const waiting = waitingQuoteNotice.notices.find((notice) => notice.entry === entry);
-  setEntriesNotKept(left, entry.sessionId);
+  setEntriesNotKept(entry.boxes.filter(({ place, held }) => !place || [held, ""].includes(quoteHoldsAt(place))), entry.sessionId);
   if (waiting && entryNotKept?.text) Object.assign(waiting, entryNotKeptNotice(entryNotKept));
 }
 
