@@ -18810,7 +18810,7 @@ function applyBasisTag(sectionId, nextTag, lineIndex = null, group = null) {
 
 // The tick and X, and Re's Include or Exclude after Apply, all save a tag change through here.
 function commitBasisTagPlan(plan) {
-  const { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack } = plan;
+  const { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged } = plan;
   const outputsCleared = deferralChanged && HeldOutput.clearForBasisChange();
   const deletedRowsBack = HeldOutput.tagged(changedLineIds);
   if (pricingChanges.size) {
@@ -18829,12 +18829,24 @@ function commitBasisTagPlan(plan) {
   if (outputsCleared) updateQuoteBasisCard("edited");
   else updateBasisLines([...changedLineIds, ...pricingChanges.keys()], "edited");
   // Only the changed lines are sent (#429), or the whole quote when this click set Output aside or brings back a row
-  // deleted there (what staff did there is saved with it), or changed a line that has no id to send it by.
-  const wholeQuote = outputsCleared || deletedRowsBack || rowsBack.size > 0 || changedLineIds.some((id) => !id);
+  // deleted there (what staff did there is saved with it), or changed a line's words or one that has no id to send it by.
+  const wholeQuote = outputsCleared || deletedRowsBack || rowsBack.size > 0 || wordsChanged || changedLineIds.some((id) => !id);
   keepQuoteChange({
     quoteGenerated: false,
     ...(wholeQuote ? {} : { lineDecisions: [...new Set([...changedLineIds, ...pricingChanges.keys(), ...unmarked].filter(Boolean))] }),
   });
+}
+
+// A tag in the words decides a line whatever its own tag says ("Include: rubber mat" stored as Exclude is shown and billed). X and the
+// tick take such tags off, as the page reads them and with a size read on the way, so that the press decides (#334).
+function basisLineWithoutTagsInWords(stored) {
+  let line = stored;
+  for (;;) {
+    const [[read, more], [otherwise]] = ["Include", "Exclude"].map((tag) => normalizeBasisLines({ ...line, tag }));
+    if (!read || more || read.tag !== otherwise.tag || read.text === line.text) return line;
+    line = { ...line, text: read.text, tag: line === stored ? read.tag : line.tag,
+      ...(read.quantity === undefined ? {} : { quantity: read.quantity }), ...(read.unit ? { unit: read.unit } : {}) };
+  }
 }
 
 function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null) {
@@ -18848,9 +18860,13 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
   // Lines X'd or ticked that lost their row when it was deleted in Output: the analysis' row comes back with the line.
   const rowsBack = new Set();
   const deleted = new Set(HeldOutput.deletedIds());
-  section.lines = (section.lines || []).map((line, index) => {
-    if (lineIndex !== null && lineIndex !== index) return line;
-    if (group && (basisLineIsInformationalDimension(line) || basisPricingGroup(line, section) !== group)) return line;
+  let wordsChanged = false;
+  section.lines = (section.lines || []).map((stored, index) => {
+    if (lineIndex !== null && lineIndex !== index) return stored;
+    // The block is the one the card shows the line in.
+    const [shown = stored] = group ? normalizeBasisLines(stored) : [];
+    if (group && (basisLineIsInformationalDimension(shown) || basisPricingGroup(shown, section) !== group)) return stored;
+    const line = basisLineWithoutTagsInWords(stored);
     const row = basisPricingRow(line, section);
     const offer = nextTag === "Exclude" ? "" : basisUnmatchedOffer(line, row, section);
     if (offer && row.deferred_pricing !== offer) {
@@ -18874,8 +18890,9 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     const customPricing = isCustomPricingBasisLine(line) || resolvedTag === "Custom";
     const customConfirmed = customPricing && nextTag !== "Exclude";
     const currentTag = normalizeBasisTag(line.tag);
-    if (currentTag === resolvedTag && (!customPricing || Boolean(line.custom_confirmed) === customConfirmed)) return line;
+    if (line === stored && currentTag === resolvedTag && (!customPricing || Boolean(line.custom_confirmed) === customConfirmed)) return stored;
     changed = true;
+    wordsChanged = wordsChanged || line !== stored;
     changedLineIds.push(line.id || line.source_line_item_id || "");
     return {
       ...line,
@@ -18884,7 +18901,7 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     };
   });
   if (!changed && !pricingChanges.size) return null;
-  return { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack };
+  return { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged };
 }
 
 function basisChatIntroMessage() {

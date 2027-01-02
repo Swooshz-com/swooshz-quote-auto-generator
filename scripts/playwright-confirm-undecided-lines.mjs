@@ -3,7 +3,7 @@
 // Excel. A finished quote still opens, moves between steps, duplicates and generates as before. An older one whose saved
 // lines look undecided does too, and it and its copy open at Quote Basis, where those lines are (#334). The server refuses such a Confirm too (#334), so a page opened before an update,
 // which lacks the page's own check, cannot drop a line. Synthetic data, loopback only, no paid AI.
-// A line whose words hold a tag twice is read once: the card, its count, Output and the Excel agree on it (#334).
+// A line whose words hold a tag twice is read once: the card, its count, Output and the Excel agree on it, and X and the tick change it (#334).
 // Run one part: node scripts/playwright-confirm-undecided-lines.mjs reanalysed|older|unfinished.
 import { SyntheticQuoteRun, assert, duplicateQuote } from "./lib/synthetic-quote-run.mjs";
 import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
@@ -378,6 +378,22 @@ async function tagged() {
   await editor.press("Enter");
   await idle(page);
   await flow.checkExcelIsOutput(await flow.excel());
+
+  // X and the tick decide such a line too, and still do after a reload: its words are saved without the tags.
+  await run.openPanel(page, "basis");
+  await (await run.basisControl(page, "carpet", '.basis-line-tag-button[data-basis-tag="Exclude"]')).click();
+  await idle(page);
+  await tickLine(page, "spotlight");
+  await page.context().close();
+  page = await run.signedInPage();
+  await run.openDashboardQuote(page, quoteId);
+  await run.openPanel(page, "basis");
+  result.tagged.pressed = await page.evaluate(() => Object.fromEntries(basisSections().flatMap((section) => section.lines).map((line) => [line.id, [line.tag, line.text]])));
+  same([result.tagged.pressed.carpet, result.tagged.pressed.spotlight], [["Exclude", "sqm synthetic carpet tile"], ["Include", "nos. synthetic spotlight 6 inch"]],
+    "X or the tick did not last on a line whose words start with a tag");
+  await confirmToOutput(page);
+  same((await page.evaluate(() => state.outputRows.map((row) => row.source_basis_line_id))).filter((id) => words[id]).sort(), ["door", "spotlight"],
+    "Output does not follow X and the tick");
   await page.context().close();
 }
 
