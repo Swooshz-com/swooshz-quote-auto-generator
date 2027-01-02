@@ -913,50 +913,59 @@ async function watchUnavailable(page) {
 }
 
 
+// Windows with a quote deleted on another computer before its pictures were here, and those pictures.
+async function windowsOfADeletedQuote(checks, count = 3) {
+  const quote = await PicturedQuote.make(checks);
+  const windows = [];
+  for (const address of ["203.0.113.71", "203.0.113.72", "203.0.113.73", "203.0.113.74"].slice(0, count)) windows.push(await openedWithoutPictures(checks, quote, address));
+  await checks.run.api(checks.page, "DELETE", `${LIST}/${quote.id}`);
+  const pictures = quote.files.filter((file) => file.file_role === "reference")
+    .map((file) => ({ name: file.name, mimeType: file.type, buffer: Buffer.from(file.data_url.split(",")[1], "base64") }));
+  return { windows, pictures };
+}
+
+// Returns the copy's id, with the same person signed in again in another window. meanwhile: what staff do in this one first.
+async function signedInBeside(checks, { fresh, held }, { atSave = (sent) => sent.fallback(), meanwhile = null } = {}) {
+  const { page, run } = checks;
+  await held.stop();
+  await fresh.evaluate(() => {
+    const { setItem } = Storage.prototype;
+    window.roomAgain = () => { Storage.prototype.setItem = setItem; };
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith(QUOTE_SESSION_STORAGE_KEY)) throw new DOMException("Synthetic: no room", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
+  });
+  const copy = await endsSignInWhileCopying(checks, fresh);
+  await comesTrue(fresh, () => state.authenticationRecoveryRequested && !state.quoteSessionRestoreBusy);
+  checks.expect([new URL(fresh.url()).pathname, await notice(fresh), (await run.api(page, "GET", `${LIST}/${copy()}`)).status], ["/", [], 404], "the window whose sign-in ended while it saved the copy");
+  await fresh.route(`**${LIST}`, (sent) => (sent.request().method() === "POST" ? atSave(sent) : sent.fallback()));
+  if (meanwhile) await meanwhile(fresh);
+  else await fresh.evaluate(() => window.roomAgain());
+  const beside = await fresh.context().newPage();
+  await signIn(beside, run.server.baseUrl);
+  await opened(beside);
+  return copy();
+}
+// What the window says, one message after the other.
+async function allSaid(one) {
+  const said = [];
+  for (let now = await notice(one); now.length && said.length < 4; now = await notice(one)) {
+    said.push(now);
+    await one.locator("#excelGeneratingCloseButton").click();
+    await one.waitForTimeout(300);
+  }
+  return said;
+}
+
 // The same in a window that stays open, as the browser has no room for its copy of the quote: the same person signs in again
 // in another one, and this one goes on, saves the new quote and then says how many files it lacks, once. With an answer to
 // that save that cannot be used it does not say that the work is saved.
 async function copiedStays(checks) {
   const { page, run } = checks;
-  const quote = await PicturedQuote.make(checks);
-  const windows = [];
-  for (const address of ["203.0.113.71", "203.0.113.72", "203.0.113.73"]) windows.push(await openedWithoutPictures(checks, quote, address));
-  await run.api(page, "DELETE", `${LIST}/${quote.id}`);
-  // Returns the copy's id, with the same person signed in again in another window. meanwhile: what staff do in this one first.
-  const signedInBeside = async ({ fresh, held }, { atSave = (sent) => sent.fallback(), meanwhile = null } = {}) => {
-    await held.stop();
-    await fresh.evaluate(() => {
-      const { setItem } = Storage.prototype;
-      window.roomAgain = () => { Storage.prototype.setItem = setItem; };
-      Storage.prototype.setItem = function (key, value) {
-        if (key.startsWith(QUOTE_SESSION_STORAGE_KEY)) throw new DOMException("Synthetic: no room", "QuotaExceededError");
-        return setItem.call(this, key, value);
-      };
-    });
-    const copy = await endsSignInWhileCopying(checks, fresh);
-    await comesTrue(fresh, () => state.authenticationRecoveryRequested && !state.quoteSessionRestoreBusy);
-    checks.expect([new URL(fresh.url()).pathname, await notice(fresh), (await run.api(page, "GET", `${LIST}/${copy()}`)).status], ["/", [], 404], "the window whose sign-in ended while it saved the copy");
-    await fresh.route(`**${LIST}`, (sent) => (sent.request().method() === "POST" ? atSave(sent) : sent.fallback()));
-    if (meanwhile) await meanwhile(fresh);
-    else await fresh.evaluate(() => window.roomAgain());
-    const beside = await fresh.context().newPage();
-    await signIn(beside, run.server.baseUrl);
-    await opened(beside);
-    return copy();
-  };
-  // What the window says, one message after the other.
-  const allSaid = async (one) => {
-    const said = [];
-    for (let now = await notice(one); now.length && said.length < 4; now = await notice(one)) {
-      said.push(now);
-      await one.locator("#excelGeneratingCloseButton").click();
-      await one.waitForTimeout(300);
-    }
-    return said;
-  };
-
+  const { windows } = await windowsOfADeletedQuote(checks);
   const { fresh } = windows[0];
-  const copy = await signedInBeside(windows[0]);
+  const copy = await signedInBeside(checks, windows[0]);
   checks.expect(await comesTrue(fresh, () => !elements.excelGeneratingModal.hidden), true, "a window that stayed open does not say that files could not be copied");
   checks.expect([await allSaid(fresh), await filesOf(checks, copy)], [[await copiedWithoutFiles(fresh, copy)], ["quote_company_logo"]], "what a window that stayed open says of the new quote");
   await fresh.reload();
@@ -965,7 +974,7 @@ async function copiedStays(checks) {
   await fresh.context().close();
 
   const { fresh: refused } = windows[1];
-  const unsaved = await signedInBeside(windows[1], { atSave: (sent) => sent.fulfill({ json: { status: "saved" } }) });
+  const unsaved = await signedInBeside(checks, windows[1], { atSave: (sent) => sent.fulfill({ json: { status: "saved" } }) });
   checks.expect(await comesTrue(refused, () => !state.authenticationRecoveryRequested && quoteSaveConflict.held() && !quoteSessionDraftSavePromise && !appIsBusy()), true, "the new quote can still be saved after an answer that does not name it");
   await refused.waitForTimeout(500);
   const said = await allSaid(refused);
@@ -980,7 +989,7 @@ async function copiedStays(checks) {
 
   // A size stood in a box left open, which the window closed to leave, and it still has no room: both are said, one after the other.
   const { fresh: both } = windows[2];
-  const sized = await signedInBeside(windows[2], { meanwhile: async (one) => {
+  const sized = await signedInBeside(checks, windows[2], { meanwhile: async (one) => {
     await run.openPanel(one, "basis");
     await one.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
     await one.locator("#basisReviewSurface .basis-quantity-input").fill("3");
@@ -997,4 +1006,151 @@ async function copiedStays(checks) {
     "what a window with two things to say tells");
   await both.context().close();
 }
-await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, copiedSignedOut, copiedStays, lost, currency });
+// The server fails as the window that stayed open saves the new quote, until works is called.
+function failingServer() {
+  let fails = true;
+  return { works: () => { fails = false; }, atSave: (sent) => (fails ? sent.fulfill({ status: 503, json: { status: "failed", errors: ["Synthetic"] } }) : sent.fallback()) };
+}
+// The browser clears the quotes' files out of its store, as it may when the disk is full, and keeps the rest.
+async function losesStoredFiles(one) {
+  const left = await one.evaluate(async () => {
+    const db = await openSessionFileDb();
+    const changes = db.transaction(QUOTE_SESSION_FILE_STORE_NAME, "readwrite"), store = changes.objectStore(QUOTE_SESSION_FILE_STORE_NAME);
+    store.clear();
+    const count = store.count();
+    await new Promise((resolve, reject) => { changes.oncomplete = resolve; changes.onerror = reject; });
+    return count.result;
+  });
+  if (left !== 0) throw new Error(`the browser still has ${left} files`);
+}
+async function saysItIsNotSaved(one) {
+  await comesTrue(one, () => !elements.excelGeneratingModal.hidden && !quoteSessionDraftSavePromise);
+  const said = await allSaid(one);
+  if (said.length !== 1 || !said[0][1].startsWith("Quote could not be saved")) throw new Error(`FAULT what a failed save of the new quote says: ${JSON.stringify(said)}`);
+}
+
+// That save failed and the page is opened again, or staff go to the Dashboard while it is on its way: the files are said as soon
+// as the new quote is saved, also after another message, and once (#429 row 38).
+async function copiedLater(checks) {
+  const { run } = checks;
+  const { windows } = await windowsOfADeletedQuote(checks);
+  const openedAgain = async (one) => {
+    await one.reload();
+    await opened(one);
+    await comesTrue(one, () => !appIsBusy() && !quoteHasUnsentChange());
+    await comesTrue(one, () => !elements.excelGeneratingModal.hidden);
+    return allSaid(one);
+  };
+
+  const first = failingServer(), { fresh: refreshed } = windows[0];
+  const copy = await signedInBeside(checks, windows[0], first);
+  await saysItIsNotSaved(refreshed);
+  first.works();
+  checks.expect([await openedAgain(refreshed), await filesOf(checks, copy)], [[await copiedWithoutFiles(refreshed, copy)], ["quote_company_logo"]], "what the page opened again after a failed save says");
+  await refreshed.context().close();
+
+  const second = failingServer(), { fresh: typed } = windows[1];
+  const both = await signedInBeside(checks, windows[1], second);
+  await saysItIsNotSaved(typed);
+  await run.openPanel(typed, "basis");
+  await typed.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
+  await typed.locator("#basisReviewSurface .basis-quantity-input").fill("3x");
+  second.works();
+  // The logo was copied. That the browser loses it too by then is not said to be the other quote's doing.
+  await losesStoredFiles(typed);
+  checks.expect(await openedAgain(typed), [["Not saved", 'You were typing "3x" when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.'], await copiedWithoutFiles(typed, both)],
+    "what the page opened again says after another message");
+  checks.expect([await typed.evaluate(() => draftFileContents.unloaded().length), await filesOf(checks, both)], [5, []], "a fifth file is not lost");
+  await typed.context().close();
+
+  const { fresh: leaving } = windows[2];
+  let arrive;
+  const free = new Promise((resolve) => { arrive = resolve; });
+  const left = await signedInBeside(checks, windows[2], { atSave: async (sent) => { await free; return sent.fallback(); } });
+  await comesTrue(leaving, () => Boolean(quoteSessionDraftSavePromise));
+  await leaving.locator("#backToDashboardButton").click();
+  await leaving.waitForTimeout(500);
+  checks.expect(await notice(leaving).then(([title]) => title === "Saved as a new quote"), false, "a new quote is called saved while its save is on its way");
+  arrive();
+  await comesTrue(leaving, () => state.activeAppView === "dashboard" && !appIsBusy());
+  await comesTrue(leaving, () => !elements.excelGeneratingModal.hidden);
+  checks.expect([await leaving.evaluate(() => state.activeAppView), await allSaid(leaving)], ["dashboard", [await copiedWithoutFiles(leaving, left)]], "what the Dashboard says");
+  await leaving.reload();
+  await opened(leaving);
+  checks.expect(await notice(leaving), [], "files said on the Dashboard are said again");
+  // Nothing more is saved from the Dashboard, so there it waits for nothing: here the browser's copy does not tell that it is saved.
+  await leaving.evaluate(() => {
+    const key = tabRecordKey(QUOTE_SESSION_STORAGE_KEY);
+    const { cleanAt, ...kept } = JSON.parse(localStorage.getItem(key));
+    localStorage.setItem(key, JSON.stringify({ ...kept, filesNotCopied: { count: 4, sessionId: kept.quoteSessionId } }));
+  });
+  await leaving.reload();
+  await opened(leaving);
+  checks.expect([await leaving.evaluate(() => [state.activeAppView, quoteHasUnsentChange()]), await allSaid(leaving)], [["dashboard", true], [await copiedWithoutFiles(leaving, left)]],
+    "what a page opened again on the Dashboard says");
+  // Of a quote that is not the one on the page nothing is known.
+  checks.expect(await leaving.evaluate(() => {
+    filesNotCopied = { count: 2, sessionId: "quote-00000001" };
+    sayFilesNotCopied();
+    return [elements.excelGeneratingModal.hidden, waitingQuoteNotice.notices.length, filesNotCopied?.count];
+  }), [true, 0, 2], "files of another quote are asked for");
+  await leaving.context().close();
+}
+
+// Staff see the crosses and add the files again before the page could say it: only those still missing are asked for (#429 row 37).
+async function copiedAddedBack(checks) {
+  const { run } = checks;
+  const { windows, pictures: lost } = await windowsOfADeletedQuote(checks, 4);
+  const all = ["reference", "reference", "reference", "reference", "quote_company_logo"];
+  const addsBack = async (one, files) => {
+    await run.openPanel(one, "images");
+    await choose(one, ...files);
+    checks.expect(await comesTrue(one, (left) => draftFileContents.unloaded().length === left, lost.length - files.length), true, "the files added again");
+  };
+  const isSaved = (one) => comesTrue(one, () => !appIsBusy() && !quoteHasUnsentChange() && validQuoteDraftVersion(state.pricingDraftVersion));
+
+  for (const [at, files, words, later] of [[0, lost.slice(1), "1 file could not be copied, because the other quote no longer has it. Add it again. Code: NOT_FOUND."], [1, lost, "", "quote"], [3, lost, "", "dashboard"]]) {
+    const server = failingServer(), { fresh } = windows[at];
+    const copy = await signedInBeside(checks, windows[at], server);
+    await saysItIsNotSaved(fresh);
+    server.works();
+    await addsBack(fresh, files);
+    await isSaved(fresh);
+    await fresh.waitForTimeout(500);
+    checks.expect([await allSaid(fresh), await filesOf(checks, copy)], [words ? [(await copiedWithoutFiles(fresh, copy)).map((text) => text.replace(NOT_COPIED, words))] : [], all.slice(lost.length - files.length)],
+      `what is said once ${files.length} of ${lost.length} files were added again`);
+    // The server holds them all from here on: also a browser that lost them, and a server that does not answer, ask for none.
+    if (later) {
+      if (later === "dashboard") {
+        await fresh.locator("#backToDashboardButton").click();
+        await comesTrue(fresh, () => state.activeAppView === "dashboard" && !appIsBusy());
+      }
+      await losesStoredFiles(fresh);
+      await fresh.route(`**${LIST}/${copy}`, (sent) => (sent.request().method() === "GET" ? sent.abort("connectionreset") : sent.fallback()));
+      await fresh.reload();
+      await opened(fresh);
+      await fresh.waitForTimeout(500);
+      checks.expect([await fresh.evaluate(() => [state.activeAppView, draftFileContents.unloaded().length]), await allSaid(fresh), await filesOf(checks, copy)], [[later, 5], [], all],
+        `what the ${later} says later, once the browser lost the files that were added again`);
+    }
+    await fresh.context().close();
+  }
+
+  const { fresh } = windows[2];
+  const copy = await signedInBeside(checks, windows[2], { meanwhile: async (one) => { await one.evaluate(() => window.roomAgain()); await addsBack(one, lost); } });
+  await isSaved(fresh);
+  await fresh.waitForTimeout(500);
+  checks.expect([await allSaid(fresh), await filesOf(checks, copy)], [[], all], "what is said of files added again while signed out");
+  await fresh.reload();
+  await opened(fresh);
+  checks.expect(await notice(fresh), [], "files added again are asked for after a refresh");
+  // That this quote has all its files says nothing of another one.
+  checks.expect(await fresh.evaluate(() => {
+    filesNotCopied = { count: 2, sessionId: "quote-00000001" };
+    refusedQuoteSave.noteFiles();
+    return [draftFileContents.listIsOwed(), filesNotCopied?.count];
+  }), [false, 2], "the files of another quote are forgotten");
+  await fresh.context().close();
+}
+
+await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, copiedSignedOut, copiedStays, copiedLater, copiedAddedBack, lost, currency });
