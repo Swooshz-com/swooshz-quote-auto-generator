@@ -371,7 +371,7 @@ const parts = {
     const id = await flow.quoteId(), other = await flow.secondBrowser(id), saves = [];
     page.on("request", (request) => { if (request.method() === "POST" && new URL(request.url()).pathname.startsWith("/api/quote-sessions")) saves.push(request.url()); });
     const seen = () => page.evaluate(() => ({ list: elements.profileSelect.selectedOptions[0]?.textContent, box: elements.quoteExchangeRate.value, details: elements.knownDetails.value,
-      rate: collectQuoteExchangeRate(), dialog: elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent }));
+      rate: collectQuoteExchangeRate(), typed: quoteCommercialFieldIsTouched("quoteExchangeRate"), dialog: elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent }));
     await run.openPanel(page, "images");
     await flow.idle();
     const { details } = await seen();
@@ -389,17 +389,17 @@ const parts = {
       // A change is saved 0.65 seconds after it.
       await page.waitForTimeout(1500);
       await flow.idle();
-      same([saves, await seen()], [[], { list: OTHER, box: typed, details, rate: 1, dialog: "" }], `a rate of ${typed} for the picked pricing reference counts as a change of the quote`);
+      same([saves, await seen()], [[], { list: OTHER, box: typed, details, rate: 1, typed: false, dialog: "" }], `a rate of ${typed} for the picked pricing reference counts as a change of the quote`);
     }
     await flow.refresh();
     await flow.idle();
-    same([saves, await seen(), (await savedQuote(page, id)).draft_version], [[], { list: OTHER, box: "0.67", details: DETAILS, rate: 1, dialog: "" }, version], "the newer version is not on the page after a refresh");
+    same([saves, await seen(), (await savedQuote(page, id)).draft_version], [[], { list: OTHER, box: "0.67", details: DETAILS, rate: 1, typed: false, dialog: "" }, version], "the newer version is not on the page after a refresh");
 
     // Next takes the pick and its rate into the quote, and staff are asked to check what they typed.
     await page.locator("#sideNextButton").click();
     await page.locator("#confirmQuoteDependencyChangeButton").click();
     await flow.idle();
-    same([await seen(), await said(page)], [{ list: OTHER, box: "0.67", details: DETAILS, rate: 0.67, dialog: "" }, "Check the quote's commercial details first."], "Next did not take the picked pricing reference with its rate");
+    same([await seen(), await said(page)], [{ list: OTHER, box: "0.67", details: DETAILS, rate: 0.67, typed: true, dialog: "" }, "Check the quote's commercial details first."], "Next did not take the picked pricing reference with its rate");
   },
 
   // A quote saved before at a rate of 1 says so when it is opened, after a refresh and at Confirm. Staff follow the message

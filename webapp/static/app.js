@@ -14049,8 +14049,8 @@ async function readPricingReferencesBeforeChoice() {
 
 function applyPendingPricingReferenceSelection() {
   const nextReference = pickedPricingReference();
-  // The rate staff typed for it goes into the quote with it.
-  if (rateIsForThePick() && !exchangeRateIsMissing()) markQuoteCommercialFieldTouched(elements.quoteExchangeRate);
+  // The rate staff typed for it goes into the quote with it; the 1 of one currency nobody typed.
+  if (rateIsForThePick() && !exchangeRateBoxIsAlways1() && !exchangeRateIsMissing()) markQuoteCommercialFieldTouched(elements.quoteExchangeRate);
   state.pricingReferenceSelectionIntent = null;
   if (!nextReference) return false;
   const unchanged = nextReference.id === state.pricingReferenceId
