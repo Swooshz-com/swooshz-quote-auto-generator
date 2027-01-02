@@ -52,7 +52,7 @@ PIN_SOURCE = re.compile("^" + re.escape(SOURCE_LINE.strip()).replace(re.escape("
 # shell may leave one set; each can change the answer, so Git never sees them.
 GIT_PATH_SETTINGS = frozenset((
     "GIT_DIR", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_SHALLOW_FILE",
     "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
 ))
 
@@ -177,8 +177,10 @@ class ReleaseNotes:
 
     def _git(self, what: str, advice: str, *args: str) -> bytes:
         environment = {name: value for name, value in os.environ.items() if name not in GIT_PATH_SETTINGS}
+        # The history as it was committed: a graft file or a replace ref in the clone can show a commit without what came
+        # before it. An empty graft file stands in for the clone's own, .git/info/grafts.
+        environment["GIT_GRAFT_FILE"] = os.devnull
         try:
-            # The history as it was committed: a replace ref in the clone can show a commit without what came before it.
             code, output = run_within(["git", "--no-replace-objects", "-C", str(self._repository), *args], GIT_LIMIT_SECONDS,
                                       environment)
         except (OSError, subprocess.TimeoutExpired):

@@ -28841,7 +28841,7 @@ class WhatsNewPanel {
     button.addEventListener("click", () => (this.isOpen() ? this.close() : this.open()));
     closeButton?.addEventListener("click", () => this.close({ focusButton: true }));
     backdrop?.addEventListener("click", () => this.close({ focusButton: true }));
-    viewButton?.addEventListener("click", () => this.showView(this.view === "list" ? "latest" : "list"));
+    viewButton?.addEventListener("click", () => this.showView(this.view === "latest" ? "list" : "latest"));
     body?.addEventListener("click", (event) => {
       const pressed = event.target.closest?.("button");
       if (pressed?.dataset.whatsNewDate) this.showUpdate(pressed.dataset.whatsNewDate);
@@ -28872,7 +28872,11 @@ class WhatsNewPanel {
   }
 
   async fetchFirst() {
-    this.first = await this.fetchNotes("/api/whats-new", WhatsNewPanel.validFirst);
+    const read = await this.fetchNotes("/api/whats-new", WhatsNewPanel.validFirst);
+    // The sign-in ended, and staff opened the panel to read: the page goes to the sign-in. Where it cannot leave yet it has
+    // said why, and the next press on the bell asks again. The read at the start, with the panel closed, takes nobody there.
+    if (this.isOpen()) await recoverFromAuthenticationResponse(read.answer, read.answer?.data);
+    this.first = read;
     this.latest = this.first.value?.latest || null;
     this.updates = this.first.value?.updates || [];
     this.syncDot();
@@ -29035,17 +29039,14 @@ class WhatsNewPanel {
     return true;
   }
 
-  // The control pressed is gone or renamed, so the focus goes to the top of the panel; back from an update to the list,
-  // to the line it was opened from.
+  // The control pressed is gone or renamed, so the focus goes to the top of the panel.
   showView(view, date = "") {
     const { body, closeButton } = this.nodes;
-    const from = this.view === "older" && view === "list" ? this.date : "";
     this.view = view;
     this.date = date;
     this.render();
-    const line = from ? [...body.querySelectorAll("[data-whats-new-date]")].find((node) => node.dataset.whatsNewDate === from) : null;
-    if (!line) body.scrollTop = 0;
-    (line || closeButton)?.focus();
+    body.scrollTop = 0;
+    closeButton?.focus();
   }
 
   showUpdate(date) {
@@ -29085,7 +29086,8 @@ class WhatsNewPanel {
       const { date, changes } = this.view === "older" ? this.updates.find((line) => line.date === this.date) : this.updates[0];
       heading = `Updated ${WhatsNewPanel.formatDate(date)}`;
       help = WhatsNewPanel.countText(changes);
-      if (read.status === "ready") content = read.value.places.map((place) => this.place(place));
+      // One box round the places, so that staff see they belong to one update (owner, INT-SQAG-202701020007).
+      if (read.status === "ready") content = [WhatsNewPanel.node("div", "whats-new-places", ...read.value.places.map((place) => this.place(place)))];
       else box = this.waitingNotice(read);
     }
     title.textContent = heading;
@@ -29097,10 +29099,10 @@ class WhatsNewPanel {
     body.replaceChildren(...content);
     // With one update there is no older one to go to.
     if (footer) footer.hidden = !ready || this.updates.length < 2;
-    const list = this.view === "list";
-    if (viewLabel) viewLabel.textContent = list ? "Back to the latest" : "Older updates";
-    if (backMark) backMark.toggleAttribute("hidden", !list);
-    if (forwardMark) forwardMark.toggleAttribute("hidden", list);
+    const latest = this.view === "latest";
+    if (viewLabel) viewLabel.textContent = latest ? "Older updates" : "Back to the latest";
+    if (backMark) backMark.toggleAttribute("hidden", latest);
+    if (forwardMark) forwardMark.toggleAttribute("hidden", !latest);
     if (ready) {
       this.writeSeen(this.updates[0].date);
       this.syncDot();

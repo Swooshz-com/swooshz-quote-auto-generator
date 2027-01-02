@@ -571,9 +571,20 @@ button {
   overflow-y: auto;
 }
 
+/* The places of one update stand in one box. */
+.whats-new-places {
+  margin: 12px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+}
+
 /* One place in the app: a fold with its icon, name and number of changes. "Check these first" stands out in amber. */
 .whats-new-place {
   border-bottom: 1px solid var(--line-subtle);
+}
+
+.whats-new-place:last-child {
+  border-bottom: 0;
 }
 
 .whats-new-place-heading {
@@ -594,6 +605,17 @@ button {
   font-size: 15px;
   font-weight: 700;
   text-align: left;
+}
+
+/* In the corners of the box a place's hover colour and focus ring follow its curve, inside its 1 px line. */
+.whats-new-place:first-child .whats-new-place-button {
+  border-top-left-radius: calc(var(--radius-md) - 1px);
+  border-top-right-radius: calc(var(--radius-md) - 1px);
+}
+
+.whats-new-place:last-child .whats-new-place-button[aria-expanded="false"] {
+  border-bottom-left-radius: calc(var(--radius-md) - 1px);
+  border-bottom-right-radius: calc(var(--radius-md) - 1px);
 }
 
 .whats-new-place-name {
@@ -3740,10 +3762,8 @@ h3 {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .dashboard-search-control,
-  .dashboard-sort-control,
-  .dashboard-date-control,
-  .dashboard-status-control {
+  /* On a phone each field is as wide as the card, From and To of a custom range too (owner, INT-SQAG-202701020008). */
+  .dashboard-list-toolbar .compact-control {
     width: 100%;
   }
 

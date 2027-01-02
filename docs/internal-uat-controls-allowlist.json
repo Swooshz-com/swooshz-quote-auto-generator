@@ -24,7 +24,7 @@
     },
     "document.createElement(\"button\") in webapp/static/app.js": {
       "count": 1,
-      "reason": "The one maker of the What's new panel's buttons: a place (class whats-new-place-button), a change with a note (whats-new-change-row) and an older update's line (whats-new-update, data-whats-new-date). SI-09 uses them; the bell, the X and Older updates have their own ids."
+      "reason": "The one maker of the What's new panel's buttons: a place (class whats-new-place-button), a change with a note (whats-new-change-row) and an older update's line (whats-new-update, data-whats-new-date). SI-09 uses them; the bell, the X and the button at the bottom (Older updates or Back to the latest) have their own ids."
     },
     "qtNode(\"button\") with no name in webapp/static/app.js": {
       "count": 8,
