@@ -31781,6 +31781,27 @@ class QuoteTemplatesSettings {
     this.el("qtZoomValue").textContent = `${Math.round(zoom * 100)}%`;
     this.el("qtZoomFit").hidden = Math.abs(zoom - this.fitZoom()) < 0.005;
     this.el("qtPanNote").hidden = zoom <= this.fitZoom() + 0.005;
+    this.placeLabels();
+  }
+
+  // The name label of a selected block, and of one with a problem, stands above its block. Where it would cover another
+  // block there it goes below, else inside its own block. The grey sentence at the end of the top section gives way too.
+  placeLabels() {
+    const blocks = [...document.querySelectorAll("#qtPaperWrap .qt-block")].map((node) => ({ node, box: node.getBoundingClientRect() }));
+    const covers = (box, own) => blocks.some(({ node, box: other }) => node !== own && box.left < other.right - 0.5 && other.left < box.right - 0.5
+      && box.top < other.bottom - 0.5 && other.top < box.bottom - 0.5);
+    blocks.filter(({ node }) => node.matches(".is-selected, .has-problem")).forEach(({ node, box }) => {
+      const label = node.querySelector(".qt-tag");
+      label.classList.remove("is-below", "is-inside");
+      const above = label.getBoundingClientRect();
+      const top = box.bottom + box.top - above.bottom; // as far below the block as it stands above it
+      if (!covers(above, node)) return;
+      label.classList.add(covers({ left: above.left, right: above.right, top, bottom: top + above.height }, node) ? "is-inside" : "is-below");
+    });
+    const sentence = document.querySelector("#qtPaperWrap .qt-header-end span");
+    if (!sentence) return;
+    sentence.hidden = false;
+    sentence.hidden = covers(sentence.getBoundingClientRect(), null);
   }
 
   stepZoom(delta) {

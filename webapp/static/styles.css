@@ -9910,6 +9910,8 @@ body.privacy-page {
 .qt-scope .qt-block.has-problem { background: var(--red-soft); outline: calc(2px / var(--qt-z)) solid var(--red); }
 .qt-tag { position: absolute; bottom: 100%; left: calc(-2px / var(--qt-z)); z-index: 4; display: none; margin-bottom: calc(4px / var(--qt-z)); padding: calc(2px / var(--qt-z)) calc(8px / var(--qt-z)); border-radius: calc(var(--radius-sm) / var(--qt-z)); background: var(--ink-secondary); color: var(--on-color); font-family: Inter, 'Inter Fallback', sans-serif; font-size: calc(12px / var(--qt-z)); font-weight: 750; line-height: 1.3; white-space: nowrap; pointer-events: none; }
 .qt-block:hover .qt-tag, .qt-block:focus-visible .qt-tag, .qt-block.is-selected .qt-tag, .qt-block.has-problem .qt-tag { display: block; }
+.qt-tag.is-below { top: 100%; bottom: auto; margin: calc(4px / var(--qt-z)) 0 0; }
+.qt-tag.is-inside { top: 0; right: 0; bottom: auto; left: auto; margin: 0; }
 .qt-block.is-selected .qt-tag { background: var(--blue); }
 .qt-block.has-problem .qt-tag { background: var(--red); }
 .qt-handle { position: absolute; top: 50%; right: calc(-7px / var(--qt-z)); z-index: 5; width: calc(12px / var(--qt-z)); height: calc(28px / var(--qt-z)); border: calc(2px / var(--qt-z)) solid var(--blue); border-radius: calc(var(--radius-sm) / var(--qt-z)); background: var(--paper); cursor: ew-resize; transform: translateY(-50%); }

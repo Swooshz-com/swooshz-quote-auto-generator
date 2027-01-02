@@ -266,6 +266,45 @@ try {
   assert.match(await page.locator("#qtSide .qt-help").first().innerText(), /^Drag it on the page, or use the arrow keys\./);
   await discard(page);
 
+  step("a block on the last row of the top section stays readable: the label of the block below it and the grey sentence step aside");
+  await page.getByRole("button", { name: "Make a copy", exact: true }).click();
+  await page.locator("#qtEditorView").waitFor({ state: "visible" });
+  // The blocks that the shown label of a block, and the grey sentence, cover on the screen.
+  const covered = () => page.evaluate(() => {
+    const blocks = [...document.querySelectorAll("#qtPaperWrap .qt-block")];
+    const over = (node, own) => { const a = node.getBoundingClientRect(); return a.width ? blocks.filter((block) => {
+      const b = block.getBoundingClientRect();
+      return block !== own && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+    }).map((block) => block.querySelector(".qt-tag").textContent) : null; };
+    const labels = blocks.filter((block) => block.matches(".is-selected, .has-problem")).map((block) => block.querySelector(".qt-tag"));
+    return { labels: labels.map((label) => [label.textContent, getComputedStyle(label).backgroundColor, over(label, label.parentElement)]), sentence: over(document.querySelector(".qt-header-end span"), null) };
+  });
+  const BLUE = "rgb(37, 99, 235)";
+  const itemTable = page.locator('#qtPaperWrap [data-block-type="item_table"]');
+  const titleBlock = page.getByRole("button", { name: /^Project title, columns/ });
+  assert.deepEqual(await covered(), { labels: [], sentence: [] }, "with that row free the sentence shows");
+  await titleBlock.click();
+  await page.keyboard.press("ArrowDown");
+  await itemTable.click();
+  assert.deepEqual(await covered(), { labels: [["Item table", BLUE, []]], sentence: null }, "with the title on that row");
+  await page.locator("#qtZoomFit").click();
+  for (let i = 0; i < 12; i += 1) {
+    assert.deepEqual(await covered(), { labels: [["Item table", BLUE, []]], sentence: null }, `at ${await page.locator("#qtZoomValue").innerText()}`);
+    await page.locator("#qtZoomIn").click();
+  }
+  // A block with a problem carries its red label whether it is selected or not.
+  await page.locator("#qtSide").getByRole("button", { name: "Done, show page style" }).click();
+  await page.getByRole("button", { name: "Select column C" }).click();
+  await page.locator("#qtSide").getByLabel("Width", { exact: true }).fill("10");
+  await page.locator("#qtSide").getByLabel("Width", { exact: true }).press("Tab");
+  const red = await covered();
+  assert.deepEqual([red.labels.map(([name, , over]) => [name, over]), red.sentence], [[["Item table", []]], null], "the red label");
+  assert.notEqual(red.labels[0][1], BLUE);
+  await titleBlock.click();
+  await page.keyboard.press("ArrowUp");
+  assert.deepEqual((await covered()).sentence, [], "the sentence is back once the row is free");
+  await discard(page);
+
   step("copy Standard, move Terms above Totals, add and rename a column, change the heading colour");
   await page.getByRole("button", { name: "Make a copy", exact: true }).click();
   await page.locator("#qtEditorView").waitFor({ state: "visible" });
