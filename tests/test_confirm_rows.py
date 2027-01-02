@@ -101,6 +101,51 @@ class ConfirmRowsTest(unittest.TestCase):
                 read = server.lines({"quoteBasisSections": [{"id": "floors", "title": "Floors", "lines": [saved]}]})
                 self.assertEqual(([[each["tag"], each["text"]] for each in read], sum(map(server.line_is_undecided, read))), (wanted["shown"], wanted["waits"]))
 
+    def pressed(self, lines, rows=(), beside=()):
+        """Each line after X and after the tick, each on the line's own button and on its block's: (line, press, what is left)."""
+        presses = [{"line": line, "tag": tag, "block": block, "rows": list(rows), "beside": list(beside)} for line in lines for tag in ("Exclude", "Include") for block in (False, True)]
+        return [(press["line"], press["tag"], result) for press, result in zip(presses, self.page(presses=presses)["presses"], strict=True)]
+
+    def test_x_and_the_tick_decide_a_line_whose_words_start_with_a_tag(self):
+        """A tag in the words decides what is shown and billed, so a press takes it off (#334 row 93), and the whole quote is saved: the
+        smaller save sends no words, and the line would be back as it was after a reload."""
+        plain = ("Include: rubber mat", "Exclude: rubber mat", "Confirm: rubber mat", "Note: rubber mat", "include : rubber mat", "Include: Confirm: rubber mat")
+        sized = ("Include: 12 sqm rubber mat", "12 sqm Include: rubber mat", "Include: 12 sqm Exclude: rubber mat")
+        for line, tag, after in self.pressed([{"id": "row-1", "tag": own, "text": words} for words in plain + sized for own in ("Include", "Exclude", "Confirm")]):
+            with self.subTest(line=line, press=tag):
+                wanted = {"tag": tag, "text": "rubber mat", **({"quantity": 12, "unit": "sqm"} if line["text"] in sized else {})}
+                self.assertEqual([{key: shown.get(key) for key in wanted} for shown in after["shown"]], [wanted])
+                self.assertEqual(after["kept"], [{"quoteGenerated": False}])
+                # As the server reads the saved line.
+                [read] = webapp.BASIS_CONFIRMATION.lines({"quoteBasisSections": [{"id": "floors", "title": "Floors", "lines": [after["stored"]]}]})
+                self.assertEqual({key: str(read.get(key)) for key in wanted}, {key: str(value) for key, value in wanted.items()})
+
+    def test_a_block_press_reaches_a_line_whose_size_is_in_its_words(self):
+        mat = {"id": "row-1", "tag": "Exclude", "text": "12 sqm Include: rubber mat", "pricing_keyword": ITEM["id"]}
+        for _line, tag, after in self.pressed([mat], [priced("row-1", words="rubber mat", quantity=12, unit="sqm")]):
+            with self.subTest(press=tag):
+                self.assertEqual([(line["tag"], line["text"], line["quantity"]) for line in after["shown"]], [(tag, "rubber mat", 12)])
+
+    def test_a_block_press_passes_over_a_booth_size_the_block_does_not_show(self):
+        booth = {"id": "row-2", "tag": "Include", "text": "Include: Booth size: 6m x 3m"}
+        for _line, tag, after in self.pressed([{"id": "row-1", "tag": "Confirm", "text": "Include: rubber mat"}], beside=[booth]):
+            with self.subTest(press=tag):
+                self.assertEqual((after["stored"]["tag"], after["beside"]), (tag, [booth]))
+
+    def test_a_press_keeps_every_word_of_a_line_that_reads_as_two(self):
+        for line, tag, after in self.pressed([{"id": "row-1", "tag": "Exclude", "text": "Include: rubber mat; Note: laid by the client"}]):
+            with self.subTest(press=tag):
+                self.assertEqual(after["stored"]["text"], line["text"])
+
+    def test_a_press_changes_only_the_tag_of_a_line_whose_words_start_with_none(self):
+        words = ("rubber mat", "12 sqm rubber mat", "Included: 2 chairs", "Include the side panel", "Extra large counter", "Counter, include: 2 shelves", "TV (note: by client)",
+                 "Opening hours 9:00 to 18:00", "White door; Note:", "Custom made: arch", "Size: 3m x 2m", "Note 2 keys")
+        lines = [{"id": "row-1", "tag": own, "text": text, **size} for text in words for own in ("Include", "Exclude", "Confirm") for size in ({}, {"quantity": 2, "unit": "nos"})]
+        for line, tag, after in self.pressed(lines):
+            with self.subTest(line=line, press=tag):
+                self.assertEqual(after["stored"], line if line["tag"] == tag else {**line, "tag": tag, "custom_confirmed": False})
+                self.assertEqual(after["kept"], [] if line["tag"] == tag else [{"quoteGenerated": False, "lineDecisions": ["row-1"]}])
+
     def test_a_row_of_an_older_quote_that_names_no_line_still_counts_as_its_lines(self):
         old = {key: value for key, value in row("").items() if key != "source_basis_line_id"}
         result = self.page(confirms=[{"lines": [line("row-1")], "now": [line("row-1")], "rows": [old]}])["confirms"][0]

@@ -1,4 +1,4 @@
-// Runs the rows a Confirm sends, the row Re leaves behind, what the page says when a quote is not saved, and the size of a
+// Runs the rows a Confirm sends, the row Re leaves behind, what X and the tick do to a line, what the page says when a quote is not saved, and the size of a
 // whole Confirm, on quotes read from stdin (#445), for tests/test_confirm_rows.py and tests/test_long_quotes.py. Every page
 // function and constant the roots use is taken from app.js unchanged; only what the page reads from its own screen (tax,
 // currency, exchange rate, the selected reference) is given here. Made-up quotes only.
@@ -47,7 +47,7 @@ const given = {
   renderOutputValidationMessages: "() => {}",
   setResultStatus: "() => {}",
   syncControlStates: "() => {}",
-  keepQuoteChange: "() => {}",
+  keepQuoteChange: "(change) => kept.push(change)",
   invalidateBasisChatAuthority: "() => {}",
   setDownloadFiles: "() => {}",
   clearPricingReviewMessages: "() => {}",
@@ -70,7 +70,7 @@ const given = {
   }`,
 };
 Object.entries(given).forEach(([name, body]) => vm.runInContext(`var ${name} = ${body};`, page));
-vm.runInContext("var state = { outputRows: [], lineItems: [] }, basisPricingIndex = null, browserRecoveryEpoch = 1, quoteSessionDraftSavePromise = null, serverSays = 'given', dialogs = [], DEFAULT_TAX_RATE = 0.09;", page);
+vm.runInContext("var state = { outputRows: [], lineItems: [] }, basisPricingIndex = null, browserRecoveryEpoch = 1, quoteSessionDraftSavePromise = null, serverSays = 'given', dialogs = [], kept = [], DEFAULT_TAX_RATE = 0.09;", page);
 const loaded = new Set([...Object.keys(given), "DEFAULT_TAX_RATE"]);
 function load(name) {
   const body = functions.get(name) || constants.get(name) || classes.get(name);
@@ -81,7 +81,7 @@ function load(name) {
 }
 ["HeldOutput", "outputRowsToLineItems", "normalizeLineItem", "revisedQuoteRowForApply", "copiedCatalogueMatches", "QuoteSaveConflict", "buildLineItemNormalizePayload", "captureOriginalAnalysisSnapshot",
   "settlePricingSelection", "resetPricesNotGiven", "transitionGenerationContext", "basisGroupsAsShown", "copiedAnalysis", "copiedQuotePricingRow", "forgetConfirmedCopiedMatches",
-  "resetOutputDraft", "resetQuoteBasisToOriginal", "outputRowsAlignedToBasis", "effectiveOutputUnitPrice", "applyBasisTag",
+  "resetOutputDraft", "resetQuoteBasisToOriginal", "outputRowsAlignedToBasis", "effectiveOutputUnitPrice", "retagBasisLine", "retagBasisSectionConfirmLines",
   "renderQuoteBasisMessage", "basisOutputLineCount", "includedBasisOutputRows", "unresolvedConfirmLines"].forEach(load);
 vm.runInContext(`
   const say = (row) => ({ id: row.source_basis_line_id, quantity: row.quantity, unit: row.unit, price: row.pricing_authority?.variant || "", words: row.description });
@@ -184,6 +184,14 @@ vm.runInContext(`
     },
     resetBasis: () => resetQuoteBasisToOriginal(),
   };
+  // One line and a press of its own button, or of its block's as the card shows it: the line then kept, as shown, and how it is saved.
+  result.presses = (input.presses || []).map(({ line, beside = [], tag, block, rows = [] }) => {
+    open({ lineItems: rows, originalOutputRows: [], quoteBasisSections: [{ id: "floors", title: "Floors", lines: [line, ...beside] }] });
+    kept.length = 0;
+    if (block) retagBasisSectionConfirmLines("floors", tag, basisGroupsAsShown(normalizeQuoteBasisSections(state.quoteBasisSections)).find(({ sections }) => sections.length).group);
+    else retagBasisLine("floors", 0, tag);
+    return { stored: state.quoteBasisSections[0].lines[0], beside: state.quoteBasisSections[0].lines.slice(1), shown: normalizeQuoteBasisSections(state.quoteBasisSections)[0].lines, kept: [...kept] };
+  });
   // The Quote Basis group of each line after the steps, on a quote and on its copy.
   result.copies = (async () => {
     const found = [];
