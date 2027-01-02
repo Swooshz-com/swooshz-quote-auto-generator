@@ -33372,7 +33372,7 @@ def leaves_its_count_open(words: str, catalog: dict[str, dict[str, str]]) -> boo
         again = WORDS_SIZE_RE.match(behind[goes_on.end():])
         return bool(again) and not ONE_OF_SEVERAL_RE.search(behind) and len({spelt.casefold().rstrip("s.") for spelt in (unit, again["unit"])}) == 1
     called = re.split(rf"{PHRASE_MARK}|[/&+]|{RELATIONS.pattern}", behind, maxsplit=1, flags=re.IGNORECASE)[0]
-    of_pieces = count > 1 and re.match(r"(?:pc|piece)", unit, re.IGNORECASE) and re.search(r"\bset\b(?!-)", called, re.IGNORECASE)
+    of_pieces = count > 1 and re.match(r"(?:pc|piece)", unit, re.IGNORECASE) and re.search(r"\bset\b", called, re.IGNORECASE)
     return bool(of_pieces) and only_says_what_a_thing_is_like(called[of_pieces.end():])
 
 
