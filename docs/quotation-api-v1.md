@@ -604,7 +604,10 @@ set and sets (sets); lot and lots (lot); each and ea (each); m length and m run 
 between the count and the unit. A line that starts with sqm, sq m, m2, nos, no, lot, set, sets, m, m length or
 m run and no count, such as "Set of chairs", 28, is counted in it: 28 sets. After a count, plain metres are not
 read, as "28 m lit arch" may be a length, nor is "28nos", nor a unit anywhere else: "Lit arch - 28 nos", 28, has
-no unit, so the export stops.
+no unit, so the export stops. Where the analysis gives a line no quantity at all, the count its words start with is the
+quantity, also joined to its unit ("28nos cork arch") or as a phrase of its own right behind a name in brackets or behind only the
+colour, shape or size there ("[ Lit arch ] - white, 28 nos"); any other number in the words, such as the 28 of "28 m lit arch", is not
+read, and as no one can be asked, such a line has the size the analysis predicts when asked again, or else 1.
 
 A listed item counted in another unit than the price list's, such as 5 nos of an item sold by the sqm, is no match: the
 line keeps its own size and is priced later. Before this, the quote stopped.
