@@ -244,7 +244,7 @@ mark; `Controls` names the ids or attributes of the controls the line uses.
 | Line | Do | Expect | Who | Width | Eye | Controls |
 | --- | --- | --- | --- | --- | --- | --- |
 | UP-01 | New Quote. | Upload opens empty, with Quote Pricing Reference, currency, exchange rate and tax beside the upload box (below it on a phone). The rail shows Upload, Quote Basis, Customer, Quote Company and Output; the later steps are locked and say "Add reference files before opening this step." on hover. | B | DM | | `#newQuoteButton`, `button[data-side-panel="images"]`, `#customerDetailsButton`, `#quoteCompanyButton`, `#quoteBasisButton`, `#outputButton` |
-| UP-02 | Choose Files with a JPG, a PNG, a WebP and a PDF. When the page takes 3D files, also a `.blend`. | A status says they were added; each is listed with a remove button. | B | DM | | `#imageInput`, `#fileList` |
+| UP-02 | Choose Files with a JPG, a PNG, a WebP and a PDF. When the page takes 3D files, also a `.blend`. | A status says they were added; each is listed with a remove button. Once the quote is saved (Next on a new one), each has a large tick for 2 seconds and then a small one. | B | DM | | `#imageInput`, `#fileList` |
 | UP-03 | Drag and drop two images onto the drop area. | Both are added. | B | D | | `#imageInput` |
 | UP-04 | Remove one file. | It leaves the list; the others stay. | B | DM | | `[data-remove-image]` |
 | UP-05 | Add a 12 MP photo and three photos between 6 and 16 MiB. | All accepted. | B | D | | `#imageInput` |

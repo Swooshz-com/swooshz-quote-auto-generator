@@ -377,10 +377,10 @@ async function again(checks) {
     [33, "dashboard"], "a change that was not saved before the sign-in ended is lost");
 }
 
-// The Upload step's files: name by name whether a picture is drawn, and whether any is called unavailable.
+// The Upload step's files: name by name whether a picture is drawn, and whether any is called unavailable or missing.
 const pictures = (page) => page.evaluate(() => ({
   drawn: [...document.querySelectorAll("#fileList .file-item")].map((item) => Boolean(item.querySelector("img.file-thumb"))),
-  unavailable: elements.fileList.textContent.includes("unavailable"),
+  unavailable: /unavailable|Not uploaded/.test(elements.fileList.textContent),
 }));
 const drawn = (page, count) => page.waitForFunction((count) => document.querySelectorAll("#fileList img.file-thumb").length === count, count, { timeout: 15000 }).catch(() => {});
 const unsaved = (page) => page.evaluate(() => [draftFileContents.listIsOwed(), quoteHasUnsentChange(), currentQuoteSessionIsRestoredFromDashboard() && restoredQuoteSessionHasChanged()]);
@@ -840,7 +840,7 @@ async function currency(checks) {
 async function watchUnavailable(page) {
   await page.evaluate(() => {
     window.everUnavailable = false;
-    new MutationObserver(() => { if (elements.fileList.textContent.includes("unavailable")) window.everUnavailable = true; }).observe(elements.fileList, { childList: true, subtree: true });
+    new MutationObserver(() => { if (/unavailable|Not uploaded/.test(elements.fileList.textContent)) window.everUnavailable = true; }).observe(elements.fileList, { childList: true, subtree: true });
   });
   return () => page.evaluate(() => window.everUnavailable);
 }

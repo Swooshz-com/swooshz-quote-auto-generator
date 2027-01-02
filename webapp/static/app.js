@@ -1090,6 +1090,7 @@ function ensureClientQuoteSessionId() {
   if (existingSessionId) return existingSessionId;
   transitionGenerationContext(newClientQuoteSessionId(), "");
   state.pricingDraftVersion = "create";
+  filesWaiting.takeId(state.quoteSessionId);
   saveSessionState();
   return state.quoteSessionId;
 }
@@ -1783,8 +1784,8 @@ function currentGenerator() {
 
 function updateGeneratorCopy() {
   const generator = currentGenerator();
-  const atImageLimit = state.images.length >= MAX_REFERENCE_IMAGES;
-  if (state.activeSidePanel === "images") elements.sideDrawerSubtitle.textContent = generator.intakeSubtitle;
+  const atImageLimit = !takesReferenceFiles();
+  if (state.activeSidePanel === "images" && !state.quoteViewOnly) elements.sideDrawerSubtitle.textContent = generator.intakeSubtitle;
   elements.dropTitle.textContent = atImageLimit
     ? "Maximum reference files added"
     : state.images.length ? "Add more reference files" : generator.dropTitle;
@@ -2844,6 +2845,11 @@ function imageCapacity(existingImages = state.images) {
   return Math.max(0, MAX_REFERENCE_IMAGES - existingImages.length);
 }
 
+// Upload has room for a new file, or a missing one whose place the same file takes again.
+function takesReferenceFiles() {
+  return imageCapacity() > 0 || draftFileContents.lost().length > 0;
+}
+
 // The line under the upload box: what was said last, and that a file is being read for as long as one is. The reads are
 // counted here because state.browserRecoveryFileOperations counts a logo too.
 const uploadLine = { reads: 0, said: "" };
@@ -2924,7 +2930,7 @@ async function readImagesFromFiles(files) {
     if (chosen.length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
     return;
   }
-  if (!imageCapacity()) {
+  if (!takesReferenceFiles()) {
     refuseReferenceFiles(`Maximum ${MAX_REFERENCE_IMAGES} reference files reached. Remove one before adding more.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
@@ -2932,32 +2938,38 @@ async function readImagesFromFiles(files) {
   const usable = withinSize.filter((file) => !isSecondDesign(file, withinSize));
   const toRead = usable.slice(0, MAX_REFERENCE_IMAGES);
   const tooLarge = referenceFiles.filter(referenceFileIsTooLarge);
-  const add = () => addReferenceFiles(toRead, {
+  const add = (take) => addReferenceFiles(toRead, take, {
     tooLarge: tooLarge.filter((file) => !designFileType(file)).length,
     tooLargeDesign: tooLarge.filter(designFileType).length,
     secondDesign: withinSize.length - usable.length,
     tooMany: usable.length - toRead.length,
     wrongType: chosen.length > referenceFiles.length,
   });
-  return toRead.length ? withReferenceFileRead(add) : add();
+  return toRead.length ? withReferenceFileRead(() => filesWaiting.during(toRead, add)) : add(() => []);
 }
 
-// Reads these files and adds those the quote has room for. leftOut: what of the same choice is not read at all. Returns
-// whether a file was added.
-async function addReferenceFiles(files, leftOut) {
+// Reads these files and adds those the quote has room for. take: which of them staff still want once all is read
+// (filesWaiting). leftOut: what of the same choice is not read at all. Returns whether a file was added.
+async function addReferenceFiles(files, take, leftOut) {
   // One that cannot be read is left out alone.
   const read = await Promise.all(files.map((file) => referenceFileEntry(file).catch(() => null)));
-  const images = read.filter(Boolean);
+  const whole = read.filter(Boolean);
   // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
-  const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
+  const pdfPages = whole.some(isPdfReference) ? await referencePdfPages([...state.images, ...whole]) : new Map();
   // Nothing is waited for from here on: other files may have been added during the reads, so the free places count now.
-  const { unique: notListed, duplicateCount } = uniqueImageEntries(images);
+  const stillWanted = take();
+  const wanted = read.filter((_image, index) => stillWanted[index]);
+  const images = wanted.filter(Boolean);
+  // A missing file chosen again takes its own place: it is no new file, and never one too many.
+  const back = draftFileContents.placesOf(images);
+  const listed = state.images.map((image) => back.get(image) || image);
+  const { unique: notListed, duplicateCount } = uniqueImageEntries(images.filter((image) => !listed.includes(image)), listed);
   const theDesign = [...state.images, ...notListed].find(isDesignReference);
   const unique = notListed.filter((image) => image === theDesign || !isDesignReference(image));
   const secondDesign = leftOut.secondDesign + notListed.length - unique.length;
   const added = unique.slice(0, imageCapacity());
   const overflowCount = unique.length - added.length + leftOut.tooMany;
-  const unreadable = read.length - images.length;
+  const unreadable = wanted.length - images.length;
   const unreadableMessage = "The selected file could not be securely verified. Please try adding it again.";
   if (unreadable) unreadFileMessage = withErrorCode(unreadableMessage, "FILE_UNREADABLE");
   const duplicateMessage = duplicateCount ? ` ${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
@@ -2970,32 +2982,36 @@ async function addReferenceFiles(files, leftOut) {
     + refused(unreadable, unreadableMessage, counted) + (leftOut.wrongType ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "");
   const leftOutCode = leftOut.wrongType ? "UNSUPPORTED_MEDIA" : unreadable ? "FILE_UNREADABLE" : "UPLOAD_LIMIT_EXCEEDED";
   if (!images.length) {
-    refuseReferenceFiles(leftOutMessage(false).trim(), leftOutCode);
+    // Nothing is said of files staff removed while they waited.
+    if (leftOutMessage(false)) refuseReferenceFiles(leftOutMessage(false).trim(), leftOutCode);
     return;
   }
   const sayLeftOut = () => {
     if (leftOutMessage(true)) showFileRefusal(leftOutMessage(true).trim(), leftOutCode);
   };
-  if (!added.length) {
+  if (!added.length && !back.size) {
     sayLeftOut();
     sayUploadResult(`${duplicateMessage}${leftOutMessage(true)}`.trim());
     return;
   }
-  const nextImages = [...state.images, ...added];
+  const nextImages = [...listed, ...added];
   if (nextImages.reduce((total, image) => total + (Number(image.size) || 0), 0) > MAX_REFERENCE_TOTAL_MIB * 1024 * 1024) {
     refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  if (added.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
+  if ([...added, ...back.values()].some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
     refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  state.images = nextImages;
+  back.forEach((image, place) => Object.assign(place, image));
+  state.images = [...state.images, ...added];
+  uploadCards.noteChosen([...back.keys(), ...added]);
   renderFiles();
   if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
   const generator = currentGenerator();
   sayLeftOut();
-  sayUploadResult(`${added.length} new ${generator.imageNoun}${added.length === 1 ? "" : "s"} added.${duplicateMessage}${leftOutMessage(true)}`);
+  const count = added.length + back.size;
+  sayUploadResult(`${count} new ${generator.imageNoun}${count === 1 ? "" : "s"} added.${duplicateMessage}${leftOutMessage(true)}`);
   keepQuoteChange();
   return true;
 }
@@ -4835,34 +4851,183 @@ function applyDefaultQuoteDate() {
 }
 
 function renderFiles() {
-  elements.imageIntake.classList.toggle("has-images", Boolean(state.images.length));
-  updateGeneratorCopy();
-  if (elements.imageInput) elements.imageInput.disabled = state.images.length >= MAX_REFERENCE_IMAGES;
-  if (!state.images.length) {
-    elements.fileList.innerHTML = "";
-    return;
-  }
-  elements.fileList.innerHTML = state.images
+  const focused = uploadCards.focusedFile();
+  const files = [...state.images, ...filesWaiting.here()];
+  elements.imageIntake.classList.toggle("has-images", Boolean(files.length));
+  elements.fileList.innerHTML = files
     .map((image, index) => {
       const thumb = isPdfReference(image) || isDesignReference(image)
         ? `<span class="file-thumb file-thumb-file" aria-hidden="true">${referenceFileTypeLabel(image)}</span>`
         : referenceFileHasPayload(image)
           ? `<img class="file-thumb" src="${escapeHtml(image.data_url)}" alt="">`
           : `<span class="file-thumb file-thumb-file" aria-hidden="true">IMG</span>`;
-      const payloadNotice = referenceFileIsHere(image) || draftFileContents.picturesAreComing() ? "" : " - file unavailable";
       return `
         <div class="file-item">
-          ${thumb}
+          <div class="file-picture">${thumb}<div class="file-mark" aria-hidden="true"></div></div>
           <div>
             <strong>${escapeHtml(image.name)}</strong>
-            <span>${escapeHtml(referenceFileTypeLabel(image))} - ${formatBytes(image.size)}${payloadNotice}</span>
+            <span></span>
+            <div class="sr-only"></div>
           </div>
           <button class="file-remove" type="button" data-remove-image="${index}" aria-label="Remove ${escapeHtml(image.name)}">x</button>
         </div>
       `;
     })
     .join("");
+  uploadCards.drew(files, focused);
 }
+
+// The mark on each file card of Upload (#429): saved with the quote, missing, or none. It is set on the cards that are there,
+// so a save or an answer of the server never draws the pictures again.
+class UploadCards {
+  static JUST_SAVED_MS = 2000;
+  static ICONS = { saved: "M5 12.5l4.5 4.5L19 7.5", missing: "M7 7l10 10M17 7L7 17" };
+  // The file of each card, in their order.
+  drawn = [];
+  // Files staff chose on this page that they have not seen saved yet, and those whose large tick is showing.
+  chosen = new WeakSet();
+  justSaved = new WeakSet();
+
+  noteChosen(files) {
+    files.forEach((file) => this.chosen.add(file));
+  }
+
+  // The file whose Remove button has the keyboard. By the file, not its place: others may be gone when the list is drawn again.
+  focusedFile() {
+    return this.drawn[this.removeButtons().indexOf(document.activeElement)];
+  }
+
+  removeButtons() {
+    return [...elements.fileList.querySelectorAll(".file-remove")];
+  }
+
+  drew(files, focused) {
+    this.drawn = [...files];
+    this.mark();
+    // One that waited is another object once the quote has it.
+    const isFocused = (file) => file === focused || (focused?.sessionId !== undefined && file.name === focused.name && file.size === focused.size);
+    this.removeButtons()[this.drawn.findIndex(isFocused)]?.focus({ preventScroll: true });
+  }
+
+  // The large ticks show once, for files chosen here, from when staff see them saved. A quote that opens again has small ones.
+  showLargeTicks(standings) {
+    if (state.activeAppView !== "quote" || state.activeSidePanel !== "images") return;
+    const files = this.drawn.filter((file, index) => standings[index] === "saved" && this.chosen.has(file));
+    if (!files.length) return;
+    files.forEach((file) => {
+      this.chosen.delete(file);
+      this.justSaved.add(file);
+    });
+    window.setTimeout(() => {
+      files.forEach((file) => this.justSaved.delete(file));
+      this.mark();
+    }, UploadCards.JUST_SAVED_MS);
+  }
+
+  mark() {
+    updateGeneratorCopy();
+    if (elements.imageInput) elements.imageInput.disabled = !takesReferenceFiles();
+    const waits = (file) => filesWaiting.files.includes(file);
+    const standings = this.drawn.map((file) => (waits(file) ? (file.lost ? "missing" : "") : draftFileContents.standingOf(file)));
+    this.showLargeTicks(standings);
+    [...elements.fileList.children].forEach((card, index) => {
+      const file = this.drawn[index];
+      const standing = standings[index];
+      const mark = card.querySelector(".file-mark");
+      if (mark.dataset.standing !== standing) {
+        mark.dataset.standing = standing;
+        mark.innerHTML = standing ? `<div class="file-mark-disc"><svg viewBox="0 0 24 24"><path d="${UploadCards.ICONS[standing]}"/></svg></div>` : "";
+        card.querySelector(".sr-only").textContent = standing === "saved" ? "Saved with the quote." : "";
+      }
+      mark.classList.toggle("is-small", standing === "saved" && !this.justSaved.has(file));
+      card.classList.toggle("is-missing", standing === "missing");
+      const unread = waits(file) || referenceFileIsHere(file) || draftFileContents.picturesAreComing() ? "" : " - file unavailable";
+      const words = standing === "missing" ? "Not uploaded. Add it again." : `${referenceFileTypeLabel(file)} - ${formatBytes(file.size)}${unread}`;
+      const line = card.querySelector("strong + span");
+      if (line.textContent !== words) line.textContent = words;
+    });
+  }
+}
+
+const uploadCards = new UploadCards();
+
+// The files of a choice with a PDF, until the quote has them (#429). Their pages count with those of the quote's own PDFs,
+// which may still be on their way, so each has its card on Upload at once. They are kept with the tab's browser copy: one
+// whose read a refresh ended is lost, and its card says so until staff choose it again or remove it.
+class FilesWaiting {
+  // { name, type, size, sessionId, lost, choice }, of every quote: another one opened meanwhile changes nothing here.
+  files = [];
+
+  // None on a quote that may only be read: staff cannot add them there.
+  here() {
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    return state.quoteViewOnly ? [] : this.files.filter((file) => file.sessionId === sessionId);
+  }
+
+  show() {
+    renderFiles();
+    saveSessionState();
+  }
+
+  // The red cards of the open quote that these files answer.
+  lostOf(files) {
+    return this.here().filter((file) => file.lost && files.some(({ name, size }) => name === file.name && size === file.size));
+  }
+
+  // Shows these chosen files while add reads and adds them. add gets a call that ends their wait: it says which of them
+  // staff did not remove meanwhile. With none left nothing waits for the read any more.
+  async during(chosen, add) {
+    const again = this.lostOf(chosen);
+    const choice = {};
+    const removed = new Promise((resolve) => { choice.end = resolve; });
+    const waiting = chosen.some(isPdfReference) ? chosen.map(({ name, type, size }) => (
+      { name, type: referenceFileType({ name, type }), size, sessionId: safeQuoteSessionId(state.quoteSessionId || ""), lost: false, choice })) : [];
+    const take = () => {
+      const kept = chosen.map((_file, index) => !waiting.length || this.files.includes(waiting[index]));
+      this.files = this.files.filter((file) => !waiting.includes(file));
+      return kept;
+    };
+    if (again.length || waiting.length) {
+      this.files = [...this.files.filter((file) => !again.includes(file)), ...waiting];
+      this.show();
+    }
+    try {
+      return await Promise.race([add(take), removed]);
+    } finally {
+      // Files that were not added leave no card.
+      take();
+      if (uploadCards.drawn.some((file) => waiting.includes(file))) this.show();
+    }
+  }
+
+  drop(isDropped) {
+    const dropped = this.files.filter(isDropped);
+    this.files = this.files.filter((file) => !dropped.includes(file));
+    dropped.forEach(({ choice }) => { if (choice && !this.files.some((file) => file.choice === choice)) choice.end(); });
+  }
+
+  remove(file) {
+    this.drop((one) => one === file);
+    this.show();
+  }
+
+  // A new quote gets its id with its first save.
+  takeId(sessionId) {
+    this.files.forEach((file) => { file.sessionId ||= sessionId; });
+  }
+
+  forCopy() {
+    return this.files.map(({ name, type, size, sessionId }) => ({ name, type, size, sessionId }));
+  }
+
+  restore({ filesWaiting: files }) {
+    const named = (Array.isArray(files) ? files : []).filter((file) => isPlainObject(file) && typeof file.name === "string" && file.name);
+    this.files = named.map(({ name, type, size, sessionId }) => (
+      { name, type: String(type || ""), size: Number(size) || 0, sessionId: safeQuoteSessionId(sessionId || ""), lost: true }));
+  }
+}
+
+const filesWaiting = new FilesWaiting();
 
 function normalizeLineItem(item = {}) {
   item = typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item;
@@ -5876,10 +6041,17 @@ class BrowserTabRecovery {
   }
 }
 
+// A file chosen for the copy's quote was not added yet (FilesWaiting), so the quote opens next with its card. The quote itself
+// lacks nothing by it: it still counts as saved, no other tab is said to hold changes, and its copy goes when it is idle.
+function recoveryCopyMissesFile(record) {
+  const sessionId = safeQuoteSessionId(record.quoteSessionId || "");
+  return Array.isArray(record.filesWaiting) && record.filesWaiting.some((file) => isPlainObject(file) && safeQuoteSessionId(file.sessionId || "") === sessionId);
+}
+
 // The copy of a new quote that was never saved, with work in it: nothing but this browser has it, and New Quote brings it back.
 function newQuoteCopyHasWork(record) {
   return record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true && record.activeAppView !== "dashboard"
-    && !record.quoteSessionDraftSaveStarted && newQuoteHasWork(record.images, record.quoteDetails?.project?.known_details);
+    && !record.quoteSessionDraftSaveStarted && (newQuoteHasWork(record.images, record.quoteDetails?.project?.known_details) || recoveryCopyMissesFile(record));
 }
 
 // A quote record of this sign-in with work the server lacks: refused, an answer still to come or to apply, a new quote
@@ -5911,11 +6083,15 @@ function recoveryRecordHasUnsavedDraft(record, tabId) {
   }
 }
 
+// A copy of a saved quote that was open in its tab.
+function isOpenSavedQuoteCopy(record) {
+  return record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true
+    && record.quoteSessionDraftSaveStarted === true && record.activeAppView !== "dashboard" && Boolean(safeQuoteSessionId(record.quoteSessionId || ""));
+}
+
 // A copy of a saved quote with work the server lacks, as far as the copy itself tells: Modify quote brings it back.
 function savedQuoteCopyIsUnsaved(record, tabId) {
-  return recoveryRecordIsHeld(record) || (record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true
-    && record.quoteSessionDraftSaveStarted === true && record.activeAppView !== "dashboard"
-    && Boolean(safeQuoteSessionId(record.quoteSessionId || "")) && recoveryRecordHasUnsavedDraft(record, tabId));
+  return recoveryRecordIsHeld(record) || (isOpenSavedQuoteCopy(record) && recoveryRecordHasUnsavedDraft(record, tabId));
 }
 
 const browserTabRecovery = new BrowserTabRecovery({
@@ -6618,13 +6794,15 @@ class DraftFileContents {
   // The next quote starts at the first limit again.
   // A read of pictures that follow their quote is asked once more after askAgainMs when the connection or the server failed.
   // onLateAnswer: the server's files came after the save that asked for them had gone on without its list.
-  constructor({ saveWaitMs = 8000, readLimitMs = 60000, askAgainMs = 2000, onLateAnswer = () => {}, onNoAnswer = () => {} } = {}) {
+  // onStanding: what the server holds, or is known to hold, changed, so a file may stand otherwise than before (standingOf).
+  constructor({ saveWaitMs = 8000, readLimitMs = 60000, askAgainMs = 2000, onLateAnswer = () => {}, onNoAnswer = () => {}, onStanding = () => {} } = {}) {
     this.saveWaitMs = saveWaitMs;
     this.readLimitMs = readLimitMs;
     this.askAgainMs = askAgainMs;
     this.slowReads = { sessionId: "", count: 0 };
     this.onLateAnswer = onLateAnswer;
     this.onNoAnswer = onNoAnswer;
+    this.onStanding = onStanding;
     // The file list the server holds for a quote: the one record of what is saved. Whether a change is still owed is
     // always the page's files compared with it, whatever answered first. files: without their content, or null when this
     // tab cannot tell. said: the server itself said so; otherwise it is the list this tab's copy names, which the server
@@ -6639,6 +6817,8 @@ class DraftFileContents {
     this.readFailure = null;
     // The copy not saved yet, the quote it was made from, and the 3D file the server said that quote holds.
     this.copy = { sessionId: "", sourceSessionId: "", designs: [] };
+    // The files a save was refused with for a limit, or for one that cannot be read, which the server does not hold.
+    this.refused = { sessionId: "", keys: new Set() };
   }
 
   // This quote is a copy of another and not saved yet: its first save names the source, so the server knows its files
@@ -6648,8 +6828,13 @@ class DraftFileContents {
   }
 
   // A save was refused: the source may have lost its 3D file since, so a page with the contents sends those next.
-  noteRefusedSave() {
+  // files: the list it sent, when it was refused for its files. None of it went up then, the good ones neither.
+  noteRefusedSave(files = null) {
     this.copy = { ...this.copy, designs: [] };
+    if (!files) return;
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    this.refused = { sessionId, keys: new Set(files.filter((file) => !this.heldRecord(file)).map(this.keyOf)) };
+    this.onStanding();
   }
 
   copySourceFor(sessionId) {
@@ -6659,6 +6844,7 @@ class DraftFileContents {
   // This tab's copy came back with a change the server lacks, which may be a file: which list the server holds is not known.
   noteUnsavedCopy() {
     this.server = { ...this.server, files: null, said: false };
+    this.onStanding();
   }
 
   named() {
@@ -6679,13 +6865,16 @@ class DraftFileContents {
   }
 
   // files: all the server holds for the saved quote (it was opened, read or saved with them), or null when it did not say.
-  noteServerFiles(sessionId, files) {
+  // saved: a save with this list was accepted, so none of an earlier, refused one is left out any more.
+  noteServerFiles(sessionId, files, { saved = false } = {}) {
+    if (saved) this.refused = { sessionId: "", keys: new Set() };
     const said = Array.isArray(files);
     const { headerLogo } = state;
     const logoIsLost = said && headerLogo && !referenceFileHasPayload(headerLogo) && !files.some((file) => this.keyOf(file) === this.keyOf(headerLogo));
     this.server = { sessionId: safeQuoteSessionId(sessionId || ""), said,
       files: (said ? files : this.namedRecords()).map((file) => ({ ...file, data_url: "" })),
       logo: logoIsLost ? files.find((file) => file?.file_role === "quote_company_logo" && referenceFileHasPayload(file)) || null : null };
+    this.onStanding();
   }
 
   // Every file the draft names: as a save sends it when its content is loaded, else as the draft names it.
@@ -6751,10 +6940,49 @@ class DraftFileContents {
     return state.pricingDraftVersion !== "create" && this.unloaded().some((file) => !this.serverLacks(file));
   }
 
+  // The server itself said which files it holds for the open quote.
+  serverSaid() {
+    return this.server.said && this.server.sessionId === safeQuoteSessionId(state.quoteSessionId || "");
+  }
+
+  // This file as the server said it holds it for the open quote.
+  heldRecord(file) {
+    return this.serverSaid() ? this.server.files.find((held) => this.keyOf(held) === this.keyOf(file)) : undefined;
+  }
+
   // The server said which files it holds for the open quote, and this is not one of them.
   serverLacks(file) {
-    const { sessionId, files, said } = this.server;
-    return said && sessionId === safeQuoteSessionId(state.quoteSessionId || "") && !files.some((held) => this.keyOf(held) === this.keyOf(file));
+    return this.serverSaid() && !this.heldRecord(file);
+  }
+
+  // How a file of the quote stands, for its card on Upload: "saved" when the server said it holds it and nothing of it is
+  // missing here; "missing" when neither has it, or the last save was refused with it; "" while that is not known, as for
+  // one still on its way, and for a saved one this page could not read.
+  standingOf(file) {
+    const record = quoteSaveConflict.held() ? undefined : this.heldRecord(file);
+    if (record) return referenceFileIsHere(file) || record.held === true ? "saved" : "";
+    const known = this.serverSaid() || ["create", ""].includes(state.pricingDraftVersion);
+    if (!known || state.quoteViewOnly) return "";
+    if (referenceFileIsHere(file) || this.picturesAreComing()) {
+      return this.refused.sessionId === safeQuoteSessionId(state.quoteSessionId || "") && this.refused.keys.has(this.keyOf(file)) ? "missing" : "";
+    }
+    return this.heldRecord(file) ? "" : "missing";
+  }
+
+  // The missing files of the quote whose contents are not here either, so only the same file chosen again brings them back.
+  lost() {
+    return state.images.filter((file) => !referenceFileIsHere(file) && this.standingOf(file) === "missing");
+  }
+
+  // The missing files among which these chosen ones are: each with the chosen file that is the same.
+  placesOf(chosen) {
+    const places = new Map();
+    const lost = this.lost();
+    chosen.forEach((image) => {
+      const place = lost.find((file) => !places.has(file) && dashboardDraftImagePayloadMatches(image, file));
+      if (place) places.set(place, image);
+    });
+    return places;
   }
 
   // True while the page has a file change the server has not confirmed: a file or logo added, replaced or removed. A file
@@ -6982,7 +7210,7 @@ const draftFileContents = new DraftFileContents({ onLateAnswer: function send() 
   if (state.activeAppView !== "quote" || state.pricingDraftVersion === false || !draftFileContents.listIsOwed()) return;
   if (appIsBusy()) window.setTimeout(send, 1000);
   else queueQuoteSessionDraftStateSave();
-}, onNoAnswer: () => refusedQuoteSave.noteFiles() });
+}, onNoAnswer: () => refusedQuoteSave.noteFiles(), onStanding: () => uploadCards.mark() });
 
 // The reference files this page last wrote to the browser file store, for one recovery scope and
 // epoch. A save with unchanged files skips their put, which would structured-clone every data URL on
@@ -7672,6 +7900,7 @@ function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
   if (entryNotKept && entryNotKept.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) copy.entryNotKept = entryNotKept;
   const reMessage = halfTypedReMessage.now();
   if (reMessage) copy.reMessage = reMessage;
+  if (filesWaiting.files.length) copy.filesWaiting = filesWaiting.forCopy();
   // A page being left, hidden or signed in again may next be read by a newer release (recoveryCopyFingerprint).
   if (state.quoteSessionDraftSaveStarted && (state.isPageUnloading || state.authenticationRecoveryRequested || document.visibilityState === "hidden")) {
     copy.draftFingerprint = recoveryCopyFingerprint(copy);
@@ -7718,10 +7947,13 @@ function saveSessionState() {
   browserTabRecovery.touch();
   try {
     if (state.activeAppView === "dashboard" && !safeQuoteSessionId(state.quoteSessionId) && !quoteDraftShouldPersistToDashboard()) {
-      window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
       ownQuoteSaves.forget();
-      saveWorkspaceViewState();
-      return;
+      // A file that another quote still waits for is only named in this copy.
+      if (!filesWaiting.files.length) {
+        window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+        saveWorkspaceViewState();
+        return;
+      }
     }
     acknowledgePricingReviewInDraft();
     const snapshot = buildRecoverySnapshot();
@@ -8350,7 +8582,11 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   if (isOwnedBrowserSnapshot) {
     entryNotKept = recoveryEntryNotKept(savedState);
     halfTypedReMessage.restore(savedState);
-  }
+    filesWaiting.restore(savedState);
+  } else filesWaiting.drop((file) => !file.sessionId);
+  // One that the quote has by now, such as from another computer, is not asked for any more.
+  const added = filesWaiting.lostOf(state.images);
+  filesWaiting.drop((file) => added.includes(file));
   const recoveredVersion = isOwnedBrowserSnapshot ? savedState.pricingDraftVersion : options.serverDraftVersion;
   state.pricingDraftVersion = targetSessionId ? false : "";
   state.quoteSaveConflictAnnounced = false;
@@ -8553,7 +8789,7 @@ function keptQuoteIsSettled() {
   const version = state.pricingDraftVersion;
   return validQuoteDraftVersion(version) && recoveryCleanDraftVersion() === version && !ownQuoteSaves.unanswered()
     && !quoteSaveConflict.held() && !entryNotKept && !halfTypedReMessage.now() && !basisChatReplyWaits(state.basisChat, state.activeJob)
-    && !draftFileContents.listIsOwed() && !untakenPricingReference();
+    && !draftFileContents.listIsOwed() && !untakenPricingReference() && !filesWaiting.here().length;
 }
 
 function keptQuoteIsOnDashboard() {
@@ -9777,7 +10013,7 @@ function uploadPricesDiffer() {
 }
 
 function uploadHasWorkToClear() {
-  return state.images.length > 0 || Boolean(String(elements.knownDetails?.value || "").trim())
+  return state.images.length > 0 || filesWaiting.here().length > 0 || Boolean(String(elements.knownDetails?.value || "").trim())
     || pendingPricingReferenceSelectionChanged() || uploadPricesDiffer();
 }
 
@@ -9787,6 +10023,8 @@ function resetImagesDraft() {
   if (appIsBusy()) return;
   const hadKnownDetails = Boolean(String(elements.knownDetails?.value || "").trim()), pricesDiffer = uploadPricesDiffer();
   state.images = [];
+  const waiting = filesWaiting.here();
+  filesWaiting.drop((file) => waiting.includes(file));
   if (elements.imageInput) elements.imageInput.value = "";
   setImageUploadStatus("");
   renderMessages([], "", { source: "file" });
@@ -9872,6 +10110,7 @@ function resetCurrentQuoteDraftState() {
   state.pricingReferenceId = "";
   state.pricingReferenceSource = "";
   state.images = [];
+  filesWaiting.drop((file) => !file.sessionId);
   setImageUploadStatus("");
   state.headerLogo = null;
   state.feedbackContextRequestId += 1;
@@ -20405,6 +20644,7 @@ function requireQuoteDraftReopen(unanswered = "") {
     else forgetRecoveryAcknowledgedDraft();
   }
   state.pricingDraftVersion = false;
+  draftFileContents.onStanding();
   saveSessionState();
 }
 
@@ -22275,7 +22515,8 @@ async function saveCurrentQuoteSession(options = {}) {
       && validQuoteDraftVersion(session.draft_version) && validPricingLedgerReceipt(session.pricing_ledger)
       && unchangedDraftLedgerMatches(session, expectedVersion));
     if (!validAcknowledgement) {
-      draftFileContents.noteRefusedSave();
+      const { limit_message: limit, quote_too_long: tooLong } = quoteSessionSaveFailureFrom(result);
+      draftFileContents.noteRefusedSave(limit && !tooLong ? payload.draft_files : null);
       return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
     }
     state.quoteSessionLoadError = "";
@@ -22293,7 +22534,7 @@ async function saveCurrentQuoteSession(options = {}) {
     state.pricingDraftVersion = session.draft_version;
     if (payloadDraftKey) rememberConfirmedQuoteSessionDraft(savedSessionId, payloadDraftKey);
     // Only a list this save sent is confirmed by its answer: one held back, or changed since, is still owed.
-    if (Array.isArray(payload.draft_files)) draftFileContents.noteServerFiles(savedSessionId, payload.draft_files);
+    if (Array.isArray(payload.draft_files)) draftFileContents.noteServerFiles(savedSessionId, payload.draft_files, { saved: true });
     refusedQuoteSave.noteFiles();
     // A save without the draft leaves the server's draft as it was, so an acknowledged draft stays acknowledged.
     if (payloadDraftKey) rememberSavedDraftAsAcknowledged(savedSessionId, session.draft_version, payloadDraftKey, payloadFingerprint);
@@ -22811,7 +23052,7 @@ function sayEntryNotKept() {
 function clearedCopyStaysCleared() {
   try {
     return window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) === null
-      && !entryNotKept && !recoveryWorkIsOpen() && !basisChatReplyWaits(state.basisChat, state.activeJob) && !logout.quoteIsUnsent();
+      && !entryNotKept && !recoveryWorkIsOpen() && !basisChatReplyWaits(state.basisChat, state.activeJob) && !filesWaiting.here().length && !logout.quoteIsUnsent();
   } catch {
     return false;
   }
@@ -23988,7 +24229,7 @@ async function readReferencesToOpenQuote() {
 
 // A tab closed before its last change to a quote was saved left the change in its browser copy: this tab takes the newest copy
 // that isWanted(record, tabId) over, so the change is saved, or said if the quote changed since (#209). A copy whose work did
-// reach the server goes.
+// reach the server goes, unless a file was not added there.
 // onlyIfSure: a copy whose tab may still be open stays where it is.
 async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
   let copies = [];
@@ -24002,7 +24243,7 @@ async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
   try {
     for (const copy of copies) {
       if (!await browserTabRecovery.claimClosed(copy.tabId, { onlyIfSure })) continue;
-      if (await askAboutOtherTabCopy(copy) === "saved") removeOtherTabCopy(copy.tabId);
+      if (!recoveryCopyMissesFile(copy.record) && await askAboutOtherTabCopy(copy) === "saved") removeOtherTabCopy(copy.tabId);
       else if (browserTabRecovery.takeOver(copy.tabId)) {
         loadsAgain = true;
         break;
@@ -24035,7 +24276,8 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   const isResume = options.resume === true;
   if (!safeSessionId || (!isResume && appIsBusy()) || state.quoteSessionRestoreBusy) return false;
-  const isUnsavedCopy = (record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId && savedQuoteCopyIsUnsaved(record, tabId);
+  const isUnsavedCopy = (record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId
+    && (savedQuoteCopyIsUnsaved(record, tabId) || (isOpenSavedQuoteCopy(record) && recoveryCopyMissesFile(record)));
   if (!isResume && state.activeAppView === "dashboard" && await openClosedTabCopy(isUnsavedCopy)) return true;
   const operation = isResume ? normalizeDashboardOperation(options.operation || state.dashboardOperation || {}) : saveDashboardOperation({ type: "modify", sourceSessionId: safeSessionId });
   if (!operation) return false;
@@ -27906,6 +28148,7 @@ function setSidePanel(panelName, options = {}) {
     renderMatchSummary({ pricing_matches: [] });
   }
   elements.sideWorkspace.setAttribute("aria-hidden", "false");
+  if (nextPanel === "images") uploadCards.mark();
   updateSidePanelNav();
   saveSessionState();
   if (nextPanel !== previousPanel) resetQuoteFlowScroll();
@@ -29653,7 +29896,10 @@ function wireEvents() {
   elements.fileList.addEventListener("click", (event) => {
     const button = event.target.closest("[data-remove-image]");
     if (!button) return;
-    removeImageAt(Number(button.dataset.removeImage));
+    const index = Number(button.dataset.removeImage);
+    const waiting = filesWaiting.here()[index - state.images.length];
+    if (waiting) filesWaiting.remove(waiting);
+    else removeImageAt(index);
   });
 
   document.querySelectorAll("button[data-side-panel]").forEach((button) => {
