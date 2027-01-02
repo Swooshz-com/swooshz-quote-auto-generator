@@ -23082,6 +23082,7 @@ function filesUnreadMessage() {
 // sessionStateSaved: the caller has just written the browser copy, so it is not written twice. It is
 // not kept with the queued options, which can be replayed later.
 function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options } = {}) {
+  if (entryNotKept) forgetEntriesTypedAgain();
   if (openBoxHoldsSave(options)) return;
   blockedOutputDraftSaveOptions = null;
   if (!quoteSessionDraftStateCanSave()) return;
@@ -23131,8 +23132,36 @@ function sendWaitingQuoteSave({ leaving = false } = {}) {
 }
 
 // What was typed in a box when the page was left and the quote could not take, { text, sessionId }: kept with the tab's
-// browser copy until staff have been shown it.
+// browser copy until staff have been shown it. A window that stays open may close several: `boxes` has each one's words, its
+// place and what the quote held there (null: of an earlier page), and `text` names them all (#209).
 let entryNotKept = null;
+
+function setEntriesNotKept(boxes, sessionId) {
+  const words = boxes.map(({ text }) => text).filter(Boolean), last = words.pop() || "";
+  entryNotKept = boxes.length ? { text: words.length ? `${words.join('", "')}" and "${last}` : last, sessionId, boxes } : null;
+}
+
+// The place of an open box: its row and column in Output, its line on Quote Basis, or the custom currency on Upload.
+function placeOfBox(box) {
+  if (activeOutputEditor?.editor === box && box) return [outputRowIdentity(activeOutputEditor.row), box.dataset.outputEditorField];
+  return box?.dataset.basisSection ? [box.dataset.basisSection, box.dataset.basisLineIndex] : ["currency"];
+}
+
+// What the quote holds there, or "" when that row or line is no longer there. Of a price its authority: another exchange rate
+// shows another number for the same price.
+function quoteHoldsAt([at, part]) {
+  if (at === "currency") return committedOutputCurrency;
+  const row = state.outputRows.find((each) => outputRowIdentity(each) === at);
+  if (row) return JSON.stringify(part === "unit_price_override" ? outputPriceAuthority(row) : row[part]);
+  const line = basisSections().find(({ id }) => id === at)?.lines[Number(part)];
+  return line ? JSON.stringify([line.quantity, line.unit]) : "";
+}
+
+// Staff gave a closed box's place something else since: that one is done.
+function forgetEntriesTypedAgain() {
+  if (!entryNotKept?.boxes || entryNotKept.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return;
+  setEntriesNotKept(entryNotKept.boxes.filter(({ place, held }) => !place || [held, ""].includes(quoteHoldsAt(place))), entryNotKept.sessionId);
+}
 
 function recoveryEntryNotKept(copy) {
   const { text, sessionId } = isPlainObject(copy.entryNotKept) ? copy.entryNotKept : {};
@@ -23156,7 +23185,9 @@ function entryIsOpen() {
 // count there too. A box left empty is closed as with Escape.
 function keepOpenEntries({ leftAlone = false } = {}) {
   const notKept = (box) => {
-    entryNotKept = { text: String(box?.value ?? "").trim().slice(0, 80), sessionId: safeQuoteSessionId(state.quoteSessionId || "") };
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || ""), place = placeOfBox(box), isHere = (other) => other.place?.every((part, at) => part === place[at]);
+    const earlier = entryNotKept?.sessionId === sessionId ? entryNotKept.boxes || [{ text: entryNotKept.text, place: null }] : [];
+    setEntriesNotKept([...earlier.filter((other) => !isHere(other)), { text: String(box?.value ?? "").trim().slice(0, 80), place, held: quoteHoldsAt(place) }], sessionId);
   };
   const closesUntaken = (box) => {
     const typed = Boolean(box.value.trim());

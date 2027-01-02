@@ -1057,6 +1057,57 @@ async function leftAlone() {
       && saidAtOnce === 'You were typing "5" when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.' && after.join() === before.join() && described.join() === [WORDS, ...before.slice(1, 3)].join(),
       detail: { before, after, described, stay, stayOn, typed, wrong, unsaid, on, saidAtOnce } };
   });
+
+  // Without room for its own copy the window stays, and closes one box after the other. Staff read all of them once it goes on,
+  // except the one they typed again (#209 row 135).
+  await testCase("everyBoxAWindowClosedIsNamedExceptOneTypedAgain", async (page) => {
+    const PRICE = "unit_price_override", cell = (field, at = "edit") => page.locator(`#pricingMatchesBody [data-output-${at}-field="${field}"]`).first();
+    const openCell = async (field) => {
+      await run.openPanel(page, "output");
+      await cell(field).dblclick();
+      return cell(field, "editor");
+    };
+    const openSize = async () => {
+      await run.openPanel(page, "basis");
+      await page.locator("#basisReviewSurface [data-basis-quantity-edit]").first().click();
+      return page.locator("#basisReviewSurface .basis-quantity-input");
+    };
+    await page.context().clock.install();
+    const { id, other } = await twoWindows(page);
+    await noRoomForTheCopy(page);
+    // It cannot leave at first: another window is still signing out.
+    await page.evaluate(() => {
+      const { settledElsewhere } = Logout;
+      Logout.settledElsewhere = async () => false;
+      window.signOutIsDone = () => { Logout.settledElsewhere = settledElsewhere; };
+    });
+    await signOutIn(other);
+    await refusedOnce(page);
+    await page.locator("#stepMessagePopupClose").click();
+    const closed = [];
+    for (const [opens, words] of [[() => openCell(PRICE), "5"], [() => openCell("quantity"), "3"], [openSize, "4"]]) {
+      const box = await opens();
+      await box.fill(words);
+      await page.evaluate(() => window.signOutIsDone());
+      for (let half = 0; half < 12 && await box.count(); half += 1) {
+        await page.context().clock.fastForward(30000);
+        await page.waitForTimeout(300);
+      }
+      closed.push(await box.count());
+    }
+    const again = await openCell(PRICE);
+    await again.fill("7");
+    await again.press("Enter");
+    await signInAt(other);
+    const on = await goesOn(page);
+    await page.waitForFunction(() => !elements.excelGeneratingModal.hidden, null, { timeout: 5000 }).catch(() => {});
+    const read = await page.evaluate(() => (elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent));
+    await page.locator("#excelGeneratingCloseButton").click({ timeout: 2000 }).catch(() => {});
+    await settled(page);
+    const { quantity, effective_unit_price: price } = (await run.record(id)).draft_state.outputRows[0];
+    return { ok: on && closed.join() === "0,0,0" && read === 'You were typing "3" and "4" when this page was left, and it was not saved. Enter it again. Code: NEEDS_INPUT.'
+      && Number(price) === 7 && Number(quantity) !== 3, detail: { on, closed, read, price, quantity } };
+  });
 }
 
 // Most of these windows miss the sign-out, which their next request then finds out.
