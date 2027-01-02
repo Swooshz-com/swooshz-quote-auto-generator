@@ -299,6 +299,10 @@ MIN_PRINT_SCALE = 0.13
 # of the unit at Calibri 11.6 at 96 dpi), so the reader accepts font sizes in half-point steps only.
 MIN_HINTED_DIGIT_RATIO = 0.92
 FONT_SIZE_STEP_PT = 0.5
+# Excel draws each character of a number in whole pixels of its display, so a number can be drawn wider than its letters'
+# own widths: by at most 0.461 points a character over 7 to 20 points, both fonts, nine display scalings, numbers and the
+# dates of all twelve months (widths read from Windows). In small type that is enough to show ### where the widths fit.
+DRAWN_CHARACTER_ALLOWANCE_PT = 0.47
 # A quantity column must hold this many digits at the item table's font size; a longer quantity on a
 # quote is refused when the quote is made. Digit advance as a fraction of the font size.
 MIN_QUANTITY_DIGITS = 3

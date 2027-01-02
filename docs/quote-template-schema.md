@@ -135,6 +135,11 @@ Any other number of the quote that its column has no room for (an amount, a unit
 price, a total, a line's number, the number of a term or note) prints whole in
 smaller type (`_keep_numbers_whole`) instead of as `###` or without its end; no
 column width is refused for it, and a number that fits keeps its own cell style.
+The quote date does the same in its block. A date typed bold, italic or underlined
+is a text: in a block of one column it runs on into the empty cells beside it, and
+gets smaller only where it does not fit there either. Excel draws each character
+in whole pixels, so 0.47 points a character are added to the words of a number with
+no room beside it (`DRAWN_CHARACTER_ALLOWANCE_PT`).
 A description is broken into lines of a fixed number of letters. Its first line
 stands beside the quantity, the unit price or the amount, and its end would not
 print where that line is wider than its room (wide letters, as in a text in
