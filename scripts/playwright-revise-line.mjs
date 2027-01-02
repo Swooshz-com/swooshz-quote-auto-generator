@@ -279,8 +279,9 @@ try {
   const expected = {
     ...Object.fromEntries(SIBLINGS.map((id) => [id, before[id]])),
     "rv-wall": { ...before["rv-wall"], description: "Feature wall 4m W x 3m H with veneer finish", quantity: 15 },
-    "rv-vinyl": before["rv-vinyl"],
-    "rv-banner": before["rv-banner"],
+    // A line changed in Re prints its own words; the item and its price stay (#430 row 6).
+    "rv-vinyl": { ...before["rv-vinyl"], description: "synthetic vinyl floor finish, matt finish" },
+    "rv-banner": { ...before["rv-banner"], description: "synthetic hanging banner, black colour" },
     "rv-carpet": { ...before["rv-carpet"], description: "red rug", variant: "none", price: null },
     "rv-table": { ...before["rv-table"], description: "bar table" },
     "rv-counter": { ...before["rv-counter"], description: "Reception counter with marble top", deferred: false },
@@ -291,7 +292,7 @@ try {
     "rv-socket": { description: "nos. synthetic socket point", quantity: 5, unit: "nos", variant: "catalog", price: 12, mode: "Priced", deferred: false },
     // Ticked back in, revised, reopened: the same item gets its catalogue price back; another item asks again.
     "rv-panel": { description: "nos. synthetic printed system panel", quantity: 5, unit: "nos", variant: "catalog", price: 28.8, mode: "Priced", deferred: false },
-    "rv-decal": { description: "nos. synthetic counter decal", quantity: 6, unit: "nos", variant: "catalog", price: 8.75, mode: "Priced", deferred: false },
+    "rv-decal": { description: "synthetic counter decal, black colour", quantity: 6, unit: "nos", variant: "catalog", price: 8.75, mode: "Priced", deferred: false },
     "rv-spot": { description: "wall washer", quantity: 7, unit: "nos", variant: "none", price: null, mode: "Priced", deferred: false },
   };
   expected["rv-sign"].deferred = false;
@@ -381,7 +382,7 @@ try {
     const other = { sqm: "lot", nos: "lot" };
     const alias = { sqm: "m2", nos: "pcs" };
     const CHANGES = {
-      wording: (line) => ({ ...line, text: line.pricing_keyword ? `[ ${outputCatalogDescription(line)} ] - revised detail` : line.text + " revised" }),
+      wording: (line) => ({ ...line, ...(line.pricing_keyword ? { text: basisLineRowText(line) + ", revised detail", own_words: true } : { text: line.text + " revised" }) }),
       otherItem: (line) => { const { pricing_keyword, catalog_description, pricing_reference_description, catalog_unit_price, ...rest } = line; return { ...rest, text: "another item", custom_pricing: true }; },
       unit: (line) => ({ ...line, unit: other[normalizeUnit(line.unit)] }),
       unitAlias: (line) => ({ ...line, unit: alias[normalizeUnit(line.unit)] }),

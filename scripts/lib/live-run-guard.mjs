@@ -33,6 +33,7 @@ export const ROUTES = Object.freeze([
   row("POST", "/api/quote-sessions/pricing-selections", RUN, (call) => call.changeQuote()),
   row("POST", "/api/jobs", RUN, (call) => call.startJob()),
   row("POST", "/api/line-items/normalize", RUN, (call) => call.savesNothing()),
+  row("POST", "/api/line-items/listed-item", RUN, (call) => call.savesNothing()),
   row("POST", "/api/pricing-reference/validate", RUN, (call) => call.savesNothing()),
   row("POST", "/api/settings/pricing-references/import-preview", RUN, (call) => call.readPriceFile()),
   row("POST", "/api/settings/pricing-references", RUN, (call) => call.savePriceList()),
