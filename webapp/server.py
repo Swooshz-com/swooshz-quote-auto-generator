@@ -154,7 +154,7 @@ from webapp.quote_api_auth import (
 from webapp import error_codes
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
-from webapp import design_converter, model_intake, pdf_pages, trade_know_how
+from webapp import design_converter, model_intake, pdf_pages, revised_line, trade_know_how
 from webapp.model_readings import DesignFile, ModelReadings
 from webapp.draft_input_budget import (
     DRAFT_ADDED_TEXT_CHARS,
@@ -656,6 +656,7 @@ POST_RATE_LIMITS = {
     "/api/draft": 15,
     "/api/generate": 15,
     "/api/line-items/normalize": 30,
+    "/api/line-items/listed-item": 60,
     "/api/pricing-reference/validate": 60,
     "/api/settings/pricing-references/import-preview": 10,
     "/api/settings/pricing-references": 20,
@@ -6423,6 +6424,10 @@ def basis_line_row_text(line: dict[str, Any], text: Any) -> Any:
     return text
 
 
+# What only staff's own change gives a line (#430): the words it prints (`printed_words`) and the unit it is counted in (`measured_unit_of`).
+STAFF_LINE_MARKS = ("own_words", "own_unit")
+
+
 def note_lines_with_rows(parsed: dict[str, Any]) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
     """Each line an AI reply marks as a note, with its line_items rows.
 
@@ -6469,6 +6474,8 @@ def separate_note_lines(parsed: Any) -> Any:
         for line in lines if isinstance(lines, list) else []:
             if isinstance(line, dict):
                 line.pop("note", None)
+                for mark in STAFF_LINE_MARKS:  # Only staff's own change marks a line, never an AI's draft.
+                    line.pop(mark, None)
     note_rows: set[int] = set()
     for line, rows in notes:
         for key in ("quantity", "unit", "quantity_estimated", "quantity_estimate"):
@@ -6606,6 +6613,10 @@ def normalize_basis_lines(value: Any) -> list[dict[str, Any]]:
                 line["booth_profile"] = value["booth_profile"]
             if value.get("note") is True:
                 line["note"] = True
+            if value.get("own_words") is True:
+                line["own_words"] = True
+            if isinstance(value.get("own_unit"), str) and (own_unit := normalize_pricing_unit(value["own_unit"])):
+                line["own_unit"] = own_unit[:40]
             pricing_keyword = clean_text(value.get("pricing_keyword"))
             if pricing_keyword:
                 line["pricing_keyword"] = pricing_keyword
@@ -23301,6 +23312,9 @@ def normalize_line_items(
         if isinstance(candidate, dict) and clean_text(candidate.get("id"))
     }
     reference_ids = pricing_reference_canonical_ids(catalog_lookup)
+    # The Excel prints these rows in the words Output has: the line's own, where staff changed it in Re (#430).
+    in_own_words = set() if provider_result else {
+        safe_resource_id(line.get(key), "") for line in basis_lines_of(payload) if line.get("own_words") is True for key in ("id", "source_line_item_id")} - {""}
     items: list[dict[str, Any]] = []
     for raw in raw_items:
         if not isinstance(raw, dict):
@@ -23499,7 +23513,7 @@ def normalize_line_items(
                 catalog_reference_description or catalog_description, raw_description or catalog_description,
                 # An Included row's words never refuse its item (above), so the item's name need not stay in them.
                 (lambda _text: True) if raw_is_included else keeps_catalog_match(catalog_item, catalog_evidence))
-            if catalog_item
+            if catalog_item and not (raw_description and safe_resource_id(raw.get("source_basis_line_id"), "") in in_own_words)
             else raw_description
         )
         price_mode = clean_text(raw.get("price_mode")).title()
@@ -25141,10 +25155,12 @@ def build_basis_chat_prompt(
     basis_chat = payload.get("basis_chat") if isinstance(payload.get("basis_chat"), dict) else {}
 
     def plain_line(section: dict[str, Any], row: dict[str, Any]) -> dict[str, str]:
+        text, remark = printed_line_and_remark(row)
         return {
             "section": clean_basis_section_title(section.get("title")),
             "tag": normalize_basis_tag(row.get("tag")),
-            "text": clean_multiline(row.get("text")),
+            "text": text,
+            **({"remark": remark} if remark else {}),
             "quantity": clean_text(row.get("quantity")),
             "unit": normalize_pricing_unit(row.get("unit")),
         }
@@ -25196,9 +25212,10 @@ def build_basis_chat_prompt(
         "Never add a size, quantity, material, finish, colour or scope the operator did not state. Every number in a proposal must "
         "appear in selected_line, operator_message, staff_confirmed_facts or booth_dimensions_hint; an area in sqm may also be the "
         "product of two sizes written in the new text. "
-        "If selected_line.text reads `[ catalogue name ] - detail`: when the item stays the same, keep the bracketed name exactly and "
-        "change only the detail after the dash; when the operator names a different item, return only the new line, without the "
-        "brackets and without the old detail. "
+        "selected_line.text is the line exactly as the customer's quote prints it, and replacement_line.text is that whole line again "
+        "with the change made in its own words: a new material, size, colour or kind takes the place of the old one, and is never added "
+        "beside it. remark, if present, is an internal note the customer does not see: use it to understand the line, and bring its words "
+        "into the text only when the operator asks for them. "
         "Set tag to Include or Exclude only when the operator clearly asks to include or exclude the line; otherwise null. "
         "For remove or without, drop that detail from the text; use Exclude only when the whole line should go. "
         "proposal.message is one short approval question. "
@@ -25874,60 +25891,111 @@ def same_basis_line_wording(first: Any, second: Any, quantity: Any = None, unit:
     return first_texts[0] in second_texts or second_texts[0] in first_texts
 
 
-def replacement_catalog_reference_parts_for_current(
-    current_parts: tuple[str, str],
-    replacement_text: Any,
-) -> tuple[str, str] | None:
-    replacement_parts = bracketed_catalog_reference_parts(replacement_text)
-    if replacement_parts:
-        return replacement_parts
+# "No smoking sign", "Set of 4 chairs" and "Set up of booth" start with a word, not with a unit.
+UNIT_IN_FRONT_RE = re.compile(r"(?i)^(?:m\.?\s*run|m\.?\s*length|m2|sqm|nos\.?|no\.|lot\.?|sets?|m\.?)\s+(?!(?:of|up)\b)(?=\S)")
 
-    replacement = clean_customer_quote_line_text(replacement_text)
-    current_reference, current_detail = current_parts
-    if not replacement:
-        return None
-    if current_detail:
-        prefix = f"{current_reference} - "
-        if replacement.lower().startswith(prefix.lower()):
-            detail = clean_customer_quote_line_text(replacement[len(prefix):])
-            return (current_reference, detail)
-        suffix = f" - {current_detail}"
-        if replacement.lower().endswith(suffix.lower()):
-            reference = clean_customer_quote_line_text(replacement[: -len(suffix)])
-            return (reference, current_detail) if reference else None
-    if clean_customer_quote_line_text(replacement).lower() != clean_customer_quote_line_text(current_reference).lower():
-        # The reply is the whole new line: never carry the old item's detail onto it (#430 R1).
-        return (replacement, "")
+
+def without_its_unit(name: Any, unit: Any) -> str:
+    """A listed item's name without the unit the list writes in front of it: "sqm carpet tile" is "carpet tile" on a line in sqm."""
+    text = clean_text(name)
+    return UNIT_IN_FRONT_RE.sub("", text) if pricing_units_share_quantity_basis(infer_unit_prefix(text), unit) else text
+
+
+def printed_words(line: dict[str, Any], item_name: Any) -> str:
+    """What the quote prints for a line that has a listed item: the item's own name, unless staff changed the line's words (#430).
+    The page decides the same in `outputCatalogDescription`."""
+    return clean_customer_quote_line_text(line.get("text") if line.get("own_words") is True else item_name)
+
+
+def printed_line_and_remark(line: dict[str, Any]) -> tuple[str, str]:
+    """A line's words as the quote prints them, without the unit in front of its item's name, and the detail that is not printed."""
+    parts = bracketed_catalog_reference_parts(line.get("text"))
+    if not parts or not clean_text(line.get("pricing_keyword")):
+        return clean_multiline(basis_line_wording(line.get("text"), line.get("quantity"), line.get("unit"))), ""
+    return without_its_unit(parts[0], line.get("unit")), clean_multiline(parts[1])
+
+
+def listed_item_name(item: dict[str, Any]) -> str:
+    return clean_text(item.get("pricing_reference_description") or item.get("catalog_description") or item.get("description"))
+
+
+def listed_item_by_its_words(
+    before: Any, after: str, unit: Any, own: dict[str, Any] | None, catalog_items: list[dict[str, Any]],
+) -> revised_line.ItemOfRevisedLine:
+    """The item staff's new words are, for a line counted in `unit` that had the item `own`."""
+
+    def counted_alike(item: dict[str, Any]) -> bool:
+        listed = catalog_item_unit_hint(item)
+        return pricing_reference_sale_unit_price(item) is not None and (
+            not clean_text(unit) or not listed or pricing_units_share_quantity_basis(unit, listed))
+
+    def names_of(item: dict[str, Any]) -> list[str]:
+        return [without_its_unit(name, catalog_item_unit_hint(item)) for name in catalog_reference_values(item)]
+
+    return revised_line.RevisedLine(before, after, CatalogEvidence(catalog_items), counted_alike, names_of).item_after(own)
+
+
+def revised_line_with_its_item(
+    current: dict[str, Any], words: str, replacement: dict[str, Any], section: dict[str, Any], catalog_items: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """The line in staff's new words, with the item those words are: its own, the one other that fits, or none, with the items like it for
+    staff to pick from. No price is set here: Confirm asks for the item's own."""
+    items = {clean_text(item.get("id")): item for item in catalog_items}
+    had_item = clean_text(current.get("pricing_keyword"))
+    found = listed_item_by_its_words(
+        printed_line_and_remark(current)[0], words, replacement.get("unit"), items.get(had_item), catalog_items)
+    line = {key: value for key, value in replacement.items() if key not in {
+        "pricing_keyword", "catalog_description", "pricing_reference_description", "catalog_unit_price", "pricing_tag", "pricing_status",
+        "possible_pricing_matches", "possible_catalog_matches", "own_words"}}
+    if not pricing_units_share_quantity_basis(current.get("unit"), line.get("unit")):
+        line["own_unit"] = line.get("unit")  # Staff count it in this unit now, whatever the design was measured in.
+    if found.outcome in (revised_line.SAME, revised_line.TAKEN):
+        item = items[found.item_ids[0]]
+        name = listed_item_name(item)
+        line.update(pricing_keyword=clean_text(item.get("id")), catalog_description=clean_customer_quote_line_text(name),
+                    pricing_reference_description=name, catalog_unit_price=pricing_reference_sale_unit_price(item))
+        # Only the name, in every script: a detail in Chinese behind it is one that prints.
+        unit = catalog_item_unit_hint(item)
+        listed, said = (without_its_unit(text, unit) for text in (name, words))
+        if all(read(listed) == read(said) for read in (comparable_catalog_description_key, other_script_words)):
+            line["text"] = f"[ {clean_customer_quote_line_text(name)} ]"
+        else:
+            line.update(text=words, own_words=True)
+        if line.pop("custom_pricing", None) and line["tag"] == "Custom":
+            line["tag"] = "Include" if line.get("custom_confirmed") else "Confirm"
+        line.pop("custom_confirmed", None)
+        return line
+    line.update(text=words, own_words=True)
+    if had_item:
+        line["custom_pricing"] = True
+        if line["tag"] in {"Include", "Custom"}:
+            line["custom_confirmed"] = True
+    # The matches a line without an item gets from an analysis, those its words leave open first.
+    line_id = basis_line_id_of(line) or "revised-line"
+    shown = quote_basis_sections_with_catalog_exact_lines(
+        [{**section, "lines": [{**line, "id": line_id, "tag": "Custom"}]}], [], catalog_items, provider_result=True,
+        offered_items={line_id: found.item_ids})
+    offers = next((entry.get("possible_pricing_matches") for entry in basis_lines_of({"quote_basis_sections": shown})), None)
+    if offers:
+        line["possible_pricing_matches"] = offers[:revised_line.MOST_OFFERS]
+    return line
+
+
+def line_as_other_listed_item(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """A row's line in the words staff typed for it in Output, where they are another item of the quote's price list than its own, decided
+    as for Re; else None. `line` says the row as it was. Where no item counted as the row fits, one in another unit can: the row takes
+    its unit too (owner, INT-SQAG-202612310004). Nothing is saved: the page asks staff first."""
+    row, words = payload.get("line"), payload.get("words")
+    current = normalize_basis_line(row) if isinstance(row, dict) else None
+    if not current or not isinstance(words, str) or not clean_text(words) or len(words) > REVISE_LINE_TEXT_MAX_CHARS:
+        raise ValueError("The typed words are not valid.")
+    lookup = pricing_catalog_runtime_lookup_for_payload(payload, profile_id_from_payload(payload), auth_session=auth_session)
+    for unit in dict.fromkeys((current.get("unit"), "")):
+        line = revised_line_with_its_item(current, basis_text_of_one_line(words), {**current, "unit": unit}, {}, list(lookup.values()))
+        if item_id := clean_text(line.get("pricing_keyword")):
+            listed = catalog_item_unit_hint(lookup[item_id])
+            return None if item_id == clean_text(current.get("pricing_keyword")) else {**line, **({} if unit else {"unit": listed, "own_unit": listed})}
     return None
-
-
-def unbind_replacement_if_catalog_reference_changed(
-    current_line: dict[str, Any],
-    replacement: dict[str, Any],
-) -> None:
-    current_parts = bracketed_catalog_reference_parts(current_line.get("text"))
-    if not current_parts:
-        return
-    replacement_parts = replacement_catalog_reference_parts_for_current(current_parts, replacement.get("text"))
-    if not replacement_parts:
-        return
-    current_reference, _current_detail = current_parts
-    replacement_reference, replacement_detail = replacement_parts
-    if comparable_catalog_description_key(current_reference) == comparable_catalog_description_key(replacement_reference):
-        return
-    replacement["text"] = unbracketed_catalog_reference_text(replacement_reference, replacement_detail)
-    replacement["custom_pricing"] = True
-    if normalize_basis_tag(replacement.get("tag")) in {"Include", "Custom"}:
-        replacement["custom_confirmed"] = True
-    for key in (
-        "pricing_keyword",
-        "catalog_description",
-        "pricing_reference_description",
-        "catalog_unit_price",
-        "pricing_tag",
-        "pricing_status",
-    ):
-        replacement.pop(key, None)
 
 
 def parse_basis_chat_line_index(value: Any) -> int:
@@ -26295,7 +26363,9 @@ def quote_basis_sections_with_catalog_exact_lines(
         if len(measured_units) > 1 or (source_units is not None and (
                 len(measured_units) != 1 or not next(iter(measured_units)))):
             return "unit_review_required"
-        selected = {**line, "text": f"[ {clean_text(item.get('description'))} ] - {clean_text(line.get('text'))}"}
+        # A pick puts the item's name in front of a line's words, but keeps staff's own as they are.
+        selected = line if line.get("own_words") is True else {
+            **line, "text": f"[ {clean_text(item.get('description'))} ] - {clean_text(line.get('text'))}"}
         return pricing_selection_compatibility_refusal(
             selected, row, next(iter(measured_units), None), item, evidence,
         )
@@ -26566,7 +26636,8 @@ def quote_basis_sections_with_catalog_exact_lines(
             catalog_description, display_detail_source, keeps_catalog_match(catalog_item_for_pricing_keyword(catalog_id), catalog_evidence))
         # On Confirm the line already names its catalogue item. A row that names none (a Duplicate's, before its own
         # Confirm) must not take that name out of the line's words: the line would then contradict its own row (#445).
-        if reviewed_selection and not has_catalog_reference and clean_text(line.get("pricing_keyword")):
+        if line.get("own_words") is True or (
+                reviewed_selection and not has_catalog_reference and clean_text(line.get("pricing_keyword"))):
             replace_text = False
         # An item that is not listed has no catalogue name to print, so a staff line takes the words its row gets, which its
         # "Price to be discussed" offer needs; an API quote's line keeps its brackets, read the same way there (#446).
@@ -27073,8 +27144,8 @@ def line_items_with_resolved_basis_catalog(
         next_item["pricing_keyword"] = clean_text(catalog_item.get("id"))
         if catalog_description:
             next_item["catalog_description"] = catalog_description
-            next_item["description"] = display_description_from_catalog_reference(
-                catalog_description, detail or catalog_description, keeps_catalog_match(catalog_item, catalog_evidence))
+            next_item["description"] = printed_words(basis_line, display_description_from_catalog_reference(
+                catalog_description, detail or catalog_description, keeps_catalog_match(catalog_item, catalog_evidence)))
         if catalog_reference_description:
             next_item["pricing_reference_description"] = catalog_reference_description
         section = normalize_catalog_section(catalog_item.get("section"))
@@ -27293,7 +27364,7 @@ def line_items_aligned_to_quote_basis(
             or ((catalog_item or {}).get("catalog_description"))
             or ((catalog_item or {}).get("description"))
         )
-        text = catalog_reference or line_words.of(line, own_row=True)[0]
+        text = printed_words(line, catalog_reference) if catalog_reference else line_words.of(line, own_row=True)[0]
         return clean_customer_quote_line_text(basis_line_row_text(line, text))
 
     catalog_evidence = CatalogEvidence(list(catalog_lookup.values()))
@@ -28495,7 +28566,7 @@ def line_items_with_confirmed_basis_selections(
                 or parse_float_or_none(line.get("quantity")) != quantity
                 or not pricing_units_share_quantity_basis(line.get("unit"), grant["catalog_unit"])
                 or canonical_pricing_authority_unit(catalog_item_unit_hint(catalog_item)) != grant["catalog_unit"]
-                or not pricing_units_share_quantity_basis(ledger_view.source_unit(source_id) or original.get("unit"), unit)
+                or not pricing_units_share_quantity_basis(measured_unit_of(line, ledger_view.source_unit(source_id)) or original.get("unit"), unit)
                 or (clean_text(line.get("text")) and catalog_line_contradicts_item(
                     line.get("text"), catalog_item, catalog_items=catalog_evidence))
                 or (clean_text(original.get("description")) and unresolved_detail_contradicts_selected_reference(
@@ -28509,7 +28580,7 @@ def line_items_with_confirmed_basis_selections(
         next_item = dict(item)
         next_item.update({
             "section": normalize_catalog_section(catalog_item.get("section")),
-            "description": clean_customer_quote_line_text(catalog_item.get("description")),
+            "description": printed_words(line, catalog_item.get("description")),
             "pricing_keyword": keyword, "catalog_description": clean_customer_quote_line_text(catalog_item.get("description")),
             "pricing_reference_description": clean_text(catalog_item.get("description")),
             "unit": unit, "status": "matched", "price_mode": "Priced", "catalog_unit_price": price,
@@ -28853,6 +28924,13 @@ def refused_reinclusion_words(
     return named
 
 
+def measured_unit_of(line: dict[str, Any], analysed: str | None) -> str | None:
+    """The unit a line's size was measured in: staff's own, where they gave the line another one with its item (Re, or their yes in
+    Output), for as long as the line has it; else the analysis'. Nothing is converted either way."""
+    own = line.get("own_unit")
+    return own if pricing_units_share_quantity_basis(own, line.get("unit")) else analysed
+
+
 def pricing_selection_compatibility_refusal(
     line: dict[str, Any],
     row: dict[str, Any],
@@ -28864,6 +28942,7 @@ def pricing_selection_compatibility_refusal(
     if pricing_reference_sale_unit_price(catalog_item) is None:
         return "not_in_catalogue"
     catalog_unit = catalog_item_unit_hint(catalog_item)
+    source_unit = measured_unit_of(line, source_unit)
     measured = source_unit if source_unit is not None else row.get("unit")
     if not all(pricing_units_share_quantity_basis(unit, catalog_unit) for unit in (measured, row.get("unit"), line.get("unit"))):
         # Nobody gave the size a unit, and no unit shown now differs from the item's (#385).
@@ -30133,10 +30212,21 @@ def normalize_line_items_for_final_brief(
     return sort_line_items_by_pricing_reference_order(payload, line_items, auth_session, lines_given_another_section(payload))
 
 
+def revise_line_catalog(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """The items of the quote's price list. Where that list is gone or not valid there are none: the line gets no item, and staff type its
+    price. Storage that is away is no such answer, so it is raised."""
+    try:
+        return list(pricing_catalog_runtime_lookup_for_payload(payload, profile_id_from_payload(payload), auth_session=auth_session).values())
+    except ValueError:
+        return []
+
+
 def revise_line_sections(
     payload: dict[str, Any],
     replacement_line: dict[str, Any],
     target: tuple[list[dict[str, Any]], int, int, dict[str, Any]],
+    auth_session: dict[str, Any] | None = None,
+    catalog_items: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """One admitted reply row replaces only the selected row. Fixed rule codes name each refusal."""
     sections, section_index, line_index, current_line = target
@@ -30145,10 +30235,11 @@ def revise_line_sections(
         revise_line_refused("text_too_long")
     replacement_line = {**replacement_line, "text": (text := basis_text_of_one_line(text))}
     # One coherent quantity and unit, from the field or a quantity written at the start of the text. On a note, and
-    # where the line's own words already start with that size, the text holds wording only.
+    # where the line's own words or its item's name already start with that size, the text holds wording only.
     note = current_line.get("note") is True
     leading = leading_quantity_prefix(text)
-    current_leading = leading_quantity_prefix(current_line.get("text"))
+    printed = printed_line_and_remark(current_line)[0]
+    current_leading = leading_quantity_prefix(current_line.get("text")) or leading_quantity_prefix(printed)
     wording = note or bool(
         leading and current_leading and pricing_ledger_quantity(current_line.get("quantity")) is not None
         and (leading["quantity"], leading["unit"]) == (current_leading["quantity"], current_leading["unit"]))
@@ -30168,7 +30259,14 @@ def revise_line_sections(
         replacement["quantity"] = format_quantity_number(float(quantity))
     if unit:
         replacement["unit"] = unit
-    unbind_replacement_if_catalog_reference_changed(current_line, replacement)
+    if clean_text(candidate["text"]).lower() in {clean_text(printed).lower(), clean_text(current_line.get("text")).lower()}:
+        replacement["text"] = current_line["text"]  # Only its size or its tag changed.
+    elif not note or clean_text(current_line.get("pricing_keyword")):
+        # The brackets are the page's own: an answer that has them says its words without them.
+        named = bracketed_catalog_reference_parts(candidate["text"])
+        words = ", ".join(filter(None, (without_its_unit(named[0], replacement.get("unit")), named[1]))) if named else candidate["text"]
+        replacement = revised_line_with_its_item(current_line, words, replacement, sections[section_index],
+                                                 revise_line_catalog(payload, auth_session) if catalog_items is None else catalog_items)
 
     if (
         clean_text(replacement.get("text")).lower() == clean_text(current_line.get("text")).lower()
@@ -30185,7 +30283,10 @@ def revise_line_sections(
     return next_sections
 
 
-def normalize_basis_chat_result(parsed: Any, payload: dict[str, Any], source: str) -> dict[str, Any]:
+def normalize_basis_chat_result(
+    parsed: Any, payload: dict[str, Any], source: str, auth_session: dict[str, Any] | None = None,
+    catalog_items: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Admit a selected-line reply: answer, clarification question, or one full-row preview."""
     try:
         admitted = admit_revise_line_reply(parsed)
@@ -30199,7 +30300,7 @@ def normalize_basis_chat_result(parsed: Any, payload: dict[str, Any], source: st
         return {"status": "answered", "type": "clarification", "source": source, "ai_used": True,
                 "question": clean_multiline(admitted["question"])}
     proposal = admitted["proposal"]
-    sections = revise_line_sections(payload, proposal["replacement_line"], target)
+    sections = revise_line_sections(payload, proposal["replacement_line"], target, auth_session, catalog_items)
     # The page keeps its own quote rows; only the basis comes back (Apply changes the one linked row).
     return {
         "status": "answered",
@@ -31162,8 +31263,11 @@ def with_applied_booth_profile(parsed: dict[str, Any], staff: dict[str, Any], ai
 
 
 def basis_lines_of(draft: dict[str, Any]) -> list[dict[str, Any]]:
-    return [line for section in draft.get("quote_basis_sections") or [] if isinstance(section, dict)
-            for line in section.get("lines") or [] if isinstance(line, dict)]
+    def listed(value: Any) -> list[Any]:
+        return value if isinstance(value, list) else []
+
+    return [line for section in listed(draft.get("quote_basis_sections")) if isinstance(section, dict)
+            for line in listed(section.get("lines")) if isinstance(line, dict)]
 
 
 def basis_line_id_of(entry: Any) -> str:
@@ -33437,6 +33541,7 @@ def normalize_draft_response(data, shape_fingerprint, payload, auth_session, *, 
 def request_configured_basis_chat(payload: dict[str, Any], auth_session: dict[str, Any] | None = None) -> dict[str, Any]:
     # Every Re message: one route, one model, one strict reply (#430 slice R2). The effort comes only from the route setting.
     target = raw_basis_chat_target(payload)
+    catalog_items = revise_line_catalog(payload, auth_session)  # Before the answer is paid for: with storage away later, it would be lost.
     gateway = configured_ai_gateway("basis_chat", operation_owner=current_ai_transport_owner())
     route = gateway.configuration.route("basis_line")
     begin_ai_transport_operation("basis_chat", AI_PROVIDER_OPENROUTER, route.model)
@@ -33446,7 +33551,7 @@ def request_configured_basis_chat(payload: dict[str, Any], auth_session: dict[st
         parsed = REVISE_LINE.parse_json(response_output_text(data))
     except ContractViolation as exc:
         revise_line_refused(exc.reason)
-    return normalize_basis_chat_result(parsed, payload, "openrouter")
+    return normalize_basis_chat_result(parsed, payload, "openrouter", auth_session, catalog_items)
 
 
 def data_url_inline_image(data_url: str) -> dict[str, str] | None:
@@ -35642,6 +35747,7 @@ QUOTE_SESSION_COMMERCIAL_BASIS_LINE_FIELDS = (
     "catalog_description",
     "pricing_reference_description",
     "source_line_item_id",
+    *STAFF_LINE_MARKS,
     "basis_order",
     "category_order",
     "item_order",
@@ -42557,6 +42663,19 @@ class QuoteRunnerHandler(BaseHTTPRequestHandler):
                 return
             self.send_json({**normalized_line_items_answer(payload, pricing.line_items),
                             **({"copied_pricing_offers": pricing.copied_offers} if pricing.copied_offers is not None else {})})
+            return
+
+        if parsed.path == "/api/line-items/listed-item":
+            allowed, error = self.require_permission("canGenerateQuote")
+            if not allowed:
+                self.send_json(error, status=403)
+                return
+            try:
+                self.send_json({"status": "read", "line": line_as_other_listed_item(payload, auth_session)})
+            except SqagStorageAccessError as exc:
+                self.send_json(storage_access_error_payload(exc), status=exc.status)
+            except ValueError as exc:
+                self.send_json({"status": "blocked", "errors": safe_error_messages([str(exc)])}, status=400)
             return
 
         if parsed.path in {"/api/quote-sessions", "/api/quote-sessions/pricing-selections"}:

@@ -11,6 +11,8 @@
     {"text": "Booth size: 6m x 6m", "cleaned": "Booth size: 6m x 6m"},
     {"text": "Hall 5 : 36 m2 carpet", "cleaned": "Hall 5: 36 sqm carpet"},
     {"text": "Colour: grey", "cleaned": "Colour: grey"},
+    {"text": "Vinyl floor finish, 12 m2 .", "cleaned": "Vinyl floor finish, 12 sqm"},
+    {"text": "Platform 20 m2 visible in image.", "cleaned": "Platform 20 sqm"},
     {"text": "Access from 22 00", "cleaned": "Access from 22 00"},
     {"text": "Panel visible in image: 3 sets", "cleaned": "Panel 3 sets"},
     {"text": "Panel visible in images : 3 sets", "cleaned": "Panel 3 sets"},

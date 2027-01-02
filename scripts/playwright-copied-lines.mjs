@@ -652,6 +652,7 @@ async function resized() {
   };
   await typePrices(page, "first Confirm");
   const first = (await quoteOnScreen(page)).output;
+  same([first.table[4], first.cabinet[4]], ["synthetic round table, white colour", "synthetic storage cabinet, black colour"], "Output does not say what Re changed");
   const reads = (output) => Object.fromEntries(CATALOGUE.map((id) => [id, output[id]]));
   same(CATALOGUE.map((id) => [first[id][3], first[id][1]]), [[6, "catalog"], [2, "catalog"], [5, "catalog"], [3, "catalog"]], "a changed line of the same item is not at its catalogue price");
   const shown = await basisGroups(page);
@@ -677,7 +678,7 @@ async function resized() {
     assert(CATALOGUE.every((id) => asked.flat().filter((entry) => entry === id).length === 1), "one Confirm did not ask once for each price: " + name, asked);
     await typePrices(on, name);
     const excel = await workbookText(on, name + ".xlsx");
-    assert(["cafe chair", "round table", "storage cabinet", "spotlight 3 inch"].every((words) => excel.some(([text]) => text.includes(words))), "the Excel misses a line put back: " + name, excel);
+    assert(["cafe chair", "round table, white colour", "storage cabinet, black colour", "spotlight 3 inch"].every((words) => excel.some(([text]) => text.includes(words))), "the Excel misses a line put back: " + name, excel);
   };
   await run.openDashboardQuote(page, sourceId);
   await back(page, "resized-quote");
