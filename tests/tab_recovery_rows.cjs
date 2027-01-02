@@ -71,7 +71,7 @@ const cases = {
     ].map(extract).join("\n");
     const run = new Function("state", "quoteSessionDraftComparisonKey", `
       let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "", draft: "" };
-      const ownQuoteSaves = { page: "page-1" }, halfTypedReMessage = { now: () => null }, entryNotKept = null, filesWaiting = { files: [] };
+      const ownQuoteSaves = { page: "page-1" }, halfTypedReMessage = { now: () => null }, entryNotKept = null, filesNotCopied = null, filesWaiting = { files: [] };
       ${program}
       const draftKey = JSON.stringify({ quoteBasisSections: [], lineItems: [] });
       rememberRecoveryAcknowledgedDraft(state.quoteSessionId, state.pricingDraftVersion, draftKey);
@@ -137,7 +137,7 @@ const cases = {
     };
     const localStorage = syntheticStorage(entries);
     const window = { localStorage, sessionStorage: syntheticStorage() };
-    const declarations = ["isPlainObject", "safeQuoteSessionId", "BrowserTabRecovery", ...(source.includes("class OwnQuoteSaves {") ? ["OwnQuoteSaves"] : []),
+    const declarations = ["isPlainObject", "safeQuoteSessionId", "BrowserTabRecovery", "FilesWaiting", ...(source.includes("class OwnQuoteSaves {") ? ["OwnQuoteSaves"] : []),
       ...["recoveryRecordIsHeld", "recoveryRecordHasUnsavedDraft", "recoveryCopyMissesFile", "isOpenSavedQuoteCopy", "savedQuoteCopyIsUnsaved", "recoveryEntryNotKept", "recoveryReMessage", "recoveryCopyFingerprint", "newQuoteHasWork", "newQuoteCopyHasWork"]
         .filter((name) => source.includes(`function ${name}(`))].map(extract).join("\n");
     const run = new Function("window", "now", "selfId", `
@@ -154,6 +154,26 @@ const cases = {
     `);
     const removed = run(window, now, ids.self);
     return { ids, removed, kept: Object.keys(localStorage.snapshot()).sort() };
+  },
+
+  // #429 row 34: this tab takes over a closed tab's quote while its own copy names a file that was not added. own: the sign-in
+  // that own copy is of.
+  ownRedCards({ own }) {
+    const ids = { self: "a".repeat(32), closed: "b".repeat(32) };
+    const copy = (browserRecoveryScope, name, sessionId) => JSON.stringify({ version: 1, browserRecoveryScope, quoteSessionId: sessionId, filesWaiting: [{ name, type: "application/pdf", size: 9, sessionId }] });
+    const localStorage = syntheticStorage({
+      [`swooshz_quote_session_v2:${ids.self}`]: copy(own, "own.pdf", "quote-synthetic-1"),
+      [`swooshz_quote_session_v2:${ids.closed}`]: copy("scope-1", "closed.pdf", "quote-synthetic-2"),
+    });
+    new Function("window", "ids", `
+      ${["QUOTE_SESSION_STORAGE_KEY", "WORKSPACE_VIEW_STORAGE_KEY", "DASHBOARD_OPERATION_STORAGE_KEY", "AUTH_RECOVERY_STORAGE_KEY", "OWN_SAVES_STORAGE_KEY", "TAB_SEEN_STORAGE_KEY", "TAB_HALF_DONE_STORAGE_KEY"].map(constant).join("\n")}
+      ${["isPlainObject", "safeQuoteSessionId", "LEGACY_TAB_RECORD_KEYS", "BrowserTabRecovery", "FilesWaiting"].map(extract).join("\n")}
+      ${extract("browserTabRecovery").replace("legacyKeys: LEGACY_TAB_RECORD_KEYS,", "legacyKeys: LEGACY_TAB_RECORD_KEYS, windowRef: window,")}
+      browserTabRecovery.tabId = ids.self;
+      browserTabRecovery.takeQuoteOf(ids.closed);
+    `)({ localStorage, sessionStorage: syntheticStorage() }, ids);
+    return Object.entries(localStorage.snapshot()).filter(([key]) => key.startsWith("swooshz_quote_session_v2:"))
+      .map(([key, value]) => [key === `swooshz_quote_session_v2:${ids.self}`, JSON.parse(value).filesWaiting.map(({ name }) => name)]);
   },
 
   // #209 rows 42 and 68: the records left for a sign-in (keepScope; "" is Logout), and storage the browser refuses.

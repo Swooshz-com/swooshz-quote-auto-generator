@@ -141,6 +141,12 @@ class TabRecoveryRowsTest(unittest.TestCase):
             f"swooshz_quote_session_v2:{ids['recent']}", f"swooshz_tab_seen_v1:{ids['recent']}",
         ]))
 
+    def test_a_closed_tabs_quote_keeps_this_tabs_red_cards_only_of_the_same_sign_in(self):
+        # #429 row 34: what an earlier person's copy in this tab names is not for the one signed in now.
+        for own, files in (("scope-1", ["closed.pdf", "own.pdf"]), ("scope-2", ["closed.pdf"])):
+            with self.subTest(own=own):
+                self.assertEqual(run_case(self, "ownRedCards", {"own": own}), [[True, files]])
+
     def test_a_change_of_person_takes_only_other_peoples_records(self):
         # #209 row 68: Logout clears every window's records; somebody else's sign-in clears all but theirs, a copy cut short
         # included as long as it names them. Row 42: storage the browser refuses stops nothing.

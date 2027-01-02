@@ -203,7 +203,7 @@ const quoteSaveConflict = {held() {return false;}, report() {return false;}, off
 const refusedQuoteSave = {hold() {}, refused() {}, clear() {}, noteFiles() {}, say() {}};
 // Which saves are this page's own (#209) is covered by tests/test_quote_page_saves.py and tests/test_leaving_the_page_browser.py.
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
-let entryNotKept = null;
+let entryNotKept = null, filesNotCopied = null;
 const halfTypedReMessage = { now: () => null, restore() {} };
 // What a file card shows is covered by tests/test_upload_marks_browser.py.
 const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} }, uploadCards = { mark() {} };

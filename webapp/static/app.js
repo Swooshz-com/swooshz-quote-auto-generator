@@ -5038,10 +5038,35 @@ class FilesWaiting {
     return this.files.map(({ name, type, size, sessionId }) => ({ name, type, size, sessionId }));
   }
 
-  restore({ filesWaiting: files }) {
-    const named = (Array.isArray(files) ? files : []).filter((file) => isPlainObject(file) && typeof file.name === "string" && file.name);
-    this.files = named.map(({ name, type, size, sessionId }) => (
+  // The files that a stored copy names, each lost by now.
+  static ofCopy(copy) {
+    const named = (Array.isArray(copy?.filesWaiting) ? copy.filesWaiting : []).filter((file) => isPlainObject(file) && typeof file.name === "string" && file.name);
+    return named.map(({ name, type, size, sessionId }) => (
       { name, type: String(type || ""), size: Number(size) || 0, sessionId: safeQuoteSessionId(sessionId || ""), lost: true }));
+  }
+
+  // These files and those that only the others name. One of a new quote without an id belongs to the copy it is in.
+  static joined(files, others) {
+    const isSame = (a, b) => a.name === b.name && a.size === b.size && a.sessionId === b.sessionId;
+    return [...files, ...others.filter((other) => other.sessionId && !files.some((file) => isSame(file, other)))];
+  }
+
+  // The copy of another tab that this tab takes over, with the files this tab's own copy names beside it.
+  static besideOwn(copy, own) {
+    if (own?.browserRecoveryScope !== copy.browserRecoveryScope) return copy;
+    const named = FilesWaiting.ofCopy(copy);
+    const files = FilesWaiting.joined(named, FilesWaiting.ofCopy(own));
+    return files.length > named.length ? { ...copy, filesWaiting: files } : copy;
+  }
+
+  restore(copy) {
+    this.files = FilesWaiting.ofCopy(copy);
+  }
+
+  // The files that another tab's copy names are asked for here from now on, without the rest of that copy.
+  takeFrom(copy) {
+    this.files = FilesWaiting.joined(this.files, FilesWaiting.ofCopy(copy));
+    saveSessionState();
   }
 }
 
@@ -5635,15 +5660,17 @@ function emptyQuoteCompanyFields() {
 class BrowserTabRecovery {
   // quoteRecordKeys: the records that go with a quote copy, the copy itself (quoteRecordKey) included.
   // isHeldQuote(record, tabId): the quote record holds work its quote lacks; the idle clean-up keeps it.
+  // besideOwn(record, own): a closed tab's quote record as this tab, whose own record it replaces, takes it over.
   // isHalfDone(scope): this page holds something under that sign-in that no record has.
   // onSignIn(scope): a page of this browser opened under this sign-in's scope. onSignOut(scope): one signed out of it.
   // onSignOutStep(tabId, step): that tab's Logout has "started", "failed" or "signed out".
-  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, isHalfDone = () => false, onSignIn = () => {}, onSignOut = () => {}, onSignOutStep = () => {}, windowRef = window, now = () => Date.now() }) {
+  constructor({ recordKeys, legacyKeys, quoteRecordKey, quoteRecordKeys = [quoteRecordKey], isHeldQuote = () => false, besideOwn = (record) => record, isHalfDone = () => false, onSignIn = () => {}, onSignOut = () => {}, onSignOutStep = () => {}, windowRef = window, now = () => Date.now() }) {
     this.recordKeys = recordKeys;
     this.legacyKeys = legacyKeys;
     this.quoteRecordKey = quoteRecordKey;
     this.quoteRecordKeys = quoteRecordKeys;
     this.isHeldQuote = isHeldQuote;
+    this.besideOwn = besideOwn;
     this.isHalfDone = isHalfDone;
     this.onSignIn = onSignIn;
     this.onSignOut = onSignOut;
@@ -5762,6 +5789,7 @@ class BrowserTabRecovery {
   takeQuoteOf(tabId) {
     const storage = this.window.localStorage;
     const taken = [];
+    const { value: own } = BrowserTabRecovery.readRecord(storage, this.key(this.quoteRecordKey));
     try {
       if (storage.getItem(`${this.quoteRecordKey}:${tabId}`) === null) return false;
       for (const name of this.quoteRecordKeys) {
@@ -5772,6 +5800,9 @@ class BrowserTabRecovery {
         taken.push([name, value]);
         storage.setItem(this.key(name), value);
       }
+      const { value: record } = BrowserTabRecovery.readRecord(storage, this.key(this.quoteRecordKey));
+      const both = own && record ? this.besideOwn(record, own) : record;
+      if (both !== record) storage.setItem(this.key(this.quoteRecordKey), JSON.stringify(both));
     } catch {
       // Without room for it here, the copy stays the closed tab's.
       try { taken.forEach(([name, value]) => { storage.removeItem(this.key(name)); storage.setItem(`${name}:${tabId}`, value); }); } catch { /* Best-effort. */ }
@@ -5779,6 +5810,18 @@ class BrowserTabRecovery {
     }
     this.removeTabRecords(tabId);
     return true;
+  }
+
+  // Another tab's quote copy without this key of it; the rest stays for the browser's "Reopen closed tab".
+  dropFromCopyOf(tabId, name) {
+    try {
+      const storage = this.window.localStorage;
+      const key = `${this.quoteRecordKey}:${tabId}`;
+      const { value } = BrowserTabRecovery.readRecord(storage, key);
+      if (value?.[name] === undefined) return;
+      delete value[name];
+      storage.setItem(key, JSON.stringify(value));
+    } catch { /* The copy stays as it was. */ }
   }
 
   removeTabRecords(tabId) {
@@ -6119,6 +6162,7 @@ const browserTabRecovery = new BrowserTabRecovery({
   quoteRecordKeys: [QUOTE_SESSION_STORAGE_KEY, OWN_SAVES_STORAGE_KEY],
   isHalfDone: (scope) => scope === currentBrowserRecoveryScope() && entryIsHalfDone(),
   isHeldQuote: (record, tabId) => savedQuoteCopyIsUnsaved(record, tabId) || newQuoteCopyHasWork(record),
+  besideOwn: FilesWaiting.besideOwn,
   onSignIn: (scope) => {
     if (scope === currentBrowserRecoveryScope()) signInElsewhere.signedIn();
     else if (currentBrowserRecoveryScope()) leaveForAnotherSignIn(scope);
@@ -6237,6 +6281,8 @@ class SignInElsewhere {
       renderMessages([], "", { source: "basis_chat" });
       sayUnreadReReply();
     }
+    // No refresh follows that would say it. Said once that save is in, as it tells that the new quote is saved.
+    sayFilesNotCopied({ afterSave: true });
   }
 }
 
@@ -6852,6 +6898,9 @@ class DraftFileContents {
     this.copy = { sessionId: "", sourceSessionId: "", designs: [] };
     // The files a save was refused with for a limit, or for one that cannot be read, which the server does not hold.
     this.refused = { sessionId: "", keys: new Set() };
+    // The files that saves without an answer sent since the server last said what it holds, so it may hold them: the keys of
+    // each list. whole: the keys are all that one save sent, and not what a page opened again can tell of it.
+    this.unheard = [];
   }
 
   // This quote is a copy of another and not saved yet: its first save names the source, so the server knows its files
@@ -6866,8 +6915,23 @@ class DraftFileContents {
     this.copy = { ...this.copy, designs: [] };
     if (!files) return;
     const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    // An earlier list with all of these files broke the same limit, so it was not stored either.
+    const keys = files.map(this.keyOf);
+    this.unheard = this.unheard.filter((sent) => !sent.whole || !keys.every((key) => sent.keys.has(key)));
     this.refused = { sessionId, keys: new Set(files.filter((file) => !this.heldRecord(file)).map(this.keyOf)) };
     this.onStanding();
+  }
+
+  // A save that sent this list got no answer.
+  noteUnheardSave(files) {
+    if (!files) return;
+    this.unheard.push({ keys: new Set(files.map(this.keyOf)), whole: true });
+    this.onStanding();
+  }
+
+  // A save without an answer may have taken this file to the server, which has said nothing of it since.
+  mayBeHeld(file) {
+    return this.unheard.some(({ keys }) => keys.has(this.keyOf(file)));
   }
 
   copySourceFor(sessionId) {
@@ -6875,8 +6939,18 @@ class DraftFileContents {
   }
 
   // This tab's copy came back with a change the server lacks, which may be a file: which list the server holds is not known.
-  noteUnsavedCopy() {
+  // unheard: a save from before got no answer, and may have taken the files there.
+  noteUnsavedCopy({ unheard = false } = {}) {
     this.server = { ...this.server, files: null, said: false };
+    if (unheard) this.unheard.push({ keys: new Set(this.namedKeys()), whole: false });
+    this.onStanding();
+  }
+
+  // The server said that it has no such quote: the first save never arrived, so it has none of the files (#390 row 69). Not
+  // a list of its files: the next save is still the first one, with its whole list.
+  noteNoQuote() {
+    this.server = { ...this.server, sessionId: safeQuoteSessionId(state.quoteSessionId || ""), none: true };
+    this.unheard = [];
     this.onStanding();
   }
 
@@ -6901,6 +6975,7 @@ class DraftFileContents {
   // saved: a save with this list was accepted, so none of an earlier, refused one is left out any more.
   noteServerFiles(sessionId, files, { saved = false } = {}) {
     if (saved) this.refused = { sessionId: "", keys: new Set() };
+    this.unheard = [];
     const said = Array.isArray(files);
     const { headerLogo } = state;
     const logoIsLost = said && headerLogo && !referenceFileHasPayload(headerLogo) && !files.some((file) => this.keyOf(file) === this.keyOf(headerLogo));
@@ -6983,19 +7058,20 @@ class DraftFileContents {
     return this.serverSaid() ? this.server.files.find((held) => this.keyOf(held) === this.keyOf(file)) : undefined;
   }
 
-  // The server said which files it holds for the open quote, and this is not one of them.
+  // The server said which files it holds for the open quote, and this is not one of them, or that it has no such quote.
   serverLacks(file) {
-    return this.serverSaid() && !this.heldRecord(file);
+    const { none, sessionId } = this.server;
+    return (none === true && sessionId === safeQuoteSessionId(state.quoteSessionId || "")) || (this.serverSaid() && !this.heldRecord(file));
   }
 
   // How a file of the quote stands, for its card on Upload: "saved" when the server said it holds it and nothing of it is
   // missing here; "missing" when neither has it, or the last save was refused with it; "" while that is not known, as for
-  // one still on its way, and for a saved one this page could not read.
+  // one still on its way or sent with a save that got no answer, and for a saved one this page could not read.
   standingOf(file) {
     const record = quoteSaveConflict.held() ? undefined : this.heldRecord(file);
     if (record) return referenceFileIsHere(file) || record.held === true ? "saved" : "";
     const known = this.serverSaid() || ["create", ""].includes(state.pricingDraftVersion);
-    if (!known || state.quoteViewOnly) return "";
+    if (!known || state.quoteViewOnly || this.mayBeHeld(file)) return "";
     if (referenceFileIsHere(file) || this.picturesAreComing()) {
       return this.refused.sessionId === safeQuoteSessionId(state.quoteSessionId || "") && this.refused.keys.has(this.keyOf(file)) ? "missing" : "";
     }
@@ -7759,11 +7835,16 @@ class OwnQuoteSaves {
     return { before, sent: this.sent, headers: OwnQuoteSaves.headers(this.sent) };
   }
 
-  // No answer, or a server failure: the save may be there, so it stays unanswered. Refused, it never will be. One that went
-  // through is settled by accepted(), once the page has read its version.
-  answered(sending, { ok, status, data } = {}) {
-    if (this.sent !== sending.sent || data?.fetch_failed || data?.request_superseded || !status || status === 408 || status >= 500
-      || (ok && data?.status !== "unsaved")) return;
+  // The server answered that it did not store a save. With no answer, or a server failure, the save may be there.
+  static isRefused({ ok, status, data } = {}) {
+    return !(data?.fetch_failed || data?.request_superseded || !status || status === 408 || status >= 500 || (ok && data?.status !== "unsaved"));
+  }
+
+  // A save that may be there stays unanswered. Refused, it never will be. One that went through is settled by accepted(), once
+  // the page has read its version.
+  answered(sending, result = {}) {
+    const { status, data } = result;
+    if (this.sent !== sending.sent || !OwnQuoteSaves.isRefused(result)) return;
     this.sent = sending.before.sent;
     this.kept = sending.before.kept;
     this.store();
@@ -7934,6 +8015,7 @@ function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
   const acknowledged = recoveryAcknowledgement();
   const copy = { ...snapshot, page: ownQuoteSaves.page, cleanAt: acknowledged ? { ...acknowledged, open: recoveryWorkIsOpen(snapshot.basisChat) } : null };
   if (entryNotKept && entryNotKept.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) copy.entryNotKept = entryNotKept;
+  if (filesNotCopied && filesNotCopied.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) copy.filesNotCopied = filesNotCopied;
   const reMessage = halfTypedReMessage.now();
   if (reMessage) copy.reMessage = reMessage;
   if (filesWaiting.files.length) copy.filesWaiting = filesWaiting.forCopy();
@@ -8617,6 +8699,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   ownQuoteSaves.restore(isOwnedBrowserSnapshot ? savedState : null);
   if (isOwnedBrowserSnapshot) {
     entryNotKept = recoveryEntryNotKept(savedState);
+    filesNotCopied = recoveryFilesNotCopied(savedState);
     halfTypedReMessage.restore(savedState);
     filesWaiting.restore(savedState);
   } else filesWaiting.drop((file) => !file.sessionId);
@@ -8756,7 +8839,7 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   else {
     forgetRecoveryAcknowledgedDraft();
     if (!options.sessionId) {
-      draftFileContents.noteUnsavedCopy();
+      draftFileContents.noteUnsavedCopy({ unheard: Boolean(ownQuoteSaves.unanswered()) });
       // What it holds beyond the server's copy is not known, so the next save sends the whole quote, also for a tick (#209).
       refusedQuoteSave.hold({});
     }
@@ -8854,15 +8937,25 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
   if (!validQuoteDraftVersion(version) && !(version === "create" && own)) return;
   const clean = !ownQuoteSaves.changeIsUnheard() && recoveryCleanDraftVersion() === version;
   const recoveryEpoch = browserRecoveryEpoch;
-  const { ok, status, data } = await getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
+  const ask = () => getJson(`/api/quote-sessions/${encodeURIComponent(sessionId)}`,
     { persistSession: false, sessionId, expectedStatus: 404, headers: OwnQuoteSaves.headers(own) });
+  const isGone = ({ status: answer, data: body }) => answer === 404 && body?.error === "Not found";
+  let said = await ask();
+  // The first save may be on its way still, from the page this one was a moment ago, and its files are said to be gone below.
+  if (version === "create" && isGone(said) && draftFileContents.unloaded().length) {
+    await new Promise((resolve) => { window.setTimeout(resolve, draftFileContents.askAgainMs); });
+    said = await ask();
+  }
+  const { ok, status, data } = said;
   if (recoveryEpoch !== browserRecoveryEpoch || safeQuoteSessionId(state.quoteSessionId || "") !== sessionId || state.pricingDraftVersion !== version) return;
   const hold = (reason) => {
     requireQuoteDraftReopen(reason);
     state.activeAppView = "quote";
   };
-  if (status === 404 && data?.error === "Not found") {
-    // Only the app itself says so, and only of a quote saved before; on the Dashboard nothing is at stake.
+  if (isGone(said)) {
+    // Only the app itself says so. Of a quote whose first save never arrived it means that its files are only here; of one
+    // saved before nothing is at stake on the Dashboard.
+    if (version === "create") draftFileContents.noteNoQuote();
     if (version === "create" || state.activeAppView !== "quote") return;
     if (!clean || entryNotKept || basisChatReplyWaits(state.basisChat, state.activeJob)) {
       hold("NOT_FOUND");
@@ -22661,6 +22754,7 @@ async function saveCurrentQuoteSession(options = {}) {
       && unchangedDraftLedgerMatches(session, expectedVersion));
     if (!validAcknowledgement) {
       const { limit_message: limit, quote_too_long: tooLong } = quoteSessionSaveFailureFrom(result);
+      if (!OwnQuoteSaves.isRefused(result)) draftFileContents.noteUnheardSave(payload.draft_files);
       draftFileContents.noteRefusedSave(limit && !tooLong ? payload.draft_files : null);
       return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
     }
@@ -23253,6 +23347,52 @@ function sayEntryNotKept() {
   if (!entryNotKept?.text) return;
   const { message, ...notice } = entryNotKeptNotice(entryNotKept);
   showQuoteNotSavedModal(message, "Not saved", notice);
+}
+
+// The files that "Save as a new quote" could not copy, { count, sessionId } of the new quote: kept with the tab's browser copy
+// until staff have been told, also when the sign-in ends while the copy is saved (#429).
+let filesNotCopied = null;
+
+function recoveryFilesNotCopied(copy) {
+  const { count, sessionId } = isPlainObject(copy.filesNotCopied) ? copy.filesNotCopied : {};
+  return Number.isInteger(count) && count > 0 && sessionId && sessionId === safeQuoteSessionId(copy.quoteSessionId || "") ? { count, sessionId } : null;
+}
+
+// What a message about the new quote ends with, or "" when it has all its files.
+function filesNotCopiedWords(count) {
+  const them = count === 1 ? "it" : "them";
+  return count ? ` ${withErrorCode(`${count} file${count === 1 ? "" : "s"} could not be copied, because the other quote no longer has ${them}. Add ${them} again.`, "NOT_FOUND")}` : "";
+}
+
+function filesNotCopiedAreSaid() {
+  if (!filesNotCopied) return;
+  filesNotCopied = null;
+  saveSessionState();
+}
+
+// The page opened again, or went on after a new sign-in, before it could say so. afterSave: not before what the page still has
+// to save is in.
+function sayFilesNotCopied({ afterSave = false } = {}) {
+  const note = filesNotCopied;
+  if (!note) return;
+  const isSaved = () => validQuoteDraftVersion(state.pricingDraftVersion) && safeQuoteSessionId(state.quoteSessionId || "") === note.sessionId;
+  const savesFirst = () => afterSave && !quoteSaveConflict.held() && (appIsBusy() || quoteHasUnsentChange());
+  const saved = isSaved() || savesFirst();
+  showQuoteNotSavedModal((saved ? savedAsNewQuoteWords(note.sessionId) : inNewQuoteWords(note.sessionId)) + filesNotCopiedWords(note.count), saved ? "Saved as a new quote" : undefined, {
+    isTrue: () => filesNotCopied === note && (savesFirst() || saved === isSaved()),
+    waits: () => !elements.excelGeneratingModal.hidden || savesFirst(),
+    anyView: true,
+    shown: filesNotCopiedAreSaid,
+  });
+}
+
+function savedAsNewQuoteWords(sessionId) {
+  const reference = dashboardShortSessionReference({ session_id: sessionId });
+  return `Your work is saved as a new quote${reference ? `, Ref ${reference}` : ""}. The other quote was not changed.`;
+}
+
+function inNewQuoteWords(sessionId) {
+  return `Your work is in a new quote now, Ref ${dashboardShortSessionReference({ session_id: sessionId })}.`;
 }
 
 // Signing out in another window cleared this one's copy as well: with nothing unsaved here, it stays cleared (#209).
@@ -24438,22 +24578,33 @@ async function readReferencesToOpenQuote() {
 
 // A tab closed before its last change to a quote was saved left the change in its browser copy: this tab takes the newest copy
 // that isWanted(record, tabId) over, so the change is saved, or said if the quote changed since (#209). A copy whose work did
-// reach the server goes, unless a file was not added there.
+// reach the server goes.
 // onlyIfSure: a copy whose tab may still be open stays where it is.
-async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
-  let copies = [];
+// namesFiles(record, tabId): of this copy only the names of the files that were not added come to this tab (#429).
+async function openClosedTabCopy(isWanted, { onlyIfSure = false, namesFiles = () => false } = {}) {
+  let copies = [], naming = [];
   try {
     copies = browserTabRecovery.otherTabCopies(isWanted);
+    naming = browserTabRecovery.otherTabCopies((record, tabId) => !isWanted(record, tabId) && namesFiles(record, tabId));
   } catch { /* A browser that refuses its storage kept no copy. */ }
-  if (!copies.length) return false;
+  if (!copies.length && !naming.length) return false;
   let loadsAgain = false;
   state.quoteSessionRestoreBusy = true;
   setDashboardLoadingState(true, dashboardOperationLoadingOptions({ type: "modify" }));
   try {
+    // First, as this tab takes its own files with it when it loads again for a copy.
+    for (const { tabId, record } of naming) {
+      if (!await browserTabRecovery.claimClosed(tabId, { onlyIfSure })) continue;
+      filesWaiting.takeFrom(record);
+      browserTabRecovery.dropFromCopyOf(tabId, "filesWaiting");
+      browserTabRecovery.letGoOfClosed();
+    }
     for (const copy of copies) {
       if (!await browserTabRecovery.claimClosed(copy.tabId, { onlyIfSure })) continue;
-      if (!recoveryCopyMissesFile(copy.record) && await askAboutOtherTabCopy(copy) === "saved") removeOtherTabCopy(copy.tabId);
-      else if (browserTabRecovery.takeOver(copy.tabId)) {
+      if (await askAboutOtherTabCopy(copy) === "saved") {
+        filesWaiting.takeFrom(copy.record);
+        removeOtherTabCopy(copy.tabId);
+      } else if (browserTabRecovery.takeOver(copy.tabId)) {
         loadsAgain = true;
         break;
       }
@@ -24485,9 +24636,10 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   const isResume = options.resume === true;
   if (!safeSessionId || (!isResume && appIsBusy()) || state.quoteSessionRestoreBusy) return false;
-  const isUnsavedCopy = (record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId
-    && (savedQuoteCopyIsUnsaved(record, tabId) || (isOpenSavedQuoteCopy(record) && recoveryCopyMissesFile(record)));
-  if (!isResume && state.activeAppView === "dashboard" && await openClosedTabCopy(isUnsavedCopy)) return true;
+  const isOfQuote = (record) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId;
+  const isUnsavedCopy = (record, tabId) => isOfQuote(record) && savedQuoteCopyIsUnsaved(record, tabId);
+  const namesFiles = (record) => isOfQuote(record) && isOpenSavedQuoteCopy(record) && recoveryCopyMissesFile(record);
+  if (!isResume && state.activeAppView === "dashboard" && await openClosedTabCopy(isUnsavedCopy, { namesFiles })) return true;
   const operation = isResume ? normalizeDashboardOperation(options.operation || state.dashboardOperation || {}) : saveDashboardOperation({ type: "modify", sourceSessionId: safeSessionId });
   if (!operation) return false;
   state.dashboardOperation = operation;
@@ -24808,8 +24960,8 @@ function newQuoteNotMadeMessage(data) {
 // Basis decisions and Output, has no Excel or PDF of its own and no source prices: Confirm prices it for itself, and a
 // copy of a confirmed quote is priced in place. Returns { session, typedTaxStays }, { error } (the message staff see,
 // empty for the save's own; with notSaved the copy was made and only its last save failed), or null once isCurrent()
-// says the work was replaced.
-async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targetSessionId, isCurrent) {
+// says the work was replaced. onFiles: called once the copy has every file that it can have.
+async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targetSessionId, isCurrent, onFiles = () => {}) {
   const sourceHasOutput = draftHasOutput(draftState);
   const source = draftState;
   draftState = {
@@ -24836,6 +24988,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   state.savedLineAmounts = SavedLineAmounts.ofDraft(source, quoteFxMultiplier());
   draftFileContents.noteCopy(targetSessionId, sourceSessionId, draftFiles);
   await draftFileContents.load(draftFiles);
+  onFiles();
   // Target normalisation demotes copied claims. A new target grant comes only from Confirm's selection request:
   // sent by Confirm, or below for a copy of a confirmed quote (priceDuplicatedOutput).
   // It holds no price of its source's, so a pricing reference changed since then is taken as it is now.
@@ -29444,7 +29597,10 @@ class QuoteSaveConflict {
         const referencesRead = await readReferencesToOpenQuote();
         if (!pageStays()) return false;
         copied = referencesRead || state.authenticationRecoveryRequested
-          ? await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, newClientQuoteSessionId(), isCurrent)
+          ? await saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, newClientQuoteSessionId(), isCurrent, () => {
+            const count = draftFileContents.unloaded().length;
+            filesNotCopied = count ? { count, sessionId: safeQuoteSessionId(state.quoteSessionId) } : null;
+          })
           : { error: withErrorCode(COPY_REFERENCES_UNREAD_MESSAGE, "PRICING_REFERENCE_UNAVAILABLE") };
         // Gone with a quote deleted before its pictures were here: staff hear of it, as the copy lacks them (#429).
         filesMissing = draftFileContents.unloaded().length;
@@ -29457,39 +29613,38 @@ class QuoteSaveConflict {
       }
     }
     if (!copied || !isCurrent()) return false;
-    const them = filesMissing === 1 ? "it" : "them";
-    const missing = filesMissing ? ` ${withErrorCode(`${filesMissing} file${filesMissing === 1 ? "" : "s"} could not be copied, because the other quote no longer has ${them}. Add ${them} again.`, "NOT_FOUND")}` : "";
+    const missing = filesNotCopiedWords(filesMissing);
     if (copied.notSaved) {
       // The work is on this page as the new quote, with its prices: the next save sends them.
       showCopyOnPage(copied);
-      const here = `Your work is in a new quote now, Ref ${dashboardShortSessionReference({ session_id: state.quoteSessionId })}.`;
+      const here = inNewQuoteWords(state.quoteSessionId);
       // Held, as when the answer was cut off, the dialog has its two ways out and says why.
       const held = this.held();
       const failure = held ? copied.notSaved : { ...copied.notSaved, copy_unsaved: `${here} ${NEW_QUOTE_LAST_SAVE_FAILED_MESSAGE}` };
       // The dialog closes by itself once a save goes through, but not while it also names files to add again.
       refusedQuoteSave.refused(filesMissing ? copied.notSaved : failure);
-      showQuoteNotSavedModal((held ? `${here} ` : "") + quoteSessionDraftSynchronizationFailureMessage(failure) + missing);
+      showQuoteNotSavedModal((held ? `${here} ` : "") + quoteSessionDraftSynchronizationFailureMessage(failure) + missing, undefined, { shown: filesNotCopiedAreSaid });
       return false;
     }
     if (!copied.session) {
-      showQuoteNotSavedModal((copied.error || "Your work could not be saved as a new quote. Please try again.") + missing);
+      showQuoteNotSavedModal((copied.error || "Your work could not be saved as a new quote. Please try again.") + missing, undefined, { shown: filesNotCopiedAreSaid });
       return false;
     }
     // Staff go on in the new quote as it was saved, as Modify quote opens it.
     const opened = await modifyDashboardQuote(copied.session.session_id);
     if (!isCurrent()) return false;
     if (!opened) showQuoteFlow();
-    const reference = dashboardShortSessionReference(copied.session);
     showExcelGeneratingModal({
       eyebrow: "Quote workspace",
       title: "Saved as a new quote",
-      message: `Your work is saved as a new quote${reference ? `, Ref ${reference}` : ""}. The other quote was not changed.${copied.typedTaxStays ? ` ${COMMERCIAL_DETAILS_REASON}` : ""}${missing}`,
+      message: `${savedAsNewQuoteWords(copied.session.session_id)}${copied.typedTaxStays ? ` ${COMMERCIAL_DETAILS_REASON}` : ""}${missing}`,
     });
     elements.excelGeneratingSpinner.hidden = true;
     elements.excelGeneratingActions.hidden = false;
     elements.excelGeneratingActionButton.hidden = true;
     elements.excelGeneratingModal.classList.add("is-ready");
     elements.excelGeneratingCloseButton?.focus();
+    filesNotCopiedAreSaid();
     return true;
   }
 
@@ -30713,6 +30868,7 @@ async function boot() {
   quoteSaveConflict.report({ once: true });
   halfTypedReMessage.sayIfNotPutBack();
   sayEntryNotKept();
+  sayFilesNotCopied();
   quoteSaveConflict.noteSize();
   if (newSignIn) saveWorkspaceViewState();
   if (takenFrom && !state.quoteSessionDraftSaveStarted) await sayNewQuoteWasLeft(filesGoneFromQuote());
