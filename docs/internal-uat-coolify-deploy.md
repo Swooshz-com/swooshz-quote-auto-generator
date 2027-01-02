@@ -1532,8 +1532,12 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      is signed in, and with which role, before its first write.
    - **What stops it:** its browser has no network of its own. Every request is
      judged and sent by one guard, which refuses a write that is not to one of
-     the run's own items and then stops the run. Exit code 0 is a pass, 1 a
-     failure or something left behind, 2 a run that did not start.
+     the run's own items and then stops the run. Exit code 0 is a pass. 1 is a
+     run that did run, and failed, left something behind or could not write its
+     result: it says which, and without its result it is no pass. 2 is a run that
+     did not start and made nothing. The clean line gives 0 when nothing of the run
+     is there, 1 when something is left, or when it could not check that or write it
+     down, and 2 when it did not start, so it took nothing away.
    - **Ctrl+C ends it at once** when it was started on Windows through
      `toolkit env run`, as above: its items stay on the app until the clean line
      below has been run. Closing the window or stopping the task does the same,
@@ -1543,10 +1547,11 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      task, a crash, a closed laptop), run the clean line it printed first, started
      as here. So do it whenever the window is back at its prompt and the run has
      not said how many lines pass, or ends with "Clean-up is not complete" and
-     that line: then something of it is, or may be, left. The line needs no OK,
+     that line: then an item on its list is, or may be, left. The line needs no OK,
      works after a rollback too, and can be run again until it reports nothing
      left. If it says that an item may still appear (its save was never answered),
-     run it once more before step 9:
+     it ends with that sentence each time: run it once more before step 9, and that
+     is enough:
 
      ```powershell
      node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-env.cjs" run --names SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_READONLY_LOGIN_PASSWORD,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_EMAIL,SWOOSHZ_SQAG_LIVE_TEST_STAFF_LOGIN_PASSWORD -- node scripts\live-feature-run.mjs clean --run "_logs\live-run\<tag>\items.jsonl"
@@ -1572,10 +1577,16 @@ Run the PowerShell blocks on the laptop from the repository folder. Replace
      is not on its list, so a quote staff save meanwhile is safe too. At the
      end, delete what it made and check that nothing else is gone and that the
      default template is unchanged. An item staff deleted themselves meanwhile
-     is not a failure. The run leaves nothing for the owner to look at: the
-     owner makes their own quote in their own test. An item the result names as
-     left, or as new and not proved the run's (`not_proved_ours`), needs a
-     person to look at it.
+     is not a failure. When another default template is set, the run says what it
+     was and what it is now, and is no pass: it never sets it, but cannot tell a
+     person from a fault of the app. Ask the admins. If one of them set it, record
+     that beside the result: it is no failure of the app either, but only when the
+     result names nothing else. So `stopped`, `errors` and `notices` are empty, and
+     no line reads `FAIL`. Anything there is a failure as ever, and the screen names
+     it too. The clean line says the same of the template and still gives 0. The run
+     leaves nothing for the owner to look at: the owner makes their own quote in
+     their own test. An item the result names as left, or as new and not proved the
+     run's (`not_proved_ours`), needs a person to look at it.
    - **3D files:** when the page takes them and `release-settings.json` names the
      3D helper, this run adds step 6's made-up `.blend` to its first quotes, one
      of each sign-in. The admin's is analysed with it: the same one paid analysis as
