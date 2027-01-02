@@ -35,6 +35,13 @@ class PublicationStoragePostgresTest(PublicationStorageCases, unittest.TestCase)
             told, newer = page_saves.QuotePageSavesTest().told_as_a_save_lands(backend, "quote-own-meanwhile", page_saves.PAGE)
             self.assertEqual(told, {"arrived": newer, "wrote_last": newer}, "told of another quote than the one sent")
 
+    def test_the_block_whose_x_took_a_line_out_is_saved_until_the_lines_next_decision(self):
+        # tests/test_quote_line_decisions.py asks the same of local files and SQLite.
+        with self.case("memory"):
+            backend = page_saves.lines.DatabaseBackend(self)
+            backend.fixture = self
+            self.assertEqual(page_saves.lines.QuoteLineDecisionsTest().block_marks_as_saved(backend), page_saves.lines.BLOCK_MARKS)
+
     def test_concurrent_publication_save_and_delete_use_real_database_locks(self):
         for adapter in ("memory", "s3"):
             with self.subTest(adapter=adapter), self.case(adapter):

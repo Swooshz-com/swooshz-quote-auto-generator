@@ -272,6 +272,33 @@ const cases = {
     })()`), ["manual", 500], "a typed price is lost with an item the pricing reference no longer has");
   },
 
+  // The pricing reference lost a line's item: the first price staff type on its row, or Included, stays through the next Confirm,
+  // which takes the lost item's name off the row (#209).
+  lostItem() {
+    run(`
+      take("SGD", "b"); state.pricingReferences = [{ ...state.pricingReferences[0], items: [] }];
+      const lost = (variant, options) => priced("vinyl", variant, options, { pricing_keyword: "vinyl" });
+      const confirmed = (own) => {
+        const given = normalizeOutputRow({ ...row("vinyl", { pricing_keyword: "vinyl" }), pricing_authority: buildPricingAuthority("historical", row("vinyl", { pricing_keyword: "vinyl" })) });
+        quoteOf([given]); state.outputRows = [own]; state.lineItems = [normalizeLineItem(own)];
+        HeldOutput.clearForBasisChange();
+        const confirm = new HeldOutput(state.heldOutput), rows = confirm.basisRows(state.lineItems);
+        const kept = confirm.keptIn(rows.map(normalizeOutputRow));
+        return [kept.rows[0].pricing_keyword || "", kept.rows[0].pricing_authority.variant, shown(kept.rows[0]), kept.messages];
+      };
+    `);
+    assert.deepEqual(json(`confirmed(lost("manual", { price: 500, priceCurrency: "SGD" }))`), ["", "manual", "500.00", []]);
+    assert.deepEqual(json(`confirmed(lost("included"))`), ["", "included", "Included", []]);
+    // A later change of currency names the kept price before Confirm goes on, as it did while the row named the lost item.
+    assert.equal(json(`(() => {
+      take("SGD", "b"); state.pricingReferences = [{ ...state.pricingReferences[0], items: [] }];
+      const given = normalizeOutputRow({ ...row("vinyl"), pricing_authority: buildPricingAuthority("manual", row("vinyl"), { price: 500, priceCurrency: "SGD" }) });
+      quoteOf([given]); state.quoteBasisSections[0].lines[0].pricing_keyword = "vinyl";
+      take("USD", "c"); state.pricingReferences = [{ ...state.pricingReferences[0], items: [] }];
+      return uncountedTypedRows().length;
+    })()`), 1);
+  },
+
   // The message is a small box: it names 20 rows, with long words cut short, and says how many more there are.
   async longQuote() {
     run(`

@@ -27,7 +27,7 @@ import { CORE_STEPS, DELETE_STEPS, mustBeInThePdf, NotRun, PRICES as LIST_PRICES
 import { StepView } from "../scripts/lib/live-run-view.mjs";
 import { syntheticPdf } from "../scripts/lib/synthetic-quote-run.mjs";
 import { DesignFile, HELPER_DOWN, NOT_SWITCHED_ON, READING_STAGE, RunDesign } from "../scripts/lib/design-file.mjs";
-import { isPass, liveFeatureRun, parseArgs, RUN_FILES, whatIsLeft, withoutPrivate } from "../scripts/live-feature-run.mjs";
+import { isPass, liveFeatureRun, mayBeLeft, parseArgs, RUN_FILES, whatIsLeft, withoutPrivate } from "../scripts/live-feature-run.mjs";
 import { UsageError } from "../scripts/rehearsal-check.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -949,7 +949,7 @@ test("a run that left something, saw a page fault or a 5xx, was stopped or has a
   const good = { stopped: null, errors: [], clean_up: { ok: true }, counts: { pass: 1, fail: 0, not_run: 5 } };
   assert.equal(isPass(good), true);
   assert.equal(isPass({ ...good, notices: [], waited_out: ["Quote not saved"] }), true, "the box of a first try before the wait of the request limit");
-  for (const bad of [{ stopped: "x" }, { notices: ["Quote not saved"] }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { counts: { ...good.counts, fail: 1 } }, { ai: { within_cap: false, not_read: "x" } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
+  for (const bad of [{ stopped: "x" }, { notices: ["Quote not saved"] }, { errors: ["the server answered 502"] }, { clean_up: { ok: false } }, { clean_up: undefined }, { clean_up: { ok: true, default_template_same: false } }, { counts: { ...good.counts, fail: 1 } }, { ai: { within_cap: false, not_read: "x" } }]) assert.equal(isPass({ ...good, ...bad }), false, JSON.stringify(bad));
 });
 
 test("a price list's delete names the version it was read at, and none on a server that gives none", async () => {
@@ -1092,6 +1092,29 @@ test("what a clean-up leaves is printed by name: what it could not delete, and w
   const stuck = await cleaning({ stuck: true });
   assert.deepEqual(whatIsLeft({ left: stuck.left, ...stuck.check }), [`price list ${NAME} price_list`, `profile ${NAME} profile`, `template ${NAME} template`, quote].map((item) => `Still there, though the app said it was deleted: ${item}. A person must look.`));
   assert.deepEqual(whatIsLeft({ left: [], not_checked: "x" }), []);
+});
+
+test("something may be left when, and only when, an item on the run's list is not known to be gone", async () => {
+  const quote = { kind: "quote", seat: "admin", id: FRESH };
+  // What became of the one item, as the list tells it; what the check after the clean-up saw, where it could look; the answer.
+  const cases = [
+    ["nothing was asked for", () => {}, null, false],
+    ["its save was never answered", () => {}, null, true, quote],
+    ["the app said no to it", (items, entry) => items.saidNo(entry), null, false, quote],
+    ["asked for again after a no, and never answered", (items, entry) => { items.saidNo(entry); items.sentAgain(entry); }, null, true, quote],
+    ["made", (items, entry) => items.made(entry), null, true, quote],
+    ["made and gone", (items, entry) => { items.made(entry); items.gone(entry); }, { ok: false, not_checked: "x" }, false, quote],
+    ["gone, the app said, and the check still sees it", (items, entry) => { items.made(entry); items.gone(entry); }, { ok: false, still_there: [quote], not_proved_ours: [] }, true, quote],
+    ["the app had it already, and nobody looked whose it is", (items, entry) => items.notOurs(entry), { ok: false, not_checked: "x" }, true, quote],
+    ["the app had it already, and it is new since the run began", (items, entry) => items.notOurs(entry), { ok: false, still_there: [], not_proved_ours: [quote] }, true, quote],
+    ["the app had it already, and it is not there", (items, entry) => items.notOurs(entry), { ok: true, still_there: [], not_proved_ours: [] }, false, quote],
+  ];
+  for (const [what, became, cleanUp, want, plan] of cases) {
+    const { items } = await ready();
+    for (const entry of items.left()) items.gone(entry);
+    became(items, plan && items.plan(plan));
+    assert.equal(mayBeLeft(items, cleanUp), want, what);
+  }
 });
 
 test("clean-up waits out the request limit once, and says what is left when a delete keeps failing", async () => {

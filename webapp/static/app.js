@@ -1893,6 +1893,7 @@ const BASIS_CHAT_DROPPED_MESSAGE = "The reply to your last Re message was not us
 // A save or delete whose answer, and then the list that would show it, could not be read (#209).
 const PROFILE_SAVE_UNCONFIRMED_MESSAGE = "The profile may have been saved, but the profile list could not be read to check. Press Save to check again.";
 const PROFILE_NEWEST_UNREAD_MESSAGE = "Not saved: a newer version of this company profile was saved after you loaded it, and it could not be read. Your changes are still here. Press Save to try again.";
+const PROFILE_CHANGED_WHILE_ASKED_MESSAGE = "Not saved: someone changed this company profile while this question was open. Your changes are still here. Press Save to be asked again.";
 const PROFILE_DELETE_UNCONFIRMED_MESSAGE = "The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.";
 const PRICING_REFERENCE_SAVE_UNCONFIRMED_MESSAGE = "The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.";
 // A delete names the version that was open when staff asked for it (#209).
@@ -4515,6 +4516,11 @@ function shownExchangeRateKey() {
   const pricesIn = picked ? normalizeCurrencyLabel(picked.currency) : quotePricesCurrency();
   // The quote goes to the picked one's currency with it, except one staff chose (takePricingReferenceCurrency).
   return `${pricesIn} ${picked && !quoteCommercialFieldIsTouched("quoteCurrency") ? pricesIn : quoteCurrencyControlValue()}`;
+}
+
+// What the rate box says then is for a pricing reference that is only picked: nothing of the quote, until Next takes it.
+function rateIsForThePick() {
+  return Boolean(untakenPricingReference()) && shownExchangeRateKey() !== exchangeRateKey();
 }
 
 function exchangeRateBoxIsAlways1() {
@@ -7736,6 +7742,9 @@ function lineDecisionServerDraft(acknowledged, payload) {
     for (const key of ["custom_pricing", "custom_confirmed"]) {
       if (Object.hasOwn(decision, key)) matches[0][key] = decision[key];
     }
+    // The block whose X took the line out goes with its decision: one without it ends it.
+    if (decision.block_x) matches[0].block_x = decision.block_x;
+    else delete matches[0].block_x;
     // A standard row's decision is also kept by its id, as every whole save writes it.
     if (isPlainObject(draft.standardServiceRows) && Object.hasOwn(draft.standardServiceRows, decision.id)) {
       draft.standardServiceRows[decision.id] = standardServiceDecision(decision.tag);
@@ -9598,7 +9607,7 @@ function renderProfileOverwriteModal() {
         ? "Overwrite it with the imported quote company defaults? The current profile settings defaults will be replaced after saving."
         : "Overwrite it with the current quote company defaults? The saved profile settings will be replaced.",
       state.profileOverwriteConfirmOptions?.changedByOthers
-        ? "Someone changed this profile after you opened it. Overwrite replaces that change." : "",
+        ? "This profile was changed after this quote took it. Overwrite replaces that change." : "",
     ].filter(Boolean).join(" ");
     if (typeof elements.profileOverwriteText.querySelector === "function") {
       const title = elements.profileOverwriteText.querySelector("strong");
@@ -9867,7 +9876,7 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
   renderProfileNameModal();
   updatePresetButtons();
   try {
-    const attempt = await profileSaveAttempt(payload);
+    const attempt = { ...await profileSaveAttempt(payload), isImport };
     // An earlier save may have been done: the profile list is read before anything is sent again (#209).
     if (unconfirmed) {
       if (!await loadCompanyProfiles()) {
@@ -9878,7 +9887,8 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
       const saved = profileSavedBy(unconfirmed);
       if (saved && ["label", "details", "pack"].every((key) => unconfirmed[key] === attempt[key])) finishProfileSave(saved, safeLabel, isImport, layoutCopy);
       else {
-        if (saved) noteOwnCompanyProfileSave(saved);
+        // An import never reached Quote Company, so the version opened stays as it was: the next save merges it in, or asks (#209).
+        if (saved && !unconfirmed.isImport) noteOwnCompanyProfileSave(saved);
         resend = { ...options, ...profileResendOptions(unconfirmed, safeLabel, options) };
       }
       return;
@@ -9911,6 +9921,11 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
       if (opened && data.reason === "profile_revision_conflict") {
         const newest = listRead ? state.companyProfiles.find((profile) => profile.id === opened.id) : null;
         showProfileSaveFailure(failureMessage(newest ? companyProfileMergedNotice(takeNewestCompanyProfile(newest)) : PROFILE_NEWEST_UNREAD_MESSAGE, data));
+        return;
+      }
+      // Changed while the overwrite question was open: the next press asks again, about the newest version (#209).
+      if (data.reason === "profile_revision_conflict" && state.companyProfiles.some((profile) => profile.id === existingProfile?.id)) {
+        showProfileSaveFailure(failureMessage(PROFILE_CHANGED_WHILE_ASKED_MESSAGE, data));
         return;
       }
     }
@@ -11766,6 +11781,7 @@ function normalizeBasisLines(line = "") {
       if (confidence !== null) next.confidence = confidence;
       if (hasCustomPricing || normalizeBasisTag(parsed.tag) === "Custom") next.custom_pricing = true;
       if (line.custom_confirmed) next.custom_confirmed = true;
+      if (next.tag === "Exclude" && BASIS_PRICING_GROUPS.includes(line.block_x)) next.block_x = line.block_x;
       const possibleMatches = normalizePossiblePricingMatches(line.possible_pricing_matches || line.possible_catalog_matches || []);
       if (possibleMatches.length) next.possible_pricing_matches = possibleMatches;
       return next;
@@ -14154,6 +14170,8 @@ async function readPricingReferencesBeforeChoice() {
 
 function applyPendingPricingReferenceSelection() {
   const nextReference = pickedPricingReference();
+  // The rate staff typed for it goes into the quote with it; the 1 of one currency nobody typed.
+  if (rateIsForThePick() && !exchangeRateBoxIsAlways1() && !exchangeRateIsMissing()) markQuoteCommercialFieldTouched(elements.quoteExchangeRate);
   state.pricingReferenceSelectionIntent = null;
   if (!nextReference) return false;
   const unchanged = nextReference.id === state.pricingReferenceId
@@ -14444,6 +14462,13 @@ class StepMessagePopup {
 
   bind() {
     this.closeButton?.addEventListener("click", () => this.dismiss());
+    window.addEventListener("resize", () => this.letKeysScroll());
+  }
+
+  // A message taller than the screen scrolls inside itself; Tab then also stops at its words, so the arrow keys can scroll them.
+  letKeysScroll() {
+    if (this.list.scrollHeight > this.list.clientHeight) this.list.tabIndex = 0;
+    else this.list.removeAttribute("tabindex");
   }
 
   isOpen() {
@@ -14477,6 +14502,8 @@ class StepMessagePopup {
     this.popup.setAttribute("role", error ? "alert" : "status");
     this.popup.setAttribute("aria-live", error ? "assertive" : "polite");
     this.popup.hidden = false;
+    this.list.scrollTop = 0;
+    this.letKeysScroll();
     if (!error) {
       this.timers.push(window.setTimeout(() => {
         this.popup.classList.add("is-fading");
@@ -17347,14 +17374,13 @@ function basisUnmatchedOffer(line, row, section) {
 }
 
 // Whether staff typed the row's size in Output for a line left to price later (#209): its line has another one, and it stays
-// for later. After an X the row no longer says so; the Output set aside then still does, for the size the row has.
+// for later. After an X the row no longer says so; the Output set aside then still does, also at a size typed there since.
 function basisRowSizeIsForLater(row) {
   if (outputPricingIsDeferred(row)) return true;
   const id = row.source_basis_line_id;
   const held = basisPricingIndex ? basisPricingIndex.heldRows.get(id) || []
     : (state.heldOutput?.rows || []).filter((own) => own.source_basis_line_id === id);
-  return held.length === 1 && outputPricingIsDeferred(held[0])
-    && numberOrNull(held[0].quantity) === numberOrNull(row.quantity) && normalizeUnit(held[0].unit) === normalizeUnit(row.unit);
+  return held.length === 1 && outputPricingIsDeferred(held[0]);
 }
 
 // Whether two texts are one line's words: the same, or one is the other without the size it begins with, which goes out
@@ -18249,6 +18275,8 @@ function knownDetailsMergedLine(line, before, after) {
   // The applied draft took the item off for the new size, and this line stays at the size staff gave it.
   if (staffs && before.pricing_keyword && !after.pricing_keyword) return line;
   const merged = { ...knownDetailsMergedFields(line, before, after), ...(staffs ? { quantity: line.quantity } : {}) };
+  // With another item, a block's tick must not put it back: nobody saw that price.
+  if (!knownDetailsSameValue(merged.pricing_keyword, line.pricing_keyword)) delete merged.block_x;
   if (!basisLineAllowsOutput(line) || knownDetailsSameValue(merged.quantity, line.quantity)) return merged;
   // Ticked at the old quantity: open again, as the applied draft has it or, with an item staff chose, as an open line.
   const { custom_confirmed, ...open } = merged;
@@ -18884,7 +18912,14 @@ function applyBasisTag(sectionId, nextTag, lineIndex = null, group = null) {
 
 // The tick and X, and Re's Include or Exclude after Apply, all save a tag change through here.
 function commitBasisTagPlan(plan) {
-  const { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged } = plan;
+  const { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged, marksOnly } = plan;
+  // Staff pressed X on lines a block's X took out already: only whose X it is changes, so Output and the files stay, and
+  // only these lines are sent, as below. After a Confirm a save of lines cannot say that the basis stays confirmed.
+  if (marksOnly) {
+    state.quoteBasisSections = sections;
+    keepQuoteChange(changedLineIds.every(Boolean) ? { lineDecisions: changedLineIds } : {});
+    return;
+  }
   const outputsCleared = deferralChanged && HeldOutput.clearForBasisChange();
   const deletedRowsBack = HeldOutput.tagged(changedLineIds);
   if (pricingChanges.size) {
@@ -18923,11 +18958,14 @@ function basisLineWithoutTagsInWords(stored) {
   }
 }
 
+// A block's X notes its block on each line it takes out (block_x), and that block's tick puts those lines back wherever they
+// stand since (#209). Any other tick or X of a line, or another item for it, ends the note.
 function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null) {
   const sections = cloneQuoteBasisSections(state.quoteBasisSections);
   const section = sections.find((item) => item.id === sectionId);
   if (!section) return null;
   let changed = false;
+  let tagsChanged = false;
   let deferralChanged = false;
   const pricingChanges = new Map();
   const changedLineIds = [];
@@ -18939,7 +18977,9 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     if (lineIndex !== null && lineIndex !== index) return stored;
     // The block is the one the card shows the line in.
     const [shown = stored] = group ? normalizeBasisLines(stored) : [];
-    if (group && (basisLineIsInformationalDimension(shown) || basisPricingGroup(shown, section) !== group)) return stored;
+    const isOut = normalizeBasisTag(shown.tag) === "Exclude";
+    if (group && (basisLineIsInformationalDimension(shown) || (basisPricingGroup(shown, section) !== group
+      && !(nextTag !== "Exclude" && isOut && shown.block_x === group)))) return stored;
     const line = basisLineWithoutTagsInWords(stored);
     const row = basisPricingRow(line, section);
     const offer = nextTag === "Exclude" ? "" : basisUnmatchedOffer(line, row, section);
@@ -18964,18 +19004,23 @@ function planBasisTagChanges(sectionId, nextTag, lineIndex = null, group = null)
     const customPricing = isCustomPricingBasisLine(line) || resolvedTag === "Custom";
     const customConfirmed = customPricing && nextTag !== "Exclude";
     const currentTag = normalizeBasisTag(line.tag);
-    if (line === stored && currentTag === resolvedTag && (!customPricing || Boolean(line.custom_confirmed) === customConfirmed)) return stored;
+    const blockX = group && resolvedTag === "Exclude" && (currentTag !== "Exclude" || line.block_x) ? group : "";
+    const sameTag = line === stored && currentTag === resolvedTag && (!customPricing || Boolean(line.custom_confirmed) === customConfirmed);
+    if (sameTag && (line.block_x || "") === blockX) return stored;
     changed = true;
+    tagsChanged = tagsChanged || !sameTag;
     wordsChanged = wordsChanged || line !== stored;
     changedLineIds.push(line.id || line.source_line_item_id || "");
+    const { block_x, ...own } = line;
     return {
-      ...line,
+      ...own,
+      ...(blockX ? { block_x: blockX } : {}),
       tag: resolvedTag,
       ...(customPricing ? { custom_pricing: true, custom_confirmed: customConfirmed } : { custom_confirmed: false }),
     };
   });
   if (!changed && !pricingChanges.size) return null;
-  return { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged };
+  return { sections, deferralChanged, pricingChanges, changedLineIds, rowsBack, wordsChanged, marksOnly: !tagsChanged && !pricingChanges.size };
 }
 
 function basisChatIntroMessage() {
@@ -20305,6 +20350,9 @@ function applyRevisedRow(admitted) {
     || normalizeUnit(proposed.unit || "") !== normalizeUnit(before.unit || "");
   const { quantity_estimate, ...measured } = proposed;
   const line = { ...(resized ? measured : proposed), ...(tickTag ? { tag: itemFound ? currentTag : before.tag } : {}) };
+  // A block's tick still puts the line back, but not with another item: nobody saw that price.
+  if (before.block_x && (before.pricing_keyword || "") === (proposed.pricing_keyword || "")) line.block_x = before.block_x;
+  else delete line.block_x;
   // A row that keeps the price staff gave it has no item to pick for it.
   if (linked.length && ["manual", "included"].includes(heldPriceAuthority(linked[0])?.variant)) delete line.possible_pricing_matches;
   sections.find((section) => section.id === sectionId).lines[lineIndex] = line;
@@ -23157,6 +23205,7 @@ function filesUnreadMessage() {
 // sessionStateSaved: the caller has just written the browser copy, so it is not written twice. It is
 // not kept with the queued options, which can be replayed later.
 function queueQuoteSessionDraftStateSave({ sessionStateSaved = false, ...options } = {}) {
+  if (entryNotKept) forgetEntriesTypedAgain();
   if (openBoxHoldsSave(options)) return;
   blockedOutputDraftSaveOptions = null;
   if (!quoteSessionDraftStateCanSave()) return;
@@ -23206,8 +23255,44 @@ function sendWaitingQuoteSave({ leaving = false } = {}) {
 }
 
 // What was typed in a box when the page was left and the quote could not take, { text, sessionId }: kept with the tab's
-// browser copy until staff have been shown it.
+// browser copy until staff have been shown it. A window that stays open may close several: `boxes` has each one's words, its
+// place and what the quote held there (null: of an earlier page), and `text` names them all (#209).
 let entryNotKept = null;
+
+function setEntriesNotKept(boxes, sessionId) {
+  const words = boxes.map(({ text }) => text).filter(Boolean), last = words.pop() || "";
+  entryNotKept = boxes.length ? { text: words.length ? `${words.join('", "')}" and "${last}` : last, sessionId, boxes } : null;
+}
+
+// The place of an open box: its row and column in Output, its line on Quote Basis, or the custom currency on Upload.
+function placeOfBox(box) {
+  if (activeOutputEditor?.editor === box && box) return [outputRowIdentity(activeOutputEditor.row), box.dataset.outputEditorField];
+  return box?.dataset.basisSection ? [box.dataset.basisSection, box.dataset.basisLineIndex] : ["currency"];
+}
+
+// What the quote holds there, or "" when that row or line, or the row's price, is no longer there. Of a price who gave it, and
+// its amount and currency: not the number shown, which another exchange rate changes, nor the line's unit, words or section.
+function quoteHoldsAt([at, part]) {
+  if (at === "currency") return committedOutputCurrency;
+  const row = state.outputRows.find((each) => outputRowIdentity(each) === at);
+  if (row && part === "unit_price_override") {
+    const authority = outputPriceAuthority(row), price = pricingAuthorityPrice(authority);
+    return price === null ? "" : JSON.stringify([authority.variant, price, authority.price_currency]);
+  }
+  if (row) return JSON.stringify(row[part]);
+  const line = basisSections().find(({ id }) => id === at)?.lines[Number(part)];
+  return line ? JSON.stringify([line.quantity, line.unit]) : "";
+}
+
+// Staff gave a closed box's place something else since: that one is done. A message that waits behind another box goes on with
+// the others, in its turn.
+function forgetEntriesTypedAgain() {
+  const entry = entryNotKept;
+  if (!entry?.boxes || entry.sessionId !== safeQuoteSessionId(state.quoteSessionId || "")) return;
+  const waiting = waitingQuoteNotice.notices.find((notice) => notice.entry === entry);
+  setEntriesNotKept(entry.boxes.filter(({ place, held }) => !place || [held, ""].includes(quoteHoldsAt(place))), entry.sessionId);
+  if (waiting && entryNotKept?.text) Object.assign(waiting, entryNotKeptNotice(entryNotKept));
+}
 
 function recoveryEntryNotKept(copy) {
   const { text, sessionId } = isPlainObject(copy.entryNotKept) ? copy.entryNotKept : {};
@@ -23231,7 +23316,9 @@ function entryIsOpen() {
 // count there too. A box left empty is closed as with Escape.
 function keepOpenEntries({ leftAlone = false } = {}) {
   const notKept = (box) => {
-    entryNotKept = { text: String(box?.value ?? "").trim().slice(0, 80), sessionId: safeQuoteSessionId(state.quoteSessionId || "") };
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || ""), place = placeOfBox(box), isHere = (other) => other.place?.every((part, at) => part === place[at]);
+    const earlier = entryNotKept?.sessionId === sessionId ? entryNotKept.boxes || [{ text: entryNotKept.text, place: null }] : [];
+    setEntriesNotKept([...earlier.filter((other) => !isHere(other)), { text: String(box?.value ?? "").trim().slice(0, 80), place, held: quoteHoldsAt(place) }], sessionId);
   };
   const closesUntaken = (box) => {
     const typed = Boolean(box.value.trim());
@@ -23265,12 +23352,12 @@ function keepOpenEntries({ leftAlone = false } = {}) {
   closeBasisQuantityEditor(size);
 }
 
-function sayEntryNotKept() {
-  const entry = entryNotKept;
-  if (!entry?.text) return;
+function entryNotKeptNotice(entry) {
   const onItsQuote = state.activeAppView === "quote" && safeQuoteSessionId(state.quoteSessionId || "") === entry.sessionId;
   const where = onItsQuote ? "" : ` in quote Ref ${dashboardShortSessionReference({ session_id: entry.sessionId })}`;
-  showQuoteNotSavedModal(withErrorCode(`You were typing "${entry.text}"${where} when this page was left, and it was not saved. Enter it again.`, "NEEDS_INPUT"), "Not saved", {
+  return {
+    entry,
+    message: withErrorCode(`You were typing "${entry.text}"${where} when this page was left, and it was not saved. Enter it again.`, "NEEDS_INPUT"),
     isTrue: () => entryNotKept === entry,
     // After a message that is on the screen already.
     waits: () => !elements.excelGeneratingModal.hidden,
@@ -23279,7 +23366,13 @@ function sayEntryNotKept() {
       entryNotKept = null;
       saveSessionState();
     },
-  });
+  };
+}
+
+function sayEntryNotKept() {
+  if (!entryNotKept?.text) return;
+  const { message, ...notice } = entryNotKeptNotice(entryNotKept);
+  showQuoteNotSavedModal(message, "Not saved", notice);
 }
 
 // The files that "Save as a new quote" could not copy, { count, sessionId } of the new quote: kept with the tab's browser copy
@@ -23411,6 +23504,7 @@ function quoteLineDecisionRequest(ids) {
       if (typeof line[key] !== "boolean") return null;
       decision[key] = line[key];
     }
+    if (line.block_x && tag === "Exclude") decision.block_x = line.block_x;
     lines.push(decision);
   }
   const lineItems = [];
@@ -23604,9 +23698,9 @@ function handleQuoteDetailFieldChange(event = {}) {
     elements.stampLabel,
     elements.dateLabel,
   ].filter(Boolean).includes(event.target);
-  markQuoteCommercialFieldTouched(event.target);
   // A rate being typed is left alone until staff are done with it.
-  const rateField = event.target === elements.quoteExchangeRate;
+  const rateField = event.target === elements.quoteExchangeRate, forThePick = rateField && rateIsForThePick();
+  if (!forThePick) markQuoteCommercialFieldTouched(event.target);
   const typedRate = rateField ? Number(elements.quoteExchangeRate.value) : 1;
   if (!rateField || event.type === "change") {
     syncQuoteExchangeRateField();
@@ -23637,7 +23731,8 @@ function handleQuoteDetailFieldChange(event = {}) {
   // browser copy, which syncControlStates writes, once.
   if (commercialChanged) updateOutputHeader();
   syncControlStates();
-  if (quoteSessionDraftStateCanSave()) {
+  // A rate for a pick waits in the browser copy alone: a page just refreshed would else send the quote as it was (#209).
+  if (!forThePick && quoteSessionDraftStateCanSave()) {
     queueQuoteSessionDraftStateSave({ sessionStateSaved: true, quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
   }
 }
@@ -24790,8 +24885,11 @@ function copiedOutputRow(source, answer) {
     ["pricing_basis_amount", "approved_quote_amount"].forEach((field) => { if (source[field] != null) row[field] = source[field]; });
     // The grant is for the line and its catalogue item; the words it was first given for are its source's.
     const own = source.pricing_authority;
+    // A typed price or Included given while the row still named an item the pricing reference lost stays: only that name went.
+    const itemGone = given.variant !== "catalog" && Boolean(source.pricing_keyword) && !item
+      && pricingAuthorityContextMatches(given, { ...row, pricing_keyword: source.pricing_keyword });
     row.pricing_authority = given.variant === "catalog" && own?.variant === "catalog" && own.catalog_item_id === given.catalog_item_id
-      ? { ...given, context: own.context } : given;
+      ? { ...given, context: own.context } : itemGone ? { ...given, context: pricingAuthorityContext(row) } : given;
   } else {
     if (copiedRowHasCataloguePrice(source)) row.status = "unmatched";
     row.pricing_authority = buildPricingAuthority(given?.variant === "none" ? "none" : "historical", row);
@@ -27430,7 +27528,9 @@ function uncountedTypedRows() {
   const settled = new Set(rows.filter((row) => ["manual", "included"].includes(normalizePricingAuthority(row.pricing_authority, row)?.variant)).map(HeldOutput.idOf));
   return [...new Map(rows.filter((row) => {
     const id = HeldOutput.idOf(row), chosen = lines.get(id)?.keyword;
-    return typedPriceInOtherCurrency(row) && lines.has(id) && !settled.has(id) && (!chosen || chosen === String(row.pricing_keyword || ""));
+    // A row without an item also where its line still names one the pricing reference lost (#209).
+    return typedPriceInOtherCurrency(row) && lines.has(id) && !settled.has(id) && (!chosen || chosen === String(row.pricing_keyword || "")
+      || (!row.pricing_keyword && !pricingReferenceCatalogItem(currentPricingReference(), chosen)));
   }).map((row) => [HeldOutput.idOf(row), row])).values()];
 }
 

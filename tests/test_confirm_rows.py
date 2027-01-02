@@ -151,8 +151,10 @@ class ConfirmRowsTest(unittest.TestCase):
                  "Opening hours 9:00 to 18:00", "White door; Note:", "Custom made: arch", "Size: 3m x 2m", "Note 2 keys")
         lines = [{"id": "row-1", "tag": own, "text": text, **size} for text in words for own in ("Include", "Exclude", "Confirm") for size in ({}, {"quantity": 2, "unit": "nos"})]
         for line, tag, after in self.pressed(lines):
-            with self.subTest(line=line, press=tag):
-                self.assertEqual(after["stored"], line if line["tag"] == tag else {**line, "tag": tag, "custom_confirmed": False})
+            with self.subTest(line=line, press=tag, block=after["group"]):
+                # A block's X also notes its block, so that the block's tick finds the line again (#209 row 122).
+                noted = {"block_x": after["group"]} if after["group"] and tag == "Exclude" else {}
+                self.assertEqual(after["stored"], line if line["tag"] == tag else {**line, "tag": tag, "custom_confirmed": False, **noted})
                 self.assertEqual(after["kept"], [] if line["tag"] == tag else [{"quoteGenerated": False, "lineDecisions": ["row-1"]}])
 
     def test_a_row_of_an_older_quote_that_names_no_line_still_counts_as_its_lines(self):

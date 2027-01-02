@@ -256,7 +256,7 @@ def same_quantity(left: float | None, right: float | None) -> bool:
 # Ways people write the units the app knows, beyond the ones it reads itself.
 UNIT_SPELLINGS = (
     (re.compile(r"sq(uare)? ?m(et(er|re)s?|trs?)?"), "sqm"),
-    (re.compile(r"((linear|running) )?m(et(er|re)s?|trs?)|lm"), "m"),
+    (server.METRE_SPELLING_RE, "m"),
     (re.compile(r"each|ea"), "nos"),
 )
 

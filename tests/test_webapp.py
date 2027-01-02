@@ -26197,6 +26197,7 @@ const BASIS_FIELDS = [
   ["electrical", "Electrical"],
 ];
 eval(source.match(/^const PRICING_AUTHORITY_[A-Z_]+ = [^]*?;$/gm).join("\n").replace(/^const /gm, "var "));
+const BASIS_PRICING_GROUPS = ["Matched", "Review", "Unmatched"];
 const PRICING_REFERENCE_SOURCES = new Set(["company", "local", "bundled"]);
 const state = {
   pricingReferenceId: "synthetic-exhibition-fixture-pricing",
@@ -27389,7 +27390,7 @@ function linesValue(value) { return Array.isArray(value) ? value.join("\n") : St
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "rateIsForThePick", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27625,7 +27626,7 @@ function setInputValue(element, value = "") { if (element) element.value = Strin
 function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "rateIsForThePick", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -27820,7 +27821,7 @@ function setInputValue(element, value = "") { if (element) element.value = Strin
 // No pricing reference is picked here; that is in tests/test_own_currency_rate.py.
 function pendingPricingReferenceSelectionChanged() { return false; }
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "rateIsForThePick", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -28077,7 +28078,7 @@ function pendingPricingReferenceSelectionChanged() { return false; }
 function pricingReferenceChoiceIsOwed() { return false; }
 function updateSidePanelNav() {}
 eval([
-  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
+  "quotePricesCurrency", "quoteIsInReferenceCurrency", "exchangeRateKey", "untakenPricingReference", "shownExchangeRateKey", "rateIsForThePick", "exchangeRateBoxIsAlways1", "exchangeRateNumber", "exchangeRatesByKey", "setRateOfOneMeant", "ownCurrencyRateMessage", "quoteCommercialSnapshotPricingBasis",
   "hasOwnValue",
   "normalizeTaxLabel",
   "normalizeTaxRate",
@@ -28696,6 +28697,8 @@ function pendingPricingReferenceSelection() {
   return { pricingReferenceId: intent.id || intent.pricingReferenceId || "", source: intent.source || "" };
 }
 function clearQuoteCommercialReview() { state.quoteCommercialReview = null; state.quoteCommercialRecoveryError = ""; }
+// What the rate box holds for a pick is covered by tests/test_exchange_rate_browser.py.
+function rateIsForThePick() { return false; }
 // The currency and tax a new reference brings are covered by the rendered customer summary test.
 function takePricingReferenceCurrency() { return false; }
 function takePricingReferenceTax() { return false; }
@@ -32997,14 +33000,14 @@ for (const [name, tick, exclude] of [
     }
   }
 }
-// A line X'd after staff typed another size for it in Output, which its line does not have: the Output set aside says that it
-// was left for later at that size. The block it stands in and what the block's tick does go by the same.
+// A line X'd while the Output set aside says that it was left for later: also where staff typed another size there, which
+// the row no longer has, the block it stands in and what the block's tick does go by that.
 const typedSize = { quantity: 3, unit: "sets" };
 const heldRow = (more = {}) => ({ rows: [{ ...unpricedRow, ...typedSize, deferred_pricing: syntheticOffer, ...more }], confirmedRows: [], lines: [] });
 for (const [reason, held, selected, group] of [
   ["at the size typed", heldRow(), reference, "Unmatched"],
-  ["at another size than the one typed", heldRow({ quantity: 4 }), reference, "Review"],
-  ["at another unit than the one typed", heldRow({ unit: "nos" }), reference, "Review"],
+  ["at another size than the one typed", heldRow({ quantity: 4 }), reference, "Unmatched"],
+  ["at another unit than the one typed", heldRow({ unit: "nos" }), reference, "Unmatched"],
   ["asking for a price", heldRow({ deferred_pricing: undefined }), reference, "Review"],
   ["with a typed price", heldRow({ pricing_authority: { variant: "manual" } }), reference, "Review"],
   ["of another line", heldRow({ source_basis_line_id: "synthetic-other" }), reference, "Review"],

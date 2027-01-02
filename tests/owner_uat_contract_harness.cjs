@@ -127,7 +127,7 @@ if (input.mode==='reopen') {
     const c = {
       state: { quoteSessionId: 'synthetic-quote', pricingLedgerRevisions: { 'synthetic-quote': { row: 4 } },
         pricingDraftVersion: 'a'.repeat(64), lineItems: [{ price: null }], value: 1, outputRows: [], originalOutputRows: [] },
-      quoteSessionDraftSaveTimer: null, quoteSessionDraftSavePromise: null,
+      quoteSessionDraftSaveTimer: null, quoteSessionDraftSavePromise: null, entryNotKept: null,
       browserRecoveryEpoch: 0,
       blockedOutputDraftSaveOptions: null, blocked: false, quoteSaveConflict,
       currentPricingReference: () => null, pricingReferenceAuthorityBasis: () => null, serverQuoteCommercialReviewFromResponse: () => null,
@@ -254,7 +254,7 @@ if (input.mode==='reopen') {
   const code=['saveQuoteSessionDraftState','queueQuoteSessionDraftStateSave','sendQueuedQuoteSave','mergedQuoteSessionSaveOptions','clearQuoteSessionDraftSaveTimer','openBoxHoldsSave','resumeBlockedOutputDraftSave'].map(extract).join('\n')+'\n'+OWN_SAVES_STUB;
   function carrier() {
     const writes=[],releases=[],timers=new Map();let timerId=0;
-    const c={state:{quoteSessionId:'session-a',value:1,basisConfirmed:true,outputRows:[{}]},quoteSessionDraftSavePromise:null,quoteSessionDraftSaveTimer:null,blockedOutputDraftSaveOptions:null,blocked:false,Promise,JSON,Number,
+    const c={state:{quoteSessionId:'session-a',value:1,basisConfirmed:true,outputRows:[{}]},quoteSessionDraftSavePromise:null,quoteSessionDraftSaveTimer:null,entryNotKept:null,blockedOutputDraftSaveOptions:null,blocked:false,Promise,JSON,Number,
       appIsBusy:()=>false,sayOpenPriceBox:noop,blockedStepMessage:{refresh:noop},refusedQuoteSave,ListPriceChoices,quoteSavePace:new QuoteSavePace(),
       commitActiveOutputEditor:()=>c.blocked?'blocked':'unchanged',quoteSessionDraftStateCanSave:()=>true,saveSessionState:()=>{},
       currentQuoteSessionDraftState:()=>({value:c.state.value}),sessionFileRecordsFromDraft:()=>[],quoteSessionDraftComparisonKey:JSON.stringify,
@@ -321,7 +321,7 @@ if (input.mode==='reopen') {
   function fireTimers(){const pending=[...timers.values()];timers.clear();for(const timer of pending)timer();return pending.length;}
   const c={
     state:{outputRows:[],lineItems:[],quoteBasisSections:[],outputRevision:0,quoteSessionId:'synthetic-quote',basisConfirmed:true,pricingDraftVersion:'a'.repeat(64)},
-    activeOutputEditor:null,blockedOutputDraftSaveOptions:null,committedOutputCurrency:'',outputRowIdentities:new WeakMap(),
+    activeOutputEditor:null,blockedOutputDraftSaveOptions:null,entryNotKept:null,committedOutputCurrency:'',outputRowIdentities:new WeakMap(),
     quoteSessionDraftSaveTimer:null,quoteSessionDraftSavePromise:null,browserRecoveryEpoch:0,quoteSaveConflict,Promise,JSON,
     appIsBusy:()=>false,sayOpenPriceBox:noop,blockedStepMessage:{refresh:noop},refusedQuoteSave,ListPriceChoices,quoteSavePace:new QuoteSavePace(),
     buildPricingAuthority,normalizeOutputPricingAuthority,collectQuoteExchangeRate:()=>1,collectQuoteCurrency:()=>'SGD',quoteCommercialStateIsOwned,

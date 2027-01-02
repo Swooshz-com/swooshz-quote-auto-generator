@@ -25306,6 +25306,9 @@ def revise_operator_messages(payload: dict[str, Any]) -> list[str]:
 
 
 REVISE_METRE_RE = re.compile(r"\bmet(?:re|er)s?\b", re.IGNORECASE)
+# What is sold by the metre, in the other ways people write it: "lm", "mtr", "running metres".
+METRE_SPELLING_RE = re.compile(r"((linear|running) )?m(et(er|re)s?|trs?)|lm")
+REVISE_LENGTH_SPELLING_RE = re.compile(rf"(?<![^\W\d_])(?:{METRE_SPELLING_RE.pattern}|(?P<foot>feet|foot))")
 REVISE_UNIT_RE = re.compile(r"\s*([^\W\d_][\w.^\u00b2]*)(?:\s+([^\W\d_][\w.^\u00b2]*))?")
 # Number words only say that staff asked for a size the reply did not give; a size to bill is typed in digits.
 REVISE_NUMBER_WORDS = {word: value for value, word in enumerate(
@@ -25389,7 +25392,7 @@ REVISE_CLAUSE_END_RE = re.compile(rf"{REVISE_CLAUSE_MARK}|\b(?:and|or|but|then|a
 REVISE_WORD_RE = re.compile(r"[^\W\d_]+")
 # A plain request for a size: these words right in front of its number, and its unit or one of these ends right behind it.
 REVISE_SIZE_ASKED_RE = re.compile(
-    r"\b(?:make\s+(?:it|them|that)|(?:change|set|update|revise)(?:\s+it)?\s+to|should\s+be|(?P<size>qty|quantity|total)(?:\s+(?:to|is|should\s+be))?)\s*[:=]?\s*$",
+    r"\b(?:make\s+(?:it|them|that)|(?:change|set|update|revise)(?:\s+it)?\s+to|should\s+be|(?<=length)\s+to|(?P<size>qty|quantity|total)(?:\s+(?:to|is|should\s+be))?)\s*[:=]?\s*$",
     re.IGNORECASE)
 REVISE_SIZE_ENDS_RE = re.compile(rf"\s*(?:\Z|{REVISE_CLAUSE_MARK}|&|(?:and|or|for|please|pls)\b)", re.IGNORECASE)
 # Beside a number typed without "am" or a colon: it may be an hour ("from 9", "9 to 5", "10\u70b9").
@@ -25397,8 +25400,8 @@ REVISE_HOUR_BEFORE_RE = re.compile(r"(?:\b(?:from|at|after|before|between|till|u
 REVISE_HOUR_AFTER_RE = re.compile(r"\s*(?:(?:-|\u2013|to|and|till|until)\s*[\d;]|[\u70b9\u9ede])")
 
 
-# "2.1mH" is 2.1m high, as staff write it.
-REVISE_SIDE_LETTER_RE = re.compile(r"(?<=\d)(\s*[mc]?m)([whdl])\b")
+# "2.1mH" is 2.1m high, and "8 ftH" is 8 ft high, as staff write it.
+REVISE_SIDE_LETTER_RE = re.compile(r"(?<=\d)(\s*(?:[mc]?m|ft))([whdl])\b")
 # The stop of a word cut short before a number, which ends no clause: "no. 12", "rev. 3".
 REVISE_CUT_SHORT_RE = re.compile(r"\b([^\W\d_]{1,4})\.\s*(?=\d)")
 # The end of "it's" and "we'll", which names nothing.
@@ -25436,6 +25439,13 @@ def revise_word_names_a_side(word: str) -> bool:
     return bool(word) and bool(re.fullmatch(rf"{NAMED_SIDE}|{NAMED_HIGH}", word))
 
 
+def revise_side_of(word: str) -> str:
+    """The side a word names, by its first letter: "high", "height" and "tall" are "h"."""
+    if word in {"thick", "thickness"}:
+        return "t"
+    return ("h" if word == "tall" else word[:1]) if revise_word_names_a_side(word) else ""
+
+
 def revise_word_stands_alone(behind: str) -> bool:
     """Whether what follows a word leaves it on its own: an end or a joining word, as in "high", "high, white" and "high with lights", not "high gloss"."""
     word = REVISE_WORD_RE.match(behind.lstrip())
@@ -25461,6 +25471,7 @@ class ReviseNumber:
     located: bool = False  # where a thing is: "hung at 4.5m", "on the 5th floor"
     named: bool = False  # it comes right after its label: "hall 2", and not "hall quantity 2"
     follows: bool = False  # no other number stands between its label and it
+    sides: frozenset[str] = field(default=frozenset(), compare=False)  # the sides it is given, by letter: "1200mm wide 2100mm high", "width 1200mm height 2100mm"
 
     @staticmethod
     def all_in(text: Any) -> list["ReviseNumber"]:
@@ -25477,8 +25488,8 @@ class ReviseNumber:
         for match in REVISE_SIDES_RE.finditer(cleaned):
             first, second = (next(span for span in spans if span[1] <= at < span[2]) for at in (match.start(), match.end()))
             across |= {first[1]: second[0], second[1]: first[0]}
-        found = []
-        for value, start, end in spans:
+        found, claimed = [], -1
+        for at, (value, start, end) in enumerate(spans):
             opens, closes = max(at for at in ends if at <= start), min(at for at in ends if at >= end)
             ordinal = re.match(r"(?:st|nd|rd|th)\b", cleaned[end:])
             counts, unit_end = ("", ordinal.end()) if ordinal else revise_unit_at(cleaned[end:closes])
@@ -25492,6 +25503,15 @@ class ReviseNumber:
             # "13A" keeps its letter, whatever word that would be on its own.
             joined = not (ordinal or counts) and re.match(r"(?!x\b)[a-z]{1,2}\b", cleaned[end:closes])
             thing = (*after[:bool(joined)], *itertools.takewhile(lambda word: not revise_word_is_little(word) and word != "x", after[bool(joined):]))
+            # A side belongs to the number it stands behind ("1200mm wide 2100mm high"), and is claimed then, else to the one it stands in front of.
+            named = bool(labels) and labels[-1] == len(told) - 1
+            until = min([closes, *(span[1] for span in spans[at + 1:at + 2])])
+            near = thing[:len(REVISE_WORD_RE.findall(clear[end + unit_end:until])) - bool(re.match(r":\s*\d", cleaned[until:]))]
+            near = near[bool(near and REVISE_LENGTH_RE.fullmatch(near[0])):]
+            front = {revise_side_of(label)} - {""} if named else set()
+            behind = {*map(revise_side_of, (near[0], near[-1]))} - {""} if near and any(map(revise_side_of, (near[-1], thing[-1]))) else set()
+            sides = front if front and claimed != opens else front | behind
+            claimed = opens if len(near) == 1 and sides != front else -1
             side = counts == "length:metre" and any(map(revise_word_names_a_side, (label, *thing[:1])))
             found.append(ReviseNumber(
                 value, counts, label, bool(before) and before[-1] in {"the", "this", "these", "those"}, thing,
@@ -25503,7 +25523,7 @@ class ReviseNumber:
                 side=side, across=across.get(start),
                 located=revise_word_key(label) not in REVISE_ASKING_WORDS and bool(
                     re.search(rf"\b(?:{PLACE_RELATIONS})\s+(?:the\s+)?$" if ordinal else r"\bat\s*$", so_far)),
-                named=bool(labels) and labels[-1] == len(told) - 1,
+                named=named, sides=frozenset(sides),
                 follows=bool(label) and clear[clear.rfind(label, opens, start):start] == cleaned[clear.rfind(label, opens, start):start]))
         return ReviseNumber.with_the_name_of_their_list(found, [cleaned[one[2]:two[1]].strip() for one, two in itertools.pairwise(spans)])
 
@@ -25706,7 +25726,12 @@ def revise_misses_a_size(payload: dict[str, Any], current_line: dict[str, Any], 
     if tag is not None and normalize_basis_tag(tag) == "Exclude":
         return False
     own = revise_line_quantity_number(current_line.get("quantity"))
-    units = {revise_unit_at(each)[0] or pricing_unit_quantity_basis(each) for each in (normalize_pricing_unit(current_line.get("unit")) or "nos", unit)} - {""}
+
+    def read(text: Any) -> str:
+        """The text with each spelling of a metre or a foot as one: "12 lm" and "12 running metres" as "12 m", "12 feet" as "12 ft"."""
+        return REVISE_LENGTH_SPELLING_RE.sub(lambda length: "ft" if length["foot"] else "m", clean_multiline(text).lower().replace("\t", "\n"))
+
+    units = {revise_unit_at(each)[0] or pricing_unit_quantity_basis(each) for each in map(read, (normalize_pricing_unit(current_line.get("unit")) or "nos", unit))} - {""}
     # The units no row reader knows go by their own word: hours, days, pax, trips.
     names = {revise_word_key(each.removeprefix("other:")) for each in units if each.startswith("other:")}
     names |= REVISE_HOUR_UNITS if names & REVISE_HOUR_UNITS else set()
@@ -25716,22 +25741,13 @@ def revise_misses_a_size(payload: dict[str, Any], current_line: dict[str, Any], 
     old_times, new_times = ({time[0] for time in revise_clock_times(text)} for text in (current_line.get("text"), new_text))
     hours = {minute // 60 % 12 for minute in new_times - old_times} if old_times - new_times else set()
 
-    def side_of(word: str) -> str:
-        """The side a word names, by its first letter: "high", "height" and "tall" are "h"."""
-        if word in {"thick", "thickness"}:
-            return "t"
-        return ("h" if word == "tall" else word[:1]) if revise_word_names_a_side(word) else ""
-
     def sides_named(text: str) -> set[str]:
         """The sides staff name: "height of the wall", "2.4m high". "Deep red" and "w lights" name none."""
-        return {side_of(word[0]) for word in REVISE_WORD_RE.finditer(text) if revise_word_stands_alone(text[word.end():])} - no_side
+        return {revise_side_of(word[0]) for word in REVISE_WORD_RE.finditer(text) if revise_word_stands_alone(text[word.end():])} - no_side
 
     def unit_and_words(place: ReviseNumber) -> tuple[bool, tuple[str, ...]]:
         named = bool(own_name and place.thing and own_name.fullmatch(place.thing[0]))
         return named or place.counts in units, place.thing[named:]
-
-    def sides_given(place: ReviseNumber) -> set[str]:
-        return {side_of(word) for word in (*place.thing[-1:], *([place.label] if place.named else []))} - {""}
 
     def is_a_measure(place: ReviseNumber, asked: set[str]) -> bool:
         """ "2400mm", "65 inch", "900 wide" or "height 2400", and "H2400" or "2400 high door" where staff asked for that side. "10 deep red doors"
@@ -25741,10 +25757,12 @@ def revise_misses_a_size(payload: dict[str, Any], current_line: dict[str, Any], 
             return True
         label = [place.label] if place.named else []
         return place.counts in {"", "length:metre"} and (by_length or not in_own_unit) and any(
-            side_of(word) in asked or side_of(word) and len(word) > 1 and (len(things) == 1 or word in label) for word in (*things[:1], *label))
+            revise_side_of(word) in asked or revise_side_of(word) and len(word) > 1 and (len(things) == 1 or word in label) for word in (*things[:1], *label))
 
+    any_side = f"(?:{NAMED_SIDE}|{NAMED_HIGH})"  # "900mm high and wide" gives two
+    new_text = re.sub(rf"\b({any_side}) and (?={any_side}\s*(?:\Z|{REVISE_CLAUSE_MARK}))", r"\1 ", read(new_text))
     old, new = ReviseNumber.all_in(current_line.get("text")), ReviseNumber.all_in(new_text)
-    messages = [message.lower() for message in revise_operator_messages(payload)]
+    messages = [read(message) for message in revise_operator_messages(payload)]
     typed = [(message, place) for message in messages for place in ReviseNumber.all_in(message)]
     # "Height pls", said when Re asked what "make it 3m" is. "Make it high" asks for one thing more.
     replied = {side for said in messages if not ReviseNumber.all_in(said) and REVISE_ASKING_WORDS.isdisjoint(REVISE_WORD_RE.findall(said))
@@ -25758,21 +25776,18 @@ def revise_misses_a_size(payload: dict[str, Any], current_line: dict[str, Any], 
         if not asked or not (in_own_unit or REVISE_SIZE_ENDS_RE.match(after)):
             return False
         before = REVISE_CLAUSE_END_RE.split(message[:asked.start()].rstrip(" :"))[-1]
-        behind = after[named.end() if named else unit_end:].lstrip() if by_length else ""
-        sides = sides_named(before) | sides_named(REVISE_CLAUSE_END_RE.split(behind.lstrip("( "))[0])
+        behind = after[named.end() if named else unit_end:].lstrip(" ") if by_length else ""  # A new line says something else.
+        sides = sides_named(before) | sides_named(re.split(r"\d|\bnot\b", REVISE_CLAUSE_END_RE.split(behind.lstrip("( "))[0])[0])
         beside = REVISE_WORD_RE.match(behind)
-        if beside and side_of(beside[0]) not in no_side:
-            if revise_word_names_a_side(beside[0]) and revise_word_stands_alone(behind[beside.end():]):
-                return False  # "Make it 2.4m high" is no size of a wall sold by the metre.
-            sides.add(side_of(beside[0]))
+        sides |= {revise_side_of(beside[0])} - no_side if beside else set()
         # "Make it 10 nos" and "qty 10" are never "10mm thick", nor is "make it 12m" of that wall "12m high".
         if asked["size"] or by_length and not (sides or replied):
             return True
-        told = [sides_given(place) for place in new if place.value == number and is_a_measure(place, sides) and (not in_own_unit or unit_and_words(place)[0])]
+        told = [place.sides for place in new if place.value == number and is_a_measure(place, sides) and (not in_own_unit or unit_and_words(place)[0])]
         if (sides or replied) and all(given and given.isdisjoint(sides or replied) for given in told):
             return True  # "Height should be 900" is not "900mm wide".
         # "Make it 10, 10mm thick" says two things. "2400mm high", typed after "height should be 2400", says one again.
-        times = sum(place.value == number and not (said != message and sides_given(place) & sides and is_a_measure(place, set())) for said, place in typed)
+        times = sum(place.value == number and not (said != message and place.sides & sides and is_a_measure(place, set())) for said, place in typed)
         return not 0 < times <= len(told) - sum(place.value == number for place in old)
 
     return any(
@@ -29528,6 +29543,8 @@ def save_quote_session_from_browser(
 # A tick or X saves only the lines it changed (#429): the decision fields below, merged into the saved
 # draft under the same version check and ledger lock as a whole-quote save, which they then go through.
 QUOTE_LINE_DECISION_TAGS = frozenset({"Include", "Custom", "Exclude"})
+# The blocks of Quote Basis whose X can take a line out (app.js BASIS_PRICING_GROUPS).
+QUOTE_LINE_DECISION_BLOCKS = ("Matched", "Review", "Unmatched")
 QUOTE_LINE_DECISION_ROW_FIELDS = ("deferred_pricing", "unmatched_pricing_offer", "reincluded_catalog_selection")
 QUOTE_LINE_DECISION_ID_CHARS = 200
 QUOTE_LINE_DECISION_VALUE_CHARS = 5000
@@ -29573,7 +29590,7 @@ def quote_line_decision_request(payload: Any) -> dict[str, Any] | None:
     parsed_lines = []
     seen_lines: set[tuple[str, str, str]] = set()
     for line in lines:
-        if not isinstance(line, dict) or set(line) - {"custom_pricing", "custom_confirmed"} != line_keys:
+        if not isinstance(line, dict) or set(line) - {"custom_pricing", "custom_confirmed", "block_x"} != line_keys:
             return None
         section_id = quote_line_decision_id(line["section_id"], required=True)
         line_id = quote_line_decision_id(line["id"], required=False)
@@ -29581,7 +29598,8 @@ def quote_line_decision_request(payload: Any) -> dict[str, Any] | None:
         identity = (section_id, line_id, source_id)
         if (None in identity or not (line_id or source_id) or identity in seen_lines
                 or line["tag"] not in QUOTE_LINE_DECISION_TAGS
-                or any(key in line and type(line[key]) is not bool for key in ("custom_pricing", "custom_confirmed"))):
+                or any(key in line and type(line[key]) is not bool for key in ("custom_pricing", "custom_confirmed"))
+                or ("block_x" in line and line["block_x"] not in QUOTE_LINE_DECISION_BLOCKS)):
             return None
         seen_lines.add(identity)
         parsed_lines.append(dict(line))
@@ -29630,6 +29648,10 @@ def merge_quote_line_decisions(draft_state: Any, request: dict[str, Any]) -> dic
         for key in ("custom_pricing", "custom_confirmed"):
             if key in decision:
                 matches[0][key] = decision[key]
+        # The block whose X took the line out goes with its decision: one without it ends it.
+        matches[0].pop("block_x", None)
+        if "block_x" in decision:
+            matches[0]["block_x"] = decision["block_x"]
         # A standard row's decision is also kept by its id, as a whole-quote save writes it (standardServiceDecision).
         services = draft.get("standardServiceRows")
         if isinstance(services, dict) and decision["id"] in services:
