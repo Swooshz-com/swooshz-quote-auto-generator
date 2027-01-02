@@ -72,8 +72,8 @@ def as_before_these_rules():
     return patches
 
 
-class ListedLinesTest(unittest.TestCase):
-    """Each test's lines are {id: (words, the item the AI names, quantity, unit)}."""
+class ListedLines(unittest.TestCase):
+    """What a test needs to draft, page and print made-up lines: {id: (words, the item the AI names, quantity, unit)}."""
 
     row_items = {}  # {line id: the item its row names}, where that is not the line's own
 
@@ -182,6 +182,8 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual(done["status"], "completed", done)
         return path.printed()[:-len(reach.STANDARD_ROWS)]
 
+
+class ListedLinesTest(ListedLines):
     # Row 56: one name, two units
 
     def test_a_name_listed_in_two_units_keeps_the_item_the_ai_names(self):
@@ -609,6 +611,74 @@ class ListedLinesTest(unittest.TestCase):
         self.assertEqual(sorted((size, amount) for _words, size, amount in printed), sorted(
             [("2 nos", "170.0"), ("3 nos", "195.0"), ("4 nos", "260.0"), ("5 nos", "60.0"), ("6 nos", "72.0"), ("7 nos", "84.0"), ("8 nos", "96.0"), ("9 nos", "108.0"), ("10 nos", "650.0")]))
 
+    def test_a_thing_that_another_side_brings_waits_and_a_size_or_a_code_keeps_the_price(self):
+        """Rows 90, 91 and 93 from the AI's answer to the Excel, and as an API draft."""
+        self.list_items(listed("platform", "Platform", "nos", 65, object_families=["platform"]), listed("ramp", "Ramp to platform", "nos", 85, object_families=["access_slope"]),
+                        listed("tv", "TV monitor", "nos", 200, object_families=["screen_unit"]), listed("bracket", "Wall bracket for TV monitor", "nos", 20, object_families=["fixing_kit"]),
+                        listed("carpet", f"sqm {CARPET}", "sqm", 9, object_families=["floor_cover"]))
+        waits = {"size": ("[ Platform ] - 3m x 3m by client", "platform", 11, "nos"), "behind": ("Platform by client 3m x 3m", "platform", 12, "nos"), "client": ("Platform by client", "platform", 2, "nos"), "own": ("Client's own platform", "platform", 3, "nos"), "us": ("[ Platform ] - Not provided by us", "platform", 4, "nos"),
+                 "brackets": ("Platform {by others}", "platform", 5, "nos"), "no": (f"\u4e0d\u8981 {CARPET}", "carpet", 6, "sqm"), "brings": (f"{CARPET} \u5ba2\u6237\u81ea\u5907", "carpet", 7, "sqm")}
+        priced = {"inches": ('TV monitor 55" + wall bracket 40cm deep', "tv", 8, "nos"), "print": ("Platform, design by client", "platform", 9, "nos"), "for": (f"\u4e3a\u5ba2\u6237\u63d0\u4f9b{CARPET}", "carpet", 10, "sqm")}
+        lines = {**waits, **priced}
+        staff = self.staff_draft(lines)
+        for draft in (staff, self.api_draft(lines)):
+            self.assertEqual({line_id: (said[0], said[3]) for line_id, said in self.as_drafted(draft).items()},
+                             {line_id: ("", [line[1]]) if line_id in waits else (line[1], []) for line_id, line in lines.items()})
+        self.assertEqual({row["source_basis_line_id"] for row in staff["line_items"] if row.get("effective_unit_price")}, set(priced))
+        printed = self.excel(staff, {line_id: line[1] for line_id, line in waits.items()})
+        self.assertEqual(sorted((size, amount) for _words, size, amount in printed), sorted(
+            [("2 nos", "130.0"), ("3 nos", "195.0"), ("4 nos", "260.0"), ("5 nos", "325.0"), ("6 sqm", "54.0"), ("7 sqm", "63.0"), ("8 nos", "1600.0"), ("9 nos", "585.0"), ("10 sqm", "90.0"), ("11 nos", "715.0"), ("12 nos", "780.0")]))
+
+    def test_work_on_an_item_has_its_price_only_where_the_ai_names_the_item(self):
+        """Row 92: the code compares words and cannot tell work from a thing, so the AI is told (`test_pricing_catalog_prompt`)."""
+        self.list_items(listed("platform", "Platform", "nos", 65, object_families=["stage_deck"]))
+        lines = {"named": ("Dismantle platform", "platform", 3, "nos"), "left": ("Dismantle platform", "", 4, "nos"), "other": ("Dismantling of platform", "", 5, "nos")}
+        drafted = self.staff_draft(lines)
+        for draft in (drafted, self.api_draft(lines)):
+            self.assertEqual({line_id: (said[0], said[3]) for line_id, said in self.as_drafted(draft).items()},
+                             {"named": ("platform", []), "left": ("", ["platform"]), "other": ("", ["platform"])})
+        self.assertIsNone(self.excel(drafted))
+
+    def test_a_line_with_a_typed_price_keeps_its_items_name_through_another_analysis(self):
+        """Row 61: the new analysis changes only the detail. The row names its item by its id alone."""
+        first = {"floor": ("[ sqm vinyl floor finish ] - Red", "vinyl", 10, "sqm"), "light": ("[ LED arm light ] - Red", "arm", 3, "nos")}
+        again = {"floor": ("[ sqm vinyl floor finish ] - Blue", "vinyl", 10, "sqm"), "light": ("[ LED arm light ] - Blue", "arm", 3, "nos")}
+        other = {"floor": again["floor"], "light": ("Tall floodlight on tripod", "", 3, "nos")}
+        for kind, price, amounts in (("manual", {"price": 77.77}, ("777.7", "233.31")), ("included", {}, ("Included", "Included"))):
+            with self.subTest(kind):
+                self.setUp()
+                self.list_items(listed("vinyl", "sqm vinyl floor finish", "sqm", 9), listed("arm", "LED arm light", "nos", 15))
+                self.excel(self.staff_draft(first))
+                authority = s.exact_pricing_reference_authority(self.request, auth_session=self.path.fixture.auth)
+                for row in self.request["line_items"]:
+                    if row["source_basis_line_id"] in first:
+                        row["pricing_authority"] = s.build_pricing_authority(kind, row, reference_authority=authority, **price)
+                        row.update({"unit_price_override": 77.77} if price else {"price_mode": "Included", "unit_price_override": "Included"})
+                sent = copy.deepcopy(self.request)
+
+                def analysed(lines, job):
+                    answers = {}
+                    with self.replying(lines):
+                        self.path.routes.job(answers, "draft", {"type": "draft", "payload": self.path.saved(copy.deepcopy(sent)), "job_id": f"job-{kind}-{job}"})
+                    return json.loads(answers["draft: poll"][1])["result"]
+
+                said = self.as_drafted(analysed(again, "again"))
+                self.assertEqual((said["floor"][:2], said["light"][:2]), (("vinyl", "[ sqm vinyl floor finish ] - Blue"), ("arm", "[ LED arm light ] - Blue")))
+                # A line that is another thing now takes neither the name nor the price.
+                light = next(row for row in analysed(other, "other")["line_items"] if row["source_basis_line_id"] == "light")
+                self.assertEqual((light.get("pricing_keyword") or "", light.get("effective_unit_price")), ("", None))
+                # Confirm of the priced rows, and the Excel: each keeps what staff gave it.
+                self.assertEqual([amount for _words, _size, amount in self.made_again()], list(amounts))
+                # A quote saved while the fault was there, its lines without the name: Confirm still leaves the rows as staff priced them.
+                lost = copy.deepcopy(self.request)
+                for line in (line for section in lost["quote_basis_sections"] for line in section["lines"] if line["id"] in first):
+                    for key in ("pricing_keyword", "catalog_description", "pricing_reference_description", "catalog_unit_price"):
+                        line.pop(key, None)
+                    line.update(text="Blue", tag="Custom", custom_pricing=True, custom_confirmed=True)
+                kept = self.path.call("POST", "/api/line-items/normalize", self.path.saved(existing.WebappServerTest()._ledger_sync(lost)))
+                self.assertEqual([(row["pricing_authority"]["variant"], row.get("effective_unit_price")) for row in kept["line_items"] if row["source_basis_line_id"] in first],
+                                 [(kind, price.get("price"))] * 2)
+
     def test_a_line_whose_words_rule_the_shorter_item_out_is_still_priced_later(self):
         # Where the longer item's labels hold its whole name, the words rule the shorter one out, as they did before.
         self.list_items(*SCREENS_BY_NAME)
@@ -1033,6 +1103,62 @@ class LeftOpenTest(unittest.TestCase):
                 with self.subTest(words):
                     self.assertFalse(quote_engine.catalog_line_contradicts_item(words, lookup[item_id], catalog_items=evidence))
                     self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup[item_id], evidence), [item_id] if waits else [])
+
+    def test_which_lines_say_that_another_side_brings_their_item(self):
+        """Rows 90 and 93."""
+        lookup = s.pricing_catalog_runtime_lookup({"items": [
+            listed("platform", "Platform", "sqm", object_families=["floor_base"]), listed("stool", "Bar stool", "nos", object_families=["seat"]), listed("cushion", "Cushion for bar stool", "nos", object_families=["soft"]),
+            listed("carpet", f"sqm {CARPET}", "sqm", object_families=["cover"]), listed("sign", "Hall sign", "nos", object_families=["hall_sign"])]})
+        evidence = quote_engine.CatalogEvidence(list(lookup.values()))
+        for item_id, denied, kept in (
+                ("platform",
+                 ("Platform by client", "Platform, by the client", "Platform (by clients)", "Platform by organiser", "Platform by the organizers", "Platform by exhibitor", "Platform to be provided by customer",
+                  "Platform must be supplied by the venue", "Platform, by client: see plan", "[ Platform ] - By client", "Client's own platform", "Clients\u2019 own white platform", "Platform, client's own", "Platform is the client's own",
+                  "Platform (their own)", "Platform not provided by us", "Platform not by us", "Platform is not to be supplied by us", "Platform shall be supplied by others", "Platform will not be needed", "Platform no longer needed",
+                  "Platform will no longer be required", "Platform \u3014by others\u3015", "Platform \u300cby others\u300d", "Platform {by others}", "Platform \u300aby client\u300b", "Platform x2 by others", "Platform \u00d72 by others",
+                  # The mark behind a name in brackets is the app's own, and a line that waits has it without them.
+                  "[ Platform ] - x2 by others", "[ Platform ] - 2 nos by others", "[ Platform ] - 3 metres wide by others", "[ Platform ] - 3m x 3m by client", "Platform - 3m x 3m by client", "Platform - x2 by others",
+                  # What the item is like or how many there are, behind the words.
+                  "Platform by client 3m x 3m", "Platform by others 2 nos", "Platform by others x2", "Platform by client 2 nos", "Platform by client x2", "Platform by client white", "Platform by hall 3m wide", "[ Platform ] - by others 2 nos", "Platform by client 3m x 3m, white",
+                  "Platform client's own 3m x 3m", "Platform not needed 3m x 3m", "Platform, ramp by others white, platform by client",
+                  "Platform 3 metres wide by others", "Platform 6' by others", 'Platform 55" by client', "Platform A4 by others", "\u4e0d\u8981 platform", "\u4e0d\u8981 platform + ramp", "Platform \u5ba2\u6237\u81ea\u5907"),
+                 ("Platform, design by client", "Platform design by client", "Platform with logo by client", "Platform, ramp by client", "Platform, white by client", "Platform as requested by client", "Platform by client's request", "Platform approved by organiser",
+                  "Platform by hall 5", "Platform by the hall 5", "Platform by hall 5A", "Platform by hall 5, white", "Platform by hall E2 3m wide", "Platform by venue 2", "[ Platform ] - by hall 5", "Platform, white and round by client",
+                  "[ Platform ] - ramp by others", "Platform - ramp by others", "Platform - white, round by others", "[ Platform ] - white, round by others", "Platform by client logo", "Platform by others 2 nos ramp", "Platform not included 3m ramp", "[ Platform ] - not included 3m x 3m: ramp",
+                  "Platform by the hallway", "Platform by hall entrance", "Platform not provided by client", "No platform provided by hall", "Platform, not by client", "Platform provided by us", "Platform, ramp not provided by us", "Platform not by usual route",
+                  "Platform no longer than 3m", "Platform will not be needed after the show", "Koncept's own platform", "Our own platform", "Client's own design platform", "Platform for client's own use", "Platform, client's own colours",
+                  "Platform \u300aramp by others\u300b", "Platform \u4e0d\u8981 ramp")),
+                # An item that has the word in its own name.
+                ("sign", ("Hall sign by hall", "Hall's own hall sign"), ("Hall sign", "Hall sign at the hall")),
+                ("carpet", (f"\u4e0d\u8981 {CARPET}", f"\u4e0d\u8981\u3000{CARPET}", f"\u65e0 {CARPET}", f"{CARPET} \u4e0d\u5305\u542b", f"{CARPET} \u4e0d\u518d\u9700\u8981", f"{CARPET} \u5ba2\u6237\u81ea\u5907", f"{CARPET} \u5ba2\u6237\u81ea\u5907\u7684",
+                            f"{CARPET}\uff08\u7531\u5ba2\u6237\u63d0\u4f9b\u7684\uff09", f"{CARPET}\u7531\u4ed6\u4eba\u63d0\u4f9b", f"\u5ba2\u6237\u81ea\u5907{CARPET}", f"\u5ba2\u6236\u81ea\u5099{CARPET}", f"\u5ba2\u6237\u81ea\u5df1\u7684{CARPET}", f"{CARPET}\uff08\u5ba2\u6237\u81ea\u5df1\u7684\uff09"),
+                 (f"\u4e3a\u5ba2\u6237\u63d0\u4f9b{CARPET}", f"\u7ed9\u5ba2\u6237\u63d0\u4f9b {CARPET}", f"\u7531\u6211\u53f8\u4e3a\u5ba2\u6237\u63d0\u4f9b{CARPET}", f"{CARPET} \u7531\u6211\u53f8\u63d0\u4f9b", f"{CARPET}\u4e0d\u7531\u5ba2\u6237\u63d0\u4f9b",
+                  f"{CARPET} \u5ba2\u6237\u63d0\u4f9b\u8bbe\u8ba1", f"{CARPET}\uff0c\u56fe\u6848\u7531\u5ba2\u6237\u63d0\u4f9b", f"{CARPET} \u4e0d\u5305\u542b\u5b89\u88c5"))):
+            for words, waits in (*((words, True) for words in denied), *((words, False) for words in kept)):
+                with self.subTest(words):
+                    self.assertFalse(quote_engine.catalog_line_contradicts_item(words, lookup[item_id], catalog_items=evidence))
+                    self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup[item_id], evidence), [item_id] if waits else [])
+        # Brackets of another kind may hold a part that is meant: such a line waits for both, as it did.
+        for words in ("Bar stool \u300ccushion\u300d", "Bar stool {cushion}", "\u00abBar stool\u00bb cushion"):
+            with self.subTest(words):
+                self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup["stool"], evidence), ["stool", "cushion"])
+
+    def test_a_size_in_any_unit_or_a_code_says_only_what_the_item_is_like(self):
+        """Row 91."""
+        lookup = s.pricing_catalog_runtime_lookup({"items": [
+            listed("tv", "TV monitor", "nos", object_families=["screen_unit"]), listed("bracket", "Wall bracket for TV monitor", "nos", object_families=["fixing_kit"]), listed("led", "LED screen", "nos", object_families=["led_face"]),
+            listed("stand", "Stand for LED screen", "nos", object_families=["holder"]), listed("counter", "Counter", "nos", object_families=["counter_unit"]), listed("hub", "USB3 hub for counter", "nos", object_families=["port_box"]),
+            listed("truss", "Truss", "nos", object_families=["frame_bar"]), listed("corner", "F-34 corner for truss", "nos", object_families=["joint_piece"])]})
+        evidence = quote_engine.CatalogEvidence(list(lookup.values()))
+        for item_id, words, may_mean in (
+                *(("tv", f"TV monitor {size} + wall bracket 40cm deep", []) for size in ('55"', "55\u201d", "55''", "55 inch", "55-inch", "140 cm", "5 ft wide", "1.4 metres wide", "x2", "\u00d72", "2m high")),
+                ("led", "LED screen P2.5 + stand 2m high", []), ("led", "LED screen P3 has stand", []), ("counter", "Counter + USB3 hub", []),
+                # A code that is the other item's own, and a part with no sign in front of it.
+                *(("counter", words, ["counter", "hub"]) for words in ("Counter USB3 + hub", "Counter USB3 has hub", "Counter USB3 inc hub")), ("truss", "Truss F-34 + corner", ["truss", "corner"]),
+                # Another code, or half of one.
+                *(("truss", words, []) for words in ("Truss F-44 + corner", "Truss P-34 + corner", "Truss 34 + corner", "Truss 34cm + corner")), ("tv", 'TV monitor 55" wall bracket', ["tv", "bracket"])):
+            with self.subTest(words):
+                self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup[item_id], evidence), may_mean)
 
     def test_a_line_waits_wherever_a_word_of_relation_stands_in_a_name_or_a_line(self):
         words = "toward towards within outside upon atop underneath beneath alongside opposite beyond via throughout before during after".split()

@@ -164,6 +164,12 @@ class PromptCatalogTest(unittest.TestCase):
                 "line could be matched to them. Ask an admin to add the descriptions in Settings > Pricing Reference, "
                 "then press Re-Analyse.")}]})
 
+    def test_the_ai_is_told_that_an_items_price_pays_for_that_item_only(self):
+        """#446 row 92: staff and API quotes share this prompt (`test_staff_and_api_same_quote`)."""
+        prompt = existing.draft_prompt(self.payload())
+        self.assertIn("Generic word overlap alone is not enough. An item's price pays for that item only. When a line asks only for a job done to such an item, or only for something "
+                      "else used with it, do not choose that item: leave pricing_keyword empty, unless pricing_catalog lists that job or thing itself. ", prompt)
+
     def test_prompt_builder_never_builds_its_own_rows(self):
         # PR 514 G2 L5: a caller that passes no prompt catalogue cannot get a prompt that skipped the size stop.
         with self.assertRaises(TypeError):
