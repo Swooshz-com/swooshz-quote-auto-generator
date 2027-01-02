@@ -158,12 +158,30 @@ class OldPriceWordsTest(unittest.TestCase):
             ("down to five", [*[plain] * 5, out], could.format(named(arch, 5))),
             ("all X'd", [out] * 9, ""),
         )
+        for old_browser in (False, True):  # one of before 2024 has no Intl.Segmenter
+            for (name, _refused, text), said in zip(cases, self.said([{"refused": refused} for _name, refused, _text in cases], old_browser), strict=True):
+                with self.subTest(name, old_browser=old_browser):
+                    self.assertEqual(said, [text])
+
+    def said(self, steps, old_browser=False):
         done = subprocess.run([fixtures.require_node(self), "tests/standard_service_rows_harness.cjs"], cwd=fixtures.ROOT, capture_output=True, text=True, encoding="utf-8",
-                              input=json.dumps({"steps": [{"refused": refused} for _name, refused, _text in cases]}), timeout=60)
+                              input=json.dumps({"old_browser": old_browser, "steps": steps}), timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
-        for (name, _refused, text), step in zip(cases, json.loads(done.stdout)["steps"], strict=True):
-            with self.subTest(name):
-                self.assertEqual(step["said"], [text])
+        return [step["said"] for step in json.loads(done.stdout)["steps"]]
+
+    def test_every_shortened_text_gives_a_character_whole_or_not_at_all(self):
+        signs = {"a thumb with a skin tone": "\U0001F44D\U0001F3FD", "a flag": "\U0001F1F8\U0001F1EC", "a family": "\U0001F468\u200D\U0001F469\u200D\U0001F467",
+                 "a heart": "\u2764\uFE0F", "a letter with marks": "x\u0323\u0307", "the flag of Wales": "\U0001F3F4" + "".join(chr(0xE0000 + ord(letter)) for letter in "gbwls") + "\U000E007F"}
+        cases = [(name, sign, "a" * before + sign * 90) for name, sign in signs.items() for before in range(20)]
+        for old_browser in (False, True):
+            for (name, sign, text), said in zip(cases, self.said([{"shortened": text} for _name, _sign, text in cases], old_browser), strict=True):
+                with self.subTest(name, old_browser=old_browser, before=text.index(sign)):
+                    # The note of two equal lines, the words that do not fit, and the quotes that were not deleted.
+                    self.assertEqual(len(said), 3)
+                    for message in said:
+                        self.assertIn("...", message)
+                        left = message.replace(sign, "")
+                        self.assertEqual([hex(ord(part)) for part in left if part in sign[1:] or not part.isascii()], [], "a part of a character is shown")
 
     def test_rendered_message_names_the_words_of_each_line(self):
         with owned_browser_evidence_directory() as evidence_root:
