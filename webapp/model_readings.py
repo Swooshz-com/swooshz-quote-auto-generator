@@ -91,7 +91,7 @@ class ModelReadings:
         converter has this file or this call waits for another's conversion of the same one. Only for a job's own thread."""
         if file.kind not in SENT_KINDS or (file.kind == "glb" and not draw_glb):
             with self._reading_here:
-                return Reading(self._read(file, None, draw_glb=False), "read")
+                return Reading(self._evidence(file, file.load(), None, draw_glb=False), "read")
         key = (file.workspace_id, file.sha256, file.kind)
         while True:
             with self._lock:
@@ -114,15 +114,17 @@ class ModelReadings:
                 raise IntakeRefused(running.refused.code, running.refused.cause, running.refused.message)
             if running.evidence is not None:
                 return Reading(running.evidence, "kept")
-            # The first job failed for a reason of its own (its storage), so this one asks for itself.
+            # The first job could not get its own quote's file, so this one asks for its own.
 
     def _convert(self, key: Key, running: _Conversion, file: DesignFile, waiting: Sign) -> DesignEvidence:
         try:
-            running.evidence = self._read(file, _SignedConverter(self._converter, waiting), draw_glb=file.kind == "glb")
+            content = file.load()  # what this raises is of this quote: those who wait hold the file themselves
+            try:
+                running.evidence = self._evidence(file, content, _SignedConverter(self._converter, waiting), draw_glb=file.kind == "glb")
+            except IntakeRefused as refused:
+                running.refused = refused  # of the contents, so of everyone who waits for them
+                raise
             return running.evidence
-        except IntakeRefused as refused:
-            running.refused = refused
-            raise
         finally:
             with self._lock:
                 del self._running[key]
@@ -131,8 +133,8 @@ class ModelReadings:
             running.done.set()
 
     @staticmethod
-    def _read(file: DesignFile, converter: DesignConverter | None, *, draw_glb: bool) -> DesignEvidence:
-        return model_intake.read_design(file.load(), converter=converter, draw_glb=draw_glb,
+    def _evidence(file: DesignFile, content: bytes, converter: DesignConverter | None, *, draw_glb: bool) -> DesignEvidence:
+        return model_intake.read_design(content, converter=converter, draw_glb=draw_glb,
                                         max_bytes=model_intake.STAFF_DESIGN_FORMATS[file.kind].max_bytes)
 
     # ----- what is kept

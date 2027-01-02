@@ -153,25 +153,53 @@ class ModelReadingsTest(unittest.TestCase):
             pause.wait(0.01)
         self.fail("It never happened.")
 
-    def test_who_waits_gets_the_refusal_but_not_the_storage_failure_of_the_first(self):
-        for refused in (True, False):
-            with self.subTest(refused=refused):
-                self.signs.clear(), self.network.calls.clear()
+    def test_who_waits_gets_what_is_said_of_the_file_but_not_what_is_said_of_the_first_quote(self):
+        """The first quote can lose its file, or its storage can fail: that is its own, whatever the code. What the converter says is
+        of the file, which the others hold too."""
+        cases = (("the first quote lost the file", IntakeRefused("staff_model_not_held"), ["converted", "staff_model_not_held"], ["q2"]),
+                 ("its storage failed", OSError("synthetic"), ["OSError", "converted"], ["q2"]),
+                 ("the file is broken", None, ["model_unreadable"] * 2, ["q1"]))
+        for name, own, wanted, loads in cases:
+            with self.subTest(name):
+                self.signs.clear(), self.network.calls.clear(), self.loads.clear()
                 readings, results = self.readings(), []
                 working, go_on = threading.Event(), threading.Event()
 
                 def broken():
                     working.set()
                     go_on.wait(WAIT)
-                    raise IntakeRefused("staff_model_not_held") if refused else OSError("synthetic")
-                first = self.read_beside(readings, results, load=broken)
+                    raise own
+                if own is None:
+                    self.network.status, self.network.body = 422, {"error": "unreadable"}
+                    self.network.during = lambda: (working.set(), go_on.wait(WAIT))
+                first = self.read_beside(readings, results, load=broken if own else None)
                 self.assertTrue(working.wait(WAIT))
+                signs = len(self.signs)
                 second = self.read_beside(readings, results, quote="q2")
-                self.wait_for(lambda: self.signs)
+                self.wait_for(lambda: len(self.signs) > signs)
                 go_on.set()
                 first.join(WAIT), second.join(WAIT)
-                self.assertEqual(results if refused else sorted(results),
-                                 ["staff_model_not_held"] * 2 if refused else ["OSError", "converted"])
+                self.assertEqual((sorted(results), self.loads, len(self.network.calls)), (wanted, loads, 1))
+
+    def test_each_of_many_who_wait_reads_its_own_file_once(self):
+        """Every one of them lost it: each is told so, and none goes round for ever."""
+        readings, results, loads = self.readings(), [], []
+        go_on = threading.Event()
+
+        def lost(quote):
+            def load():
+                loads.append(quote)
+                go_on.wait(WAIT)
+                raise IntakeRefused("staff_model_not_held")
+            return load
+        threads = [self.read_beside(readings, results, quote="q1", load=lost("q1"))]
+        self.wait_for(lambda: loads)
+        threads += [self.read_beside(readings, results, quote=quote, load=lost(quote)) for quote in ("q2", "q3", "q4")]
+        self.wait_for(lambda: len(self.signs) == 3)
+        go_on.set()
+        for thread in threads:
+            thread.join(WAIT)
+        self.assertEqual((results, sorted(loads), self.network.calls), (["staff_model_not_held"] * 4, ["q1", "q2", "q3", "q4"], []))
 
     def test_a_file_over_the_converters_places_is_refused_unread_and_the_place_comes_back(self):
         readings, results = self.readings(), []

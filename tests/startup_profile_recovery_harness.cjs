@@ -178,13 +178,14 @@ async function checkKeptQuote() {
   const settled = (change = {}) => {
     const c = vm.createContext({ state: { pricingDraftVersion: 'v1', basisChat: {}, activeJob: null }, validQuoteDraftVersion: (value) => value === 'v1',
       recoveryCleanDraftVersion: () => 'v1', ownQuoteSaves: { unanswered: () => null }, quoteSaveConflict: { held: () => false }, entryNotKept: null,
-      halfTypedReMessage: { now: () => null }, basisChatReplyWaits: () => false, draftFileContents: { listIsOwed: () => false }, untakenPricingReference: () => null, ...change });
+      halfTypedReMessage: { now: () => null }, basisChatReplyWaits: () => false, draftFileContents: { listIsOwed: () => false }, untakenPricingReference: () => null,
+      filesWaiting: { here: () => [] }, ...change });
     return vm.runInContext(extract('keptQuoteIsSettled') + ';keptQuoteIsSettled()', c);
   };
   const waits = [{ state: { pricingDraftVersion: 'create' } }, { state: { pricingDraftVersion: false } }, { recoveryCleanDraftVersion: () => '' },
     { ownQuoteSaves: { unanswered: () => ({ change: false }) } }, { quoteSaveConflict: { held: () => true } }, { entryNotKept: { text: '7' } },
     { halfTypedReMessage: { now: () => ({ text: 'Re' }) } }, { basisChatReplyWaits: () => true }, { draftFileContents: { listIsOwed: () => true } },
-    { untakenPricingReference: () => ({ id: 'another' }) }];
+    { untakenPricingReference: () => ({ id: 'another' }) }, { filesWaiting: { here: () => [{ name: 'stand.pdf', lost: true }] } }];
   assert.strictEqual(settled(), true);
   waits.forEach((change, index) => assert.strictEqual(settled(change), false, 'waiting work ' + index));
   return cases.length + waits.length;

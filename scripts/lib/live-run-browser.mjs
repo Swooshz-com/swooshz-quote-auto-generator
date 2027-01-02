@@ -197,7 +197,8 @@ export class LiveRunBrowser {
     const url = new URL(guard.baseUrl);
     // A certificate made on this machine is accepted for this machine only.
     const ignoreHTTPSErrors = url.protocol === "https:" && LOOPBACK.has(url.hostname);
-    const browser = await chromium.launch({ channel: "chromium", headless, args });
+    // The clean-up after Ctrl+C needs this browser (scripts/lib/ctrl-c.mjs).
+    const browser = await chromium.launch({ channel: "chromium", headless, args, handleSIGINT: false });
     const run = new LiveRunBrowser(browser, guard, { ignoreHTTPSErrors });
     try {
       await run.#proveCutOff();

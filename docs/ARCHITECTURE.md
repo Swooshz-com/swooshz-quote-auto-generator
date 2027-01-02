@@ -132,7 +132,9 @@ database connection open, and never goes on without it: a refusal ends the job b
 `ModelReadings` in `webapp/model_readings.py` owns the reading. It converts a file once for everyone in a
 workspace who asks at the same time, lets as many files in as the helper has places (three) and tells the
 next one busy before its bytes are read. It keeps what the helper answered in memory only (64 MiB in all,
-two hours unused, gone with a restart), until a quote that used it is deleted or no longer holds the file.
+two hours unused, gone with a restart), until a quote that used it is deleted or no longer holds the file, or
+the files a save just stored cannot be read again (the save still answers as stored, and the
+`design_readings_dropped` log event has the kind of error only).
 A design package, and a `.glb` with a picture or PDF beside it, need no helper and are read each time. A
 `.glb` on its own gets its pictures from the helper; its sizes stay unconfirmed, and its pictures name no
 side, because the file does not say which way is up. The model's pictures come after the pictures staff
