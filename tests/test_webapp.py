@@ -13965,7 +13965,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertIn("A bare number, or a message about quantity or count, changes the quantity", prompt)
         self.assertIn("When the operator gives the new wording, use exactly that wording", prompt)
         self.assertIn("Every number in a proposal must appear in selected_line, operator_message", prompt)
-        self.assertIn("without the brackets and without the old detail", prompt)
+        self.assertIn("takes the place of the old one, and is never added beside it", prompt)
         self.assertIn("If asked whether the line is included, answer from its tag", prompt)
         self.assertIn("under 70 words", prompt)
         self.assertIn("Never give a price", prompt)
@@ -14263,8 +14263,9 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
         self.assertEqual(line["tag"], "Include")
         self.assertEqual(
             line["text"],
-            "Professional Engineer Endorsement for structure above 5m - Custom curved coffee/service counter with Kent branding and teal/blue trim.",
+            "Professional Engineer Endorsement for structure above 5m, Custom curved coffee/service counter with Kent branding and teal/blue trim.",
         )
+        self.assertIs(line["own_words"], True)
         self.assertTrue(line["custom_pricing"])
         self.assertTrue(line["custom_confirmed"])
         self.assertNotIn("pricing_keyword", line)
@@ -15186,6 +15187,7 @@ assert.strictEqual(quoteDetailsWithFallbackDefaults({ currency: "SGD" }, saved, 
             "/api/draft",
             "/api/generate",
             "/api/line-items/normalize",
+            "/api/line-items/listed-item",
             "/api/pricing-reference/validate",
             "/api/settings/pricing-references/import-preview",
             "/api/settings/pricing-references",
@@ -26315,6 +26317,7 @@ eval([
   "outputRowFromBasisEntry",
   "outputRowsAlignedToBasis",
   "includedBasisOutputRows",
+  "rowLineWithOwnWords",
   "outputRowFromLineItem",
   "categoryOrderValue",
   "pricingReferenceOrder",
@@ -33922,6 +33925,7 @@ function queueQuoteSessionDraftStateSave(){}
 const refusedQuoteSave = { say() {} };
 // What an edit means for a list price chosen before has its own tests (tests.test_typed_prices_after_analysis).
 const ListPriceChoices = { endWhereStaffPriced() {} };
+class OutputItemQuestion { ask() {} } // what Output asks is tested in the browser (test_re_prints_browser)
 function testCommitOutputEditor(editor){editor.setAttribute=()=>{};editor.setCustomValidity=()=>{};editor.closest=()=>null;activeOutputEditor={editor,row:state.outputRows[Number(editor.dataset.outputRow)],revision:state.outputRevision,denomination:"reference",staged:false};return commitOutputEditor(editor);}
 const fs = require("fs");
 function normalizeOutputRow(row) { return row; }
@@ -34206,6 +34210,7 @@ eval([
   "normalizeOutputRow",
   "bracketedCatalogReferenceParts",
   "outputCatalogDescription",
+  "rowLineWithOwnWords",
   "outputRowFromLineItem",
   "outputPriceAuthority", "outputPriceDenomination", "outputCellDisplayValue",
   "outputPricingIsDeferred",

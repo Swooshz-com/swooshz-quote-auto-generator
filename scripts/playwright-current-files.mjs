@@ -329,7 +329,7 @@ async function re(checks) {
     const until = Date.now() + 30000;
     let job;
     do job = (await run.api(page, "GET", `/api/jobs/${started.body.job_id}`)).body; while (["queued", "running"].includes(job.status) && Date.now() < until);
-    checks.expect([job.status, await fs.readFile(path.join(run.runRoot, "basis-chat-asked.txt"), "utf8") === asked, asked.includes(CARPET)], ["completed", true, true], `a Re ${how} asks the AI other words than before`);
+    checks.expect([job.status, await fs.readFile(path.join(run.runRoot, "basis-chat-asked.txt"), "utf8") === asked, asked.includes(CARPET.replace("sqm ", ""))], ["completed", true, true], `a Re ${how} asks the AI other words than before`);
     await page.locator("#basisChatApplyButton").click();
     await flow.idle();
   };
