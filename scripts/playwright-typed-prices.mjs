@@ -531,7 +531,8 @@ async function long() {
         xInReach: close.contains(document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2)),
         sees: [sees(0), sees(text.length - 1)], focused: document.activeElement === words };
     });
-    await page.waitForFunction(() => document.querySelector("#stepMessagePopupMessages").tabIndex === 0);
+    // The page hears of its new size with the next frame.
+    await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
     const first = await message();
     await page.locator("#stepMessagePopupClose").focus();
     await page.keyboard.press("Shift+Tab");
