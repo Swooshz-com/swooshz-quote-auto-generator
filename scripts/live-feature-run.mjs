@@ -128,6 +128,8 @@ export function whatIsLeft({ left, still_there: stillThere = [], not_proved_ours
   ];
 }
 
+const stoppedLine = ({ stopped }) => `The run stopped: ${stopped}`;
+
 // The app's faults for the screen: each kind, and how often. What a page threw can hold anyone's text, its name included, so
 // that stays in the result file.
 function faultsOf(errors) {
@@ -182,6 +184,16 @@ class LiveFeatureRun {
   }
 
   windowOf(app) { return this.#windowOf.get(app); }
+
+  // One more page of a browser that is signed in already.
+  async openBeside(app) {
+    const page = await AppPage.open(app.window, this.out);
+    this.pages.push(page);
+    return page;
+  }
+
+  // Every fault of the app so far, of its pages and of the run's own requests. Whole only once the browser is closed.
+  get errors() { return [...this.pages, ...this.#windowOf.values()].flatMap(({ errors }) => errors); }
 
   // Signs in, then has the guard check who that is before the window may write.
   async enter(app) {
@@ -335,7 +347,7 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   const items = RunItems.create(list, { tag, host: ok.host, release: ok.release, okRecord: ok.record, aiCapUsd: ok.aiCapUsd });
   const ai = new RunAi({ ok, ledger, readingMs: () => design.readingMs, wait });
   const guard = new LiveRunGuard({ baseUrl, ok, items, ai, seats: seatsOf(logins), appHash });
-  const result = { schema: "sqag-live-run/v1", tag, host: ok.host, release: ok.release, ok_record: ok.record, run_files_as_in: reviewed, extra_steps: extra.used, db_guard: dbGuard, started_at: new Date().toISOString() };
+  const result = { schema: "sqag-live-run/v1", tag, host: ok.host, release: ok.release, ok_record: ok.record, run_files_as_in: reviewed, extra_steps: extra.used, db_guard: dbGuard, started_at: new Date().toISOString(), stopped: null };
   // It can be ended at any moment without another word, so the way to clean up is on the screen before anything is made.
   const cleanLine = cleanLineFor(list, options);
   const ifEnded = `If this window is back at its prompt before the run has said how many lines pass, what it made is still on the app. Then run this, started as this run was: ${cleanLine}`;
@@ -345,6 +357,14 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   if (staffMissing) print(`Staff lines will be NOT RUN: ${staffMissing}.`);
 
   const live = await start({ guard, chromium, items, ai, out, logins, staffMissing, wait, print });
+  // Why the run stopped, in the same words for the screen, result.json and lines.md. Said once, as soon as it is known. What
+  // stopped the run comes before what it then ran into.
+  const sayIfStopped = (error = null) => {
+    const cause = guard.stopReason ?? error;
+    if (result.stopped || !cause) return;
+    result.stopped = live.say(cause);
+    print(stoppedLine(result));
+  };
   const stopListening = onCtrlC(() => {
     print(`Stopped by hand. Wait until the run says how many lines pass: it takes its items away before that. Ctrl+C again ends it at once. ${ifEnded}`);
     guard.stop("stopped by hand");
@@ -365,21 +385,15 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
     guard.start();
     await steps.all([...SIGNED_IN_STEPS, ...coreSteps, ...extra.steps, ...DELETE_STEPS]);
     for (const app of live.pages) if (!app.page.isClosed()) await app.noteBox();
-    const titles = (boxes) => [...new Set(boxes.map(({ title }) => title))];
-    result.errors = live.pages.flatMap((app) => app.errors);
-    result.notices = titles(live.pages.flatMap((app) => app.notices));
-    result.waited_out = titles(live.pages.flatMap((app) => app.waitedOut));
-    result.stopped = guard.stopReason && live.say(guard.stopReason);
+    sayIfStopped();
     result.clean_up = await live.takeAway();
     for (const [seat, app] of Object.entries(kit.seats)) {
-      const page = await AppPage.open(app.window, out);
+      const page = await live.openBeside(app);
       for (const item of SIGN_OUT_STEPS) await steps.one(item, seat, page);
     }
     if (staffMissing) for (const item of SIGN_OUT_STEPS) await steps.one(item, "staff", null);
   } catch (error) {
-    // What stopped the run comes before what it then ran into.
-    result.stopped ??= live.say(guard.stopReason ?? error);
-    print(`The run stopped: ${result.stopped}`);
+    sayIfStopped(error);
     // Nothing was made before the list of earlier items was saved, so there is nothing to take away then.
     if (items.before && !result.clean_up) result.clean_up = await live.takeAway().catch((cause) => ({ ok: false, not_done: live.say(cause) }));
   } finally {
@@ -387,7 +401,12 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
     await live.browser.close();
     items.close();
   }
-  result.stopped ??= guard.stopReason && live.say(guard.stopReason);
+  // The clean-up and the last Logout can stop the run too, and have faults of the app.
+  sayIfStopped();
+  const titles = (boxes) => [...new Set(boxes.map(({ title }) => title))];
+  result.errors = live.errors;
+  result.notices = titles(live.pages.flatMap((app) => app.notices));
+  result.waited_out = titles(live.pages.flatMap((app) => app.waitedOut));
   if (design.notAnalysed) {
     checklist.leaveOut(DESIGN_LINE, design.notAnalysed);
     live.leftOut.add(design.notAnalysed);
@@ -410,7 +429,7 @@ async function run(options, { taken, readComment, releaseFiles, chromium, logs, 
   const files = { lines: path.join(out, "lines.md"), result: path.join(out, "result.json") };
   const written = { lines: false, result: false };
   try {
-    await fs.writeFile(files.lines, Checklist.table(lines));
+    await fs.writeFile(files.lines, (result.stopped ? `${stoppedLine(result)}\n\n` : "") + Checklist.table(lines));
     written.lines = true;
     await fs.writeFile(files.result, JSON.stringify({ result: passed ? "pass" : "fail", ...result, lines }, null, 2) + "\n");
     written.result = true;

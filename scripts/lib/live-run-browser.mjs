@@ -2,7 +2,7 @@
 // nothing listens, so a request the guard never sees (a page can send one as it closes) goes nowhere. Each request
 // that is seen is put to the guard, sent from here, and its answer handed to the page.
 import { createHash } from "node:crypto";
-import { answerOf, jsonOf } from "./live-run-answer.mjs";
+import { answerOf, faultOf, jsonOf } from "./live-run-answer.mjs";
 import { RefusedWrite } from "./live-run-guard.mjs";
 import { StepView } from "./live-run-view.mjs";
 
@@ -94,8 +94,16 @@ class GuardedWindow {
   constructor(guard, seatName, context) {
     this.#guard = guard;
     this.#context = context;
-    this.#get = context.request.get.bind(context.request);
-    this.#fetch = context.request.fetch.bind(context.request);
+    // The app's faults in what is asked from here and not by a page: AppPage has those of its page.
+    this.errors = [];
+    const noted = (ask) => async (...request) => {
+      const response = await ask.apply(context.request, request);
+      const fault = faultOf(response.status());
+      if (fault) this.errors.push(fault);
+      return response;
+    };
+    this.#get = noted(context.request.get);
+    this.#fetch = noted(context.request.fetch);
     this.baseUrl = guard.baseUrl;
     this.reader = new SeatReader(guard.baseUrl, this.#get);
     this.record = guard.window(seatName, this.reader);
