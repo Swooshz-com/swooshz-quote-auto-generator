@@ -113,7 +113,37 @@ class ReviseMissedSizesTest(unittest.TestCase):
                 (WALL, "Height: make it 2.4m", "Synthetic wall, 2.4m high"), (WALL, "make it 2.4m in height", "Synthetic wall, 2.4m high"), (WALL, "thickness should be 18, white", "White synthetic wall, 18mm thick")):
             self.assert_taken(line, message, text)
         # What staff say when Re asks which side it is.
-        self.assert_taken(WALL, "it is the height", "Synthetic wall, 3m high", earlier=("make it 3m",))
+        for reply in ("height", "it is the height", "height pls", "the height of the wall", "I mean the height"):
+            self.assert_taken(WALL, reply, "Synthetic wall, 3m high", earlier=("make it 3m",))
+        for reply in ("deep red", "2.4m high", "need it high"):
+            self.assert_refused(MISSED, WALL, reply, "Synthetic wall, 12m high", earlier=("make it 12m",))
+        # The side they say is the one it is.
+        for line, asked, text in ((WALL, "height ok, make it 3m", "Synthetic wall, 3m wide"), (DOOR, "change to 900", "Synthetic door, 900mm wide")):
+            self.assert_refused(MISSED, line, "high", text, earlier=(asked,))
+
+    def test_a_side_staff_name_is_missed_like_a_size(self):
+        white = "White synthetic wall"
+        for unit in ("m", "ft"):
+            line = {**WALL, "unit": unit}
+            for words in ("make it 0.5 {unit} thick, white", "make it 3 {unit} (high), white", "make it 2.4 {unit} (H), white", "make it 2400 (H) and white", "make it 0.5 {unit} thick panels"):
+                self.assert_refused(MISSED, line, words.format(unit=unit), white)
+            for message, text in (("make it 0.5 {unit} thick, white", "White synthetic wall, 0.5 {unit} thick"), ("make it 2.4 {unit} (H)", "Synthetic wall, 2.4 {unit} H"), ("make it 2400 (H) and white", "White synthetic wall, 2400mm high"),
+                                  ("make it 0.5 {unit} thick and 0.5 {unit} deep", "Synthetic wall, 0.5 {unit} thick, 0.5 {unit} deep")):
+                self.assert_taken(line, message.format(unit=unit), text.format(unit=unit))
+        for message, text in (("make it 3m (high)", "Synthetic wall, 3 panels"), ("make it 0.5m thick and 0.5m deep", "Synthetic wall, 0.5m deep"), ("make it 12m (deep red)", "12m deep red synthetic wall")):
+            self.assert_refused(MISSED, WALL, message, text)
+        # Another side than staff named is not theirs.
+        for line, message, text in ((DOOR, "height should be 900", "Synthetic door, 900mm wide"), (DOOR, "height should be 900", "Synthetic door, width 900mm"), (DOOR, "thickness should be 10", "Synthetic door, 10mm high"), (DOOR, "thickness should be 10", "10 tall synthetic door"), (DOOR, "length should be 900", "Synthetic door, 900mm wide")):
+            self.assert_refused(MISSED, line, message, text)
+        for message, text in (("thickness should be 18", "Synthetic wall, 18mm long"), ("height should be 2.4m", "Synthetic wall, 2.4m long"), ("height should be 2.4m", "2.4m synthetic wall")):
+            self.assert_refused(MISSED, WALL, message, text)
+        for message, text in (("height should be 2400", "Synthetic door, 2400mm tall"), ("height should be 2400", "2400mm deep red synthetic door")):
+            self.assert_taken(DOOR, message, text)
+        self.assert_taken({**DOOR, "text": "Synthetic door, 900mm wide"}, "height should be 2400", "Synthetic door, 900mm wide x 2400mm")
+        # The same number for another side, in the next message, is a second thing.
+        self.assert_refused(MISSED, DOOR, "900mm wide too", "Synthetic door, 900mm high", earlier=("height should be 900",))
+        self.assert_refused(MISSED, DOOR, "in white, 2 nos", "White synthetic door, 2m high", earlier=("height should be 2",))
+        self.assert_refused(MISSED, DOOR, "10 pcs high", "Synthetic door, 10mm high", earlier=("height should be 10",))
 
     def test_a_size_in_front_of_a_word_that_only_begins_like_a_side_is_missed(self):
         for unit in ("m", "ft"):
@@ -137,12 +167,13 @@ class ReviseMissedSizesTest(unittest.TestCase):
                 (WALL, "height should be 2.4m, white", "2.4m high white synthetic wall"), (DOOR, "height should be 2400", "Synthetic door, H2400"), (DOOR, "height should be 2400", "Synthetic door, 2400H"),
                 (DOOR, "height should be 2400", "2400 high synthetic door"), (DOOR, "width should be 900", "Synthetic door, W900"), ({**WALL, "unit": "ft"}, "height should be 8 ft", "Synthetic wall, 8 ft high")):
             self.assert_taken(line, message, text)
+        self.assert_taken({**DOOR, "text": "Synthetic door, 2100mm high"}, "change to 2400", "Synthetic door, 2400 high")
         self.assert_taken(DOOR, "2400mm high", "Synthetic door, 2400mm high", earlier=("height should be 2400",))
         # Another side, another unit, a count, and a size asked for beside the height.
         for line, message, text in (
                 (DOOR, "height should be 10", "10 deep red synthetic doors"), (DOOR, "height should be 10", "Synthetic door, 10W"), (WALL, "height should be 10m", "Synthetic wall, 10mm high"),
                 (WALL, "height should be 12m", "Synthetic wall, 12m long"), (DOOR, "height should be 10", "Synthetic door, 10 pcs high"), (DOOR, "height should be 2, 2 nos", "Synthetic door, 2m high"),
-                (DOOR, "height should be 10, and make it 10", "Synthetic door, 10mm high"), (DOOR, "make it 10, high gloss", "10 high gloss synthetic doors"), (DOOR, "make it 10 (wide ones)", "10 wide synthetic doors"),
+                (DOOR, "height should be 10, and make it 10", "Synthetic door, 10mm high"), (DOOR, "make it 10, high gloss", "10 high gloss synthetic doors"), (DOOR, "make it 10 (wide ones)", "10 wide synthetic doors"), (DOOR, "make it 10 pcs wide", "Wide synthetic door"),
                 (CARPET, "thickness should be 10", "Synthetic carpet, 10 pcs thick"),
                 ({**LABOUR, "unit": "days"}, "make it 5", "Synthetic labour, 5 days long")):
             self.assert_refused(MISSED, line, message, text)

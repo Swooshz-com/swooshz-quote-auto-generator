@@ -25690,36 +25690,43 @@ def revise_misses_a_size(payload: dict[str, Any], current_line: dict[str, Any], 
     names |= REVISE_HOUR_UNITS if names & REVISE_HOUR_UNITS else set()
     own_name = re.compile(rf"\s*(?:{'|'.join(map(re.escape, names))})s?(?!\w)", re.IGNORECASE) if names else None
     by_length = "length:metre" in units or any(map(REVISE_LENGTH_RE.fullmatch, names))
+    no_side = {"", "l"} if by_length else {""}
     old_times, new_times = ({time[0] for time in revise_clock_times(text)} for text in (current_line.get("text"), new_text))
     hours = {minute // 60 % 12 for minute in new_times - old_times} if old_times - new_times else set()
 
-    def is_a_side(word: str) -> bool:
-        return word in {"thick", "thickness"} or revise_word_names_a_side(word) and not (by_length and word.startswith("l"))
+    def side_of(word: str) -> str:
+        """The side a word names, by its first letter: "high", "height" and "tall" are "h"."""
+        if word in {"thick", "thickness"}:
+            return "t"
+        return ("h" if word == "tall" else word[:1]) if revise_word_names_a_side(word) else ""
 
     def sides_named(text: str) -> set[str]:
-        """The first letter of each side staff name: "height of the wall", "2.4m high". "Deep red" and "w lights" name none."""
-        return {word[0][0] for word in REVISE_WORD_RE.finditer(text) if is_a_side(word[0]) and revise_word_stands_alone(text[word.end():])}
+        """The sides staff name: "height of the wall", "2.4m high". "Deep red" and "w lights" name none."""
+        return {side_of(word[0]) for word in REVISE_WORD_RE.finditer(text) if revise_word_stands_alone(text[word.end():])} - no_side
 
     def unit_and_words(place: ReviseNumber) -> tuple[bool, tuple[str, ...]]:
         named = bool(own_name and place.thing and own_name.fullmatch(place.thing[0]))
         return named or place.counts in units, place.thing[named:]
 
-    def is_a_measure(place: ReviseNumber, asked_sides: set[str]) -> bool:
-        """ "2400mm", "65 inch", "900 wide" or "height 2400", and "H2400" or "2400 high door" where staff named that side. "10 deep red doors" gives
-        none, and "12h" or "12d" may be hours or days."""
+    def sides_given(place: ReviseNumber) -> set[str]:
+        return {side_of(word) for word in (*place.thing[-1:], *([place.label] if place.named else []))} - {""}
+
+    def is_a_measure(place: ReviseNumber, asked: set[str]) -> bool:
+        """ "2400mm", "65 inch", "900 wide" or "height 2400", and "H2400" or "2400 high door" where staff asked for that side. "10 deep red doors"
+        gives none, and "12h" or "12d" may be hours or days."""
         in_own_unit, things = unit_and_words(place)
         if not in_own_unit and (place.counts == "length:metre" or things and REVISE_LENGTH_RE.fullmatch(things[0])):
             return True
         label = [place.label] if place.named else []
         return place.counts in {"", "length:metre"} and (by_length or not in_own_unit) and any(
-            is_a_side(word) and (word[0] in asked_sides or len(word) > 1 and (len(things) == 1 or word in label))
-            for word in (*things[:1], *label))
+            side_of(word) in asked or side_of(word) and len(word) > 1 and (len(things) == 1 or word in label) for word in (*things[:1], *label))
 
     old, new = ReviseNumber.all_in(current_line.get("text")), ReviseNumber.all_in(new_text)
     messages = [message.lower() for message in revise_operator_messages(payload)]
-    typed = [place for message in messages for place in ReviseNumber.all_in(message)]
-    # "The height", said when Re asked what "make it 3m" is.
-    replied = "; ".join(said for said in messages if by_length and all(is_a_side(word) or revise_word_is_little(word) for word in REVISE_WORD_RE.findall(said)))
+    typed = [(message, place) for message in messages for place in ReviseNumber.all_in(message)]
+    # "Height pls", said when Re asked what "make it 3m" is. "Make it high" asks for one thing more.
+    replied = {side for said in messages if not ReviseNumber.all_in(said) and REVISE_ASKING_WORDS.isdisjoint(REVISE_WORD_RE.findall(said))
+               for side in sides_named(said)}
 
     def is_left_out(number: Decimal, message: str, start: int, end: int) -> bool:
         asked, after = REVISE_SIZE_ASKED_RE.search(message[:start]), message[end:]
@@ -25729,19 +25736,22 @@ def revise_misses_a_size(payload: dict[str, Any], current_line: dict[str, Any], 
         if not asked or not (in_own_unit or REVISE_SIZE_ENDS_RE.match(after)):
             return False
         before = REVISE_CLAUSE_END_RE.split(message[:asked.start()].rstrip(" :"))[-1]
-        behind = REVISE_CLAUSE_END_RE.split(after[named.end() if named else unit_end:].lstrip(" ("))[0] if by_length else ""
-        sides, beside = sides_named(before) | sides_named(behind) | sides_named(replied), REVISE_WORD_RE.match(behind)
-        if beside and is_a_side(beside[0]):
-            if revise_word_stands_alone(behind[beside.end():]):
+        behind = after[named.end() if named else unit_end:].lstrip() if by_length else ""
+        sides = sides_named(before) | sides_named(REVISE_CLAUSE_END_RE.split(behind.lstrip("( "))[0])
+        beside = REVISE_WORD_RE.match(behind)
+        if beside and side_of(beside[0]) not in no_side:
+            if revise_word_names_a_side(beside[0]) and revise_word_stands_alone(behind[beside.end():]):
                 return False  # "Make it 2.4m high" is no size of a wall sold by the metre.
-            sides.add(beside[0][0])
+            sides.add(side_of(beside[0]))
         # "Make it 10 nos" and "qty 10" are never "10mm thick", nor is "make it 12m" of that wall "12m high".
-        if asked["size"] or by_length and not sides:
+        if asked["size"] or by_length and not (sides or replied):
             return True
-        told = sum(place.value == number and is_a_measure(place, sides) and (not in_own_unit or unit_and_words(place)[0]) for place in new)
-        # "Height should be 2400", and "2400mm high" in the next message, say one thing. "Make it 10, 10mm thick" says two.
-        times = sum(place.value == number and not (sides and is_a_measure(place, set())) for place in typed)
-        return not 0 < times <= told - sum(place.value == number for place in old)
+        told = [sides_given(place) for place in new if place.value == number and is_a_measure(place, sides) and (not in_own_unit or unit_and_words(place)[0])]
+        if (sides or replied) and all(given and given.isdisjoint(sides or replied) for given in told):
+            return True  # "Height should be 900" is not "900mm wide".
+        # "Make it 10, 10mm thick" says two things. "2400mm high", typed after "height should be 2400", says one again.
+        times = sum(place.value == number and not (said != message and sides_given(place) & sides and is_a_measure(place, set())) for said, place in typed)
+        return not 0 < times <= len(told) - sum(place.value == number for place in old)
 
     return any(
         number != own and number % 12 not in hours and is_left_out(number, message, start, end) for message in messages
