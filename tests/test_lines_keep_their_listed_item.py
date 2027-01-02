@@ -1116,15 +1116,15 @@ class LeftOpenTest(unittest.TestCase):
                   "Platform must be supplied by the venue", "Platform, by client: see plan", "[ Platform ] - By client", "Client's own platform", "Clients\u2019 own white platform", "Platform, client's own", "Platform is the client's own",
                   "Platform (their own)", "Platform not provided by us", "Platform not by us", "Platform is not to be supplied by us", "Platform shall be supplied by others", "Platform will not be needed", "Platform no longer needed",
                   "Platform will no longer be required", "Platform \u3014by others\u3015", "Platform \u300cby others\u300d", "Platform {by others}", "Platform \u300aby client\u300b", "Platform x2 by others", "Platform \u00d72 by others",
-                  # The mark behind a name in brackets is the app's own.
-                  "[ Platform ] - x2 by others", "[ Platform ] - 2 nos by others", "[ Platform ] - 3 metres wide by others", "[ Platform ] - 3m x 3m by client",
+                  # The mark behind a name in brackets is the app's own, and a line that waits has it without them.
+                  "[ Platform ] - x2 by others", "[ Platform ] - 2 nos by others", "[ Platform ] - 3 metres wide by others", "[ Platform ] - 3m x 3m by client", "Platform - 3m x 3m by client", "Platform - x2 by others",
                   # What the item is like or how many there are, behind the words.
                   "Platform by client 3m x 3m", "Platform by others 2 nos", "Platform by others x2", "Platform by client 2 nos", "Platform by client x2", "Platform by client white", "Platform by hall 3m wide", "[ Platform ] - by others 2 nos", "Platform by client 3m x 3m, white",
                   "Platform client's own 3m x 3m", "Platform not needed 3m x 3m", "Platform, ramp by others white, platform by client",
                   "Platform 3 metres wide by others", "Platform 6' by others", 'Platform 55" by client', "Platform A4 by others", "\u4e0d\u8981 platform", "\u4e0d\u8981 platform + ramp", "Platform \u5ba2\u6237\u81ea\u5907"),
                  ("Platform, design by client", "Platform design by client", "Platform with logo by client", "Platform, ramp by client", "Platform, white by client", "Platform as requested by client", "Platform by client's request", "Platform approved by organiser",
                   "Platform by hall 5", "Platform by the hall 5", "Platform by hall 5A", "Platform by hall 5, white", "Platform by hall E2 3m wide", "Platform by venue 2", "[ Platform ] - by hall 5", "Platform, white and round by client",
-                  "[ Platform ] - ramp by others", "[ Platform ] - white, round by others", "Platform by client logo", "Platform by others 2 nos ramp", "Platform not included 3m ramp", "[ Platform ] - not included 3m x 3m: ramp",
+                  "[ Platform ] - ramp by others", "Platform - ramp by others", "Platform - white, round by others", "[ Platform ] - white, round by others", "Platform by client logo", "Platform by others 2 nos ramp", "Platform not included 3m ramp", "[ Platform ] - not included 3m x 3m: ramp",
                   "Platform by the hallway", "Platform by hall entrance", "Platform not provided by client", "No platform provided by hall", "Platform, not by client", "Platform provided by us", "Platform, ramp not provided by us", "Platform not by usual route",
                   "Platform no longer than 3m", "Platform will not be needed after the show", "Koncept's own platform", "Our own platform", "Client's own design platform", "Platform for client's own use", "Platform, client's own colours",
                   "Platform \u300aramp by others\u300b", "Platform \u4e0d\u8981 ramp")),

@@ -1221,8 +1221,8 @@ def says_it_is_not_there(text: str, item: dict[str, Any], evidence: CatalogEvide
         *parted, last = re.split(r"[,:;()\[\]\-\u2013\u2014]", between)
         if (its_name and not RELATIONS.search(re.split(PHRASE_MARK, before)[-1])  # "Cover for gazebo not included".
                 and only_says_what_a_thing_is_like(" ".join([*parted, last])) and not (
-                    # The mark behind a name in brackets is the app's own: "[ <item> ] - white by others".
-                    parted and last.strip() and not re.match(r"\s*\]\s*-\s[^,:;()\[\]\-\u2013\u2014]*$", between))
+                    # The mark behind a name in brackets is the app's own, also once the brackets are gone: "[ <item> ] - white by others".
+                    parted and last.strip() and not re.match(r"\s*(?:\]\s*|\s)-\s[^,:;()\[\]\-\u2013\u2014]*$", between))
                 and not (parted and denied["left_out"] and re.match(r"\s*:\s*\S", text[max(denied.end(), denied.end("like")):]))
                 # "No <item> provided by the hall": so it is for the quote.
                 and not (denied["side"] and re.search(rf"\b(?:{DENIALS})\b", re.split(PHRASE_MARK, before)[-1], re.IGNORECASE))):
