@@ -171,6 +171,20 @@ class TypedSizeStaysLaterTest(unittest.TestCase):
         self.assertEqual({**after, "canopy": None}, {**before, "canopy": None})
         self.assertTrue(after["confirmed"])
 
+    def test_the_block_noted_on_a_line_reaches_no_row_or_price(self):
+        # It is for the block's tick alone: with and without it the quote is saved, and its Excel asked for, alike.
+        again = (["tag", [line, "Exclude"]] for line in (*LINES, "sculpture"))
+        shown = self.quote(*CONFIRMED, OUT, ["confirm", None], ["draft", None], ["request", None], *again, ["draft", None], ["request", None])
+
+        def without(part, notes):
+            if isinstance(part, dict):
+                notes.append(part.get("block_x", ""))
+                return {key: without(value, notes) for key, value in part.items() if key not in ("block_x", "savedAt")}
+            return [without(each, notes) for each in part] if isinstance(part, list) else part
+        noted, ended = [], []
+        self.assertEqual([without(part, noted) for part in shown[-9:-7]], [without(part, ended) for part in shown[-2:]])
+        self.assertEqual((set(noted), set(ended)), ({"", "Unmatched"}, {""}))
+
     def test_an_x_pressed_again_sends_only_its_line(self):
         shown = self.quote(*CONFIRMED, ["block", ["Unmatched", "Exclude"]], ["save", None], ["tagSaved", ["canopy", "Exclude"]], ["open", "{quote}"], ["marks", None])
         self.assertEqual(shown[-3]["sent"], ["/api/quote-sessions/line-decisions 200"])

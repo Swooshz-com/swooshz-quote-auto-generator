@@ -296,6 +296,7 @@ request is only what the page says. The page decides no more than whether to ask
   tick finds them wherever they stand since. One that Re gave other words then asks for its price. Two stay out, for staff to
   tick themselves: a line they X'd again on its own, and one that got another item meanwhile, as nobody saw that price. A
   block left with no line is not shown; its lines go back by a tick where they stand.
+  The note stays on the line of the Quote Basis: no row, price or Quotation API answer holds it.
 - A saved quote is not rewritten: it changes when staff next confirm it.
 
 The external quotation API remains disabled. Staff access and persisted quote
