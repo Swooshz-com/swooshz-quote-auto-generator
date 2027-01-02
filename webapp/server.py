@@ -154,7 +154,7 @@ from webapp.quote_api_auth import (
 from webapp import error_codes
 from webapp.quote_api_readiness import verify_quote_api_readiness
 from webapp.quote_context import QuoteContext, QUOTE_OPERATIONS, QUOTE_READ_OPERATIONS
-from webapp import design_converter, model_intake, pdf_pages, revised_line, trade_know_how
+from webapp import design_converter, model_intake, pdf_pages, plan_limits, revised_line, trade_know_how
 from webapp.model_readings import DesignFile, ModelReadings
 from webapp.draft_input_budget import (
     DRAFT_ADDED_TEXT_CHARS,
@@ -320,7 +320,7 @@ MAX_IMAGE_BYTES = MAX_PDF_BYTES
 # A quote's own company logo, saved beside its references.
 MAX_QUOTE_LOGO_BYTES = 12 * 1024 * 1024
 MAX_SINGLE_SEND_PDF_BYTES = 16 * 1024 * 1024
-MAX_DRAFT_PDF_PAGES = 96
+MAX_DRAFT_PDF_PAGES = plan_limits.limit("pdf_pages_per_quote").most
 MAX_DRAFT_BATCH_MEDIA = 6
 MAX_DRAFT_BATCH_MEDIA_CHARS = 17 * 1024 * 1024
 MAX_DRAFT_BATCH_CONCURRENCY = 4
@@ -357,7 +357,7 @@ PROMPT_IMAGE_PIL_FORMAT_BY_MIME = {
     "image/png": "PNG",
     "image/webp": "WEBP",
 }
-MAX_DRAFT_SOURCE_BYTES = 128 * 1024 * 1024
+MAX_DRAFT_SOURCE_BYTES = plan_limits.limit("upload_mib_per_quote").most * 1024 * 1024
 MAX_JOB_REQUEST_BYTES = 4 * ((MAX_DRAFT_SOURCE_BYTES + 2) // 3) + 2 * 1024 * 1024
 # The rows and Quote Basis one Excel run may keep as evidence; the run's record holds as much. Above what a quote needs at
 # the limits of its Quote Basis (AUTHORITATIVE_BASIS_*, kept choices included), so a very long quote meets those first.
@@ -370,7 +370,7 @@ MAX_PROFILE_LAYOUT_XLSX_MEMBERS = 1024
 MAX_PROFILE_LAYOUT_XLSX_ENTRY_BYTES = 16 * 1024 * 1024
 MAX_PROFILE_LAYOUT_XLSX_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
 PROFILE_LAYOUT_XLSX_READ_CHUNK_BYTES = 64 * 1024
-MAX_PRICING_REFERENCE_ROWS = 500
+MAX_PRICING_REFERENCE_ROWS = plan_limits.limit("price_list_rows").most
 MAX_PRICING_REFERENCE_XLSX_ENTRY_BYTES = 8 * 1024 * 1024
 MAX_PRICING_REFERENCE_XLSX_TOTAL_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
 MAX_PRICING_REFERENCE_XLSX_COLUMNS = 64
@@ -20377,9 +20377,9 @@ def database_profile_storage_for_auth_session(auth_session: dict[str, Any] | Non
 # Quotes already made keep their stored files; each new quote records the template name, save number,
 # fingerprint and where the choice came from. `_own_layout` was written by releases that could switch a
 # profile back to its workbook; it stays a reserved key, so it never reaches a profile digest or a client.
-QUOTE_TEMPLATE_LIMIT_ENV_NAME = "SQAG_QUOTE_TEMPLATE_LIMIT"
-QUOTE_TEMPLATE_DEFAULT_LIMIT = 10
-QUOTE_TEMPLATE_MAX_LIMIT = 100
+QUOTE_TEMPLATE_LIMIT_ENV_NAME = plan_limits.limit("quote_templates").setting
+QUOTE_TEMPLATE_DEFAULT_LIMIT = plan_limits.limit("quote_templates").value
+QUOTE_TEMPLATE_MAX_LIMIT = plan_limits.limit("quote_templates").most
 STANDARD_QUOTE_TEMPLATE_ID = "standard"
 DEFAULT_QUOTE_TEMPLATE_CHOICE = "default"
 QUOTE_TEMPLATE_ID_RE = re.compile(r"tpl-[0-9a-f]{32}")
