@@ -4,14 +4,14 @@
 // each the slower of two, from run 53045155806 (1 Jan 2027); those of the file walk and of the stopped runs, which do more
 // since, are from run 52671243784 (30 Dec 2026). That of the 3D cases is their 136 in run 53092660775 (1 Jan 2027) and nine
 // more, a guess until CI has run it, for the second Enter and the slow helper they also try since. The stopped runs' is their 172
-// and 45 more, also a guess, for the run that Ctrl+C stops.
+// and two guesses: 45 for the run that Ctrl+C stops, and 60 for the runs that cannot take their items away themselves.
 
 // Each walk has its own server, folders and browser, and only the database one uses PostgreSQL.
 export const WALKS_AT_ONCE = 2;
 export const WALK_FILE = "tests/test_rehearsal_check.mjs";
 export const walks = { file: 269, database: 369, "view-only": 328 };
 export const files = { "tests/test_live_e2e.mjs": 2, "tests/test_live_feature_run.mjs": 134, "tests/test_live_feature_run_app.mjs": 339,
-  "tests/test_live_feature_run_stops.mjs": 217, "tests/test_rehearsal_design_file.mjs": 145 };
+  "tests/test_live_feature_run_stops.mjs": 277, "tests/test_rehearsal_design_file.mjs": 145 };
 
 const everything = { walks: Object.keys(walks), files: Object.keys(files) };
 // The two longest parts, the database walk and the whole feature run, share a leg, so that nothing else slows them down.

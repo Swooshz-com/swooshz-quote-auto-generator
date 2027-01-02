@@ -318,6 +318,23 @@ class WordsAtFaultTest(unittest.TestCase):
             with self.subTest(detail):
                 self.assertEqual(self.answered(key, detail, self.LINKING_LOOKUP), expected)
 
+    def test_a_link_word_is_not_named_and_a_thing_is_whatever_the_names_listed_hold(self):
+        """#446 row 72: a name listed with "under" first or "door" in its middle changes nothing."""
+        for extra in ("nos. under counter fridge", "nos. storage under counter"):
+            with self.subTest(extra):
+                self.assertEqual(self.answered("counter", "Shelf under the top", read_by_the_server({**NAMES, "extra": extra, "fridge": "nos. bar fridge"})), [])
+        for word in ("beneath", "underneath", "within", "toward", "outside", "atop", "during", "plus", "like", "than", "off", "out"):
+            lookup = read_by_the_server({**NAMES, "first": f"nos. {word} counter fridge", "middle": f"nos. counter {word} fridge"})
+            with self.subTest(word):
+                self.assertNotIn(word, self.answered("counter", f"Black shelf {word} the top", lookup))
+        for extra in ("nos. glass door fridge", "nos. sliding glass door cabinet"):
+            lookup = read_by_the_server({**NAMES, "case": "nos. Tall glass showcase", "extra": extra})
+            with self.subTest(extra):
+                self.assertEqual(self.answered("case", "Laminated showcase with door", lookup), ["Laminated", "door"])
+        # Its own words in another order are no clash at all.
+        table = read_by_the_server({**NAMES, "table": "nos. round table, 60cm, glass top"})
+        self.assertFalse(catalog_line_contradicts_item(f"[ {table['table']['description']} ] - curved, top round large white 60cm", table["table"], catalog_items=list(table.values())))
+
     def test_the_lists_own_reading_of_its_names(self):
         # "frosted" after the size a name starts with and "film" before "with" are words of their own, not links.
         for names, detail, expected in (
