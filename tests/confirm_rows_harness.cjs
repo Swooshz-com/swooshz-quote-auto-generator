@@ -190,9 +190,10 @@ vm.runInContext(`
     open({ lineItems: rows, originalOutputRows: [], quoteBasisSections: [{ id: "floors", title: "Floors", lines: [line, ...beside] }] });
     kept.length = 0;
     state.savedExclusions = { sessionId: safeQuoteSessionId(state.quoteSessionId || ""), ids: new Set([line.id]) };
-    if (block) retagBasisSectionConfirmLines("floors", tag, basisGroupsAsShown(normalizeQuoteBasisSections(state.quoteBasisSections)).find(({ sections }) => sections.length).group);
+    const group = block ? basisGroupsAsShown(normalizeQuoteBasisSections(state.quoteBasisSections)).find(({ sections }) => sections.length).group : "";
+    if (block) retagBasisSectionConfirmLines("floors", tag, group);
     else retagBasisLine("floors", 0, tag);
-    return { stored: state.quoteBasisSections[0].lines[0], beside: state.quoteBasisSections[0].lines.slice(1), shown: normalizeQuoteBasisSections(state.quoteBasisSections)[0].lines, kept: [...kept],
+    return { group, stored: state.quoteBasisSections[0].lines[0], beside: state.quoteBasisSections[0].lines.slice(1), shown: normalizeQuoteBasisSections(state.quoteBasisSections)[0].lines, kept: [...kept],
       priceAgain: state.lineItems.some((row) => Boolean(row.reincluded_catalog_selection)) };
   });
   // The Quote Basis group of each line after the steps, on a quote and on its copy.

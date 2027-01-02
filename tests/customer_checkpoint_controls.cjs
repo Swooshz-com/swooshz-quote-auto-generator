@@ -209,6 +209,8 @@ const halfTypedReMessage = { now: () => null, restore() {} };
 const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} }, uploadCards = { mark() {} };
 // So is a message that waits for another box (#209 row 52).
 function otherBoxIsOpen() {return false;}
+// What the rate box holds for a pick is covered by tests/test_exchange_rate_browser.py.
+function rateIsForThePick() {return false;}
 // What a refused price says is covered by tests/test_refused_press_browser.py.
 function sayOpenPriceBox() {}
 function queueActionButtonFocus(button) {button?.focus?.();}
