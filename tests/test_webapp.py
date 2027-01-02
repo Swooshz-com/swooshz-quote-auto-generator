@@ -25298,7 +25298,7 @@ const QUOTE_SESSION_STORAGE_KEY = "swooshz_quote_session_v2";
 function tabRecordKey(key) { return `${key}:${"a".repeat(32)}`; }
 const browserTabRecovery = { touch() {} };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
-let entryNotKept = null;
+let entryNotKept = null, filesNotCopied = null;
 const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
@@ -28300,6 +28300,7 @@ const document = { activeElement: null };
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
 function recoveryEntryNotKept() { return null; }
+function recoveryFilesNotCopied() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28371,7 +28372,7 @@ function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
-let entryNotKept = null;
+let entryNotKept = null, filesNotCopied = null;
 const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
@@ -28598,6 +28599,7 @@ const elements = {
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
 function recoveryEntryNotKept() { return null; }
+function recoveryFilesNotCopied() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28681,7 +28683,7 @@ function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
-let entryNotKept = null;
+let entryNotKept = null, filesNotCopied = null;
 const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
@@ -28895,6 +28897,7 @@ const elements = {};
 const window = { localStorage: { setItem() {} } };
 function rememberRecoveryAcknowledgedDraft() {}
 function recoveryEntryNotKept() { return null; }
+function recoveryFilesNotCopied() { return null; }
 function forgetRecoveryAcknowledgedDraft() {}
 function tabRecordKey(key) { return key; }
 function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) { return snapshot; }
@@ -28967,7 +28970,7 @@ function buildSessionSnapshot() { return {}; }
 function sessionFileRecordsFromDraft() { return []; }
 const draftFileContents = { noteServerFiles() {}, noteUnsavedCopy() {} };
 const refusedQuoteSave = { hold() {} };
-let entryNotKept = null;
+let entryNotKept = null, filesNotCopied = null;
 const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}, drop() {}, takeId() {} };
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
@@ -29344,7 +29347,7 @@ let browserRecoveryEpoch = 0;
 // This page's tab id (#209): its recovery records and stored files carry it.
 const browserTabRecovery = { id: "b".repeat(32), touch: () => {}, key: name => `${name}:${"b".repeat(32)}` };
 let recoveryAcknowledgedDraft = { sessionId: "", version: "", fingerprint: "" };
-let entryNotKept = null;
+let entryNotKept = null, filesNotCopied = null;
 const halfTypedReMessage = { now: () => null, restore() {} };
 const ownQuoteSaves = { page: "page-1", send: () => ({ headers: {} }), answered() {}, accepted() {}, copyWritten() {}, restore() {}, coversRestoredCopy() {}, forget() {}, unanswered: () => null, changeIsUnheard: () => false };
 let quoteSessionDraftSaveTimer = null;
@@ -29633,8 +29636,9 @@ const filesWaiting = { files: [], here: () => [], lostOf: () => [], restore() {}
 // A quote too long to save has its own tests (tests.test_long_quotes, tests.test_long_quote_browser, tests.test_long_quote_kept_browser); the quotes here are short.
 const quoteBasisIsTooLong = () => false;
 // Files this page has not loaded (#209) have their own tests (tests.test_tab_recovery_rows, tests.test_earlier_build_tab_browser); here every file is loaded.
-const draftFileContentsSource = source.slice(source.indexOf("class DraftFileContents {"), source.indexOf("\n}\n", source.indexOf("class DraftFileContents {")) + 3)
-  + "const draftFileContents = new DraftFileContents();";
+// Whether a save may be stored is told by the page's own rule.
+const classSource = (name) => source.slice(source.indexOf(`class ${name} {`), source.indexOf("\n}\n", source.indexOf(`class ${name} {`)) + 3);
+const draftFileContentsSource = classSource("OwnQuoteSaves") + classSource("DraftFileContents") + "const draftFileContents = new DraftFileContents();";
 const required = ["isPlainObject", "objectHasExactKeys", "safeQuoteSessionId", "quoteCommercialReviewIdentity",
   "normalizeQuoteCommercialReview", "quoteCommercialReviewRequired", "serverQuoteCommercialReviewFromResponse",
   "adoptServerQuoteCommercialReview", "quoteCommercialReviewText", "newQuoteNotMadeMessage", "blockedAnalysisReason", "showDraftNotSaved", "showDraftRefused", "analysisJobFailureMessage", "errorReferenceFrom", "genericFailureMessage", "genericFailureMessages",
