@@ -150,9 +150,14 @@ class Wording:
         return self.says_apart(place) and not any(word.after_mark for word in self.words[1:place.start + 1]) and not any(
             word.text in JOINING for word in self.words[:place.start])
 
+    def is_led_by_another_word(self, place: range) -> bool:
+        """Whether a word that is no number, size, code or colour stands in front of it: what is done to it, or another thing beside it
+        ("dismantle reception counter", "fabric matching reception counter")."""
+        return any(word.text in self.telling and not word.kind for word in self.words[:place.start])
+
     def leaves_open(self, place: range) -> bool:
-        """Whether the rest of the line takes away what is named there, names a part of it again ("counter with storage, storage void"), or the
-        same thing with another size, code or colour ("poster A1, poster A2"), or carries it on."""
+        """Whether the rest of the line takes away what is named there, names a part of it again ("counter with storage, storage void"),
+        gives another size, code or colour where the name has one ("poster A1, size A0"), or carries it on."""
         rest = [*self.words[:place.start], *self.words[place.stop:]]
         name = [self.words[at] for at in place]
         values = {word.text: word.kind for word in name if word.kind}
@@ -160,7 +165,7 @@ class Wording:
         first_phrase = next((at for at, word in enumerate(name) if at and (word.after_mark or word.relates)), len(name))
         return (
             not again.isdisjoint(word.text for word in name[first_phrase:])
-            or any(word.takes_away or again and word.kind in values.values() and word.text not in values for word in rest)
+            or any(word.takes_away or word.kind in values.values() and word.text not in values for word in rest)
             or self._is_another_thing(place) or self._goes_on(place, -1) or self._goes_on(place, 1))
 
     def _is_another_thing(self, place: range) -> bool:
@@ -242,7 +247,8 @@ class RevisedLine:
             if own in named:
                 fits = [own]
             else:
-                fits = [identity for identity in named if self.counts_alike(self.rows[identity]) and self.brings_in(place)]
+                fits = [identity for identity in named if self.counts_alike(self.rows[identity]) and self.brings_in(place)
+                        and not self.line.is_led_by_another_word(place)]
             fits = self.offers(fits)
             if fits:
                 return ItemOfRevisedLine((SAME if fits == [own] else TAKEN) if len(fits) == 1 else ALIKE, fits)
