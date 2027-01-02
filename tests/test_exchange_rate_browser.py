@@ -15,6 +15,9 @@ class ExchangeRateBrowserTest(unittest.TestCase):
     def test_a_picked_reference_stays_over_a_newer_version_or_staff_read_that_it_is_gone(self):
         run_part(self, 'pickedOverNewer', 'playwright-exchange-rate.mjs')
 
+    def test_the_first_rate_typed_for_a_picked_reference_saves_nothing(self):
+        run_part(self, 'pickedRate', 'playwright-exchange-rate.mjs')
+
     def test_a_quote_saved_before_at_a_rate_of_1_says_so_and_a_double_click_is_no_answer(self):
         run_part(self, 'old', 'playwright-exchange-rate.mjs')
 

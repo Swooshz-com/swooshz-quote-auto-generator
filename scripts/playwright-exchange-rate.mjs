@@ -1,12 +1,12 @@
 // The exchange rate of a quote in another currency than its pricing reference, from Upload to the Excel (#443 rows 23,
 // 24, 16 and 9, #209 row 63). One line costs SGD 100. Synthetic data, no paid AI.
-// Run one part: node scripts/playwright-exchange-rate.mjs new|picked|pickedOverNewer|old|changed.
+// Run one part: node scripts/playwright-exchange-rate.mjs new|picked|pickedOverNewer|pickedRate|old|changed.
 import fs from "node:fs/promises";
 import { SyntheticQuoteRun, assert } from "./lib/synthetic-quote-run.mjs";
 import { OutputStaff } from "./lib/output-row-edits.mjs";
 import { QuoteFlow, cannedDraft, same } from "./lib/quote-flow-steps.mjs";
 
-const PARTS = ["new", "picked", "pickedOverNewer", "old", "changed"], part = PARTS.find((name) => name === process.argv[2]);
+const PARTS = ["new", "picked", "pickedOverNewer", "pickedRate", "old", "changed"], part = PARTS.find((name) => name === process.argv[2]);
 assert(part, "say which part to run: " + PARTS.join(" or "));
 const run = new SyntheticQuoteRun("exchange-rate-" + part);
 const staff = new OutputStaff(run);
@@ -354,6 +354,52 @@ const parts = {
     await other.idle();
     await refresh();
     await expectSeen("once the other computer took the same one", { list: OTHER, below: TAKEN, box: "0.7", details: "Typed before it was view only", rows: false, rate: 0.7 });
+  },
+
+  // A pricing reference is picked on Upload and the page is refreshed. The first rate typed for it changes nothing of the quote, so
+  // nothing is saved, and a version saved on another computer meanwhile is no conflict (#209 row 134).
+  async pickedRate(flow) {
+    const { page } = flow, OTHER = "Synthetic Other", DETAILS = "Typed on the other computer";
+    await withAnotherReference(flow, { code: "AUD", cost: 100 });
+    await run.buildToBasis(page, { atUpload: async () => {
+      await pick(page, "Synthetic Reference");
+      // Staff chose the currency the prices are in, so its rate is 1 and nobody typed one.
+      for (const code of ["USD", "SGD"]) await currency(page, code);
+    } });
+    await staff.toOutput(page);
+    await flow.idle();
+    const id = await flow.quoteId(), other = await flow.secondBrowser(id), saves = [];
+    page.on("request", (request) => { if (request.method() === "POST" && new URL(request.url()).pathname.startsWith("/api/quote-sessions")) saves.push(request.url()); });
+    const seen = () => page.evaluate(() => ({ list: elements.profileSelect.selectedOptions[0]?.textContent, box: elements.quoteExchangeRate.value, details: elements.knownDetails.value,
+      rate: collectQuoteExchangeRate(), dialog: elements.excelGeneratingModal.hidden ? "" : elements.excelGeneratingMessage.textContent }));
+    await run.openPanel(page, "images");
+    await flow.idle();
+    const { details } = await seen();
+    await pick(page, OTHER);
+    await flow.refresh();
+    await flow.idle();
+    await run.openPanel(other.page, "images");
+    await other.page.locator("#knownDetails").fill(DETAILS);
+    await other.page.locator("#knownDetails").press("Tab");
+    await other.idle();
+    const { draft_version: version } = await savedQuote(page, id);
+    saves.length = 0;
+    for (const typed of ["0.66", "0.67"]) {
+      await rate(page, typed);
+      // A change is saved 0.65 seconds after it.
+      await page.waitForTimeout(1500);
+      await flow.idle();
+      same([saves, await seen()], [[], { list: OTHER, box: typed, details, rate: 1, dialog: "" }], `a rate of ${typed} for the picked pricing reference counts as a change of the quote`);
+    }
+    await flow.refresh();
+    await flow.idle();
+    same([saves, await seen(), (await savedQuote(page, id)).draft_version], [[], { list: OTHER, box: "0.67", details: DETAILS, rate: 1, dialog: "" }, version], "the newer version is not on the page after a refresh");
+
+    // Next takes the pick and its rate into the quote, and staff are asked to check what they typed.
+    await page.locator("#sideNextButton").click();
+    await page.locator("#confirmQuoteDependencyChangeButton").click();
+    await flow.idle();
+    same([await seen(), await said(page)], [{ list: OTHER, box: "0.67", details: DETAILS, rate: 0.67, dialog: "" }, "Check the quote's commercial details first."], "Next did not take the picked pricing reference with its rate");
   },
 
   // A quote saved before at a rate of 1 says so when it is opened, after a refresh and at Confirm. Staff follow the message

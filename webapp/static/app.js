@@ -4491,6 +4491,11 @@ function shownExchangeRateKey() {
   return `${pricesIn} ${picked && !quoteCommercialFieldIsTouched("quoteCurrency") ? pricesIn : quoteCurrencyControlValue()}`;
 }
 
+// What the rate box says then is for a pricing reference that is only picked: nothing of the quote, until Next takes it.
+function rateIsForThePick() {
+  return Boolean(untakenPricingReference()) && shownExchangeRateKey() !== exchangeRateKey();
+}
+
 function exchangeRateBoxIsAlways1() {
   const [pricesIn, currency] = shownExchangeRateKey().split(" ");
   return Boolean(pricesIn) && pricesIn === currency;
@@ -14044,6 +14049,8 @@ async function readPricingReferencesBeforeChoice() {
 
 function applyPendingPricingReferenceSelection() {
   const nextReference = pickedPricingReference();
+  // The rate staff typed for it goes into the quote with it.
+  if (rateIsForThePick() && !exchangeRateIsMissing()) markQuoteCommercialFieldTouched(elements.quoteExchangeRate);
   state.pricingReferenceSelectionIntent = null;
   if (!nextReference) return false;
   const unchanged = nextReference.id === state.pricingReferenceId
@@ -23477,9 +23484,9 @@ function handleQuoteDetailFieldChange(event = {}) {
     elements.stampLabel,
     elements.dateLabel,
   ].filter(Boolean).includes(event.target);
-  markQuoteCommercialFieldTouched(event.target);
   // A rate being typed is left alone until staff are done with it.
-  const rateField = event.target === elements.quoteExchangeRate;
+  const rateField = event.target === elements.quoteExchangeRate, forThePick = rateField && rateIsForThePick();
+  if (!forThePick) markQuoteCommercialFieldTouched(event.target);
   const typedRate = rateField ? Number(elements.quoteExchangeRate.value) : 1;
   if (!rateField || event.type === "change") {
     syncQuoteExchangeRateField();
@@ -23510,7 +23517,8 @@ function handleQuoteDetailFieldChange(event = {}) {
   // browser copy, which syncControlStates writes, once.
   if (commercialChanged) updateOutputHeader();
   syncControlStates();
-  if (quoteSessionDraftStateCanSave()) {
+  // A rate for a pick waits in the browser copy alone: a page just refreshed would else send the quote as it was (#209).
+  if (!forThePick && quoteSessionDraftStateCanSave()) {
     queueQuoteSessionDraftStateSave({ sessionStateSaved: true, quoteGenerated: Boolean(state.basisConfirmed || state.outputRows.length) });
   }
 }
