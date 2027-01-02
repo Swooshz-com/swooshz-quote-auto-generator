@@ -224,19 +224,15 @@ try {
   assert.ok(view.inside, `after the drag the block is in view: ${JSON.stringify(view)}`);
   await discard(page);
 
-  step("the page area has its own scroll bars in view; the date and the title move apart; a block below the top section drags up and down");
+  step("the page area has its own scroll bars; the date and the title move apart; a block below the top section drags up and down");
   await page.getByRole("button", { name: "Make a copy", exact: true }).click();
   await page.locator("#qtEditorView").waitFor({ state: "visible" });
   const area = await page.evaluate(() => {
     const view = document.querySelector("#qtStage");
-    const box = view.getBoundingClientRect();
-    const body = document.querySelector("#pricingReferenceEditorBody").getBoundingClientRect();
-    return { overflow: getComputedStyle(view).overflowY, taller: view.scrollHeight > view.clientHeight + 100,
-      bottom: box.bottom, limit: Math.min(body.bottom, window.innerHeight) };
+    return { overflow: getComputedStyle(view).overflowY, taller: view.scrollHeight > view.clientHeight + 100 };
   });
   assert.equal(area.overflow, "auto", "the page area scrolls up and down on its own");
   assert.ok(area.taller, "the page is taller than its area, so the area's own up-down scroll bar shows");
-  assert.ok(area.bottom <= area.limit + 1, `the page area ends inside the Settings window, its scroll bars in view: ${JSON.stringify(area)}`);
   const quoteBlocks = () => page.evaluate(() => quoteTemplatesSettings.editor.draft.t.blocks
     .filter((block) => block.type === "quote_details").map((block) => [block.fields.join(), block.row, block.col]));
   assert.deepEqual(await quoteBlocks(), [["quote_date", 16, 1], ["project_title", 18, 1]]);
@@ -265,6 +261,56 @@ try {
   assert.equal(await page.evaluate(() => quoteTemplatesSettings.editor.draft.firstOfType("notes").col), 1, "an up-down drag keeps its column");
   assert.match(await page.locator("#qtSide .qt-help").first().innerText(), /^Drag it on the page, or use the arrow keys\./);
   await discard(page);
+
+  step("the page area ends where the menu beside it ends, and no lower for a shorter menu; a low block stays under the pointer when clicked");
+  {
+    // A frame passes before the area takes a new menu's height; `end` is how far the area ends below the menu.
+    const ends = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(() => {
+      const bottom = (selector) => document.querySelector(selector).getBoundingClientRect().bottom;
+      done({ end: bottom(".qt-canvas") - bottom("#qtSide"), height: document.querySelector(".qt-canvas").offsetHeight });
+    })); }));
+    const endsWithMenu = async (when) => { const now = await ends(); assert.ok(Math.abs(now.end) <= 1, `${when}: ${JSON.stringify(now)}`); return now; };
+    const itemTable = page.locator('#qtPaperWrap [data-block-type="item_table"]');
+    for (const [width, height] of [[1366, 768], [1920, 1080]]) {
+      await page.setViewportSize({ width, height });
+      await page.getByRole("button", { name: "Make a copy", exact: true }).click();
+      await page.locator("#qtEditorView").waitFor({ state: "visible" });
+      await page.locator(".pricing-reference-settings-panel.is-wide").evaluate((panel) => Promise.all(panel.getAnimations().map((animation) => animation.finished)));
+      await endsWithMenu(`Page style at ${width}`);
+      for (let i = 0; i < 12 && await page.locator("#qtZoomValue").innerText() !== "30%"; i += 1) await page.locator("#qtZoomOut").click();
+      assert.equal(await page.locator("#qtZoomValue").innerText(), "30%");
+      await endsWithMenu(`Page style at ${width} and 30%`);
+      for (let i = 0; i < 7; i += 1) await page.locator("#qtZoomIn").click();
+      const style = await endsWithMenu(`Page style at ${width} and 100%`);
+      // The page is scrolled to its end, and the block there is clicked: its menu is a short one, then the long one of the item table.
+      const clicked = async (block) => {
+        const top = async () => (await block.boundingBox()).y;
+        const was = await top();
+        await block.click({ position: { x: 30, y: 6 } });
+        const now = await ends();
+        assert.ok(Math.abs(await top() - was) <= 1, `the clicked block moved from ${was} to ${await top()} at ${width}`);
+        return now;
+      };
+      await page.locator("#qtStage").evaluate((node) => { node.scrollTop = node.scrollHeight; });
+      const signature = page.locator('#qtPaperWrap [data-block-type="signature"]');
+      await signature.scrollIntoViewIfNeeded();
+      const short = await clicked(signature);
+      assert.ok(short.end > 100 && short.height === style.height, `a shorter menu leaves the area as it is: ${JSON.stringify([style, short])}`);
+      await page.locator("#qtStage").evaluate((node) => { node.scrollTop = node.scrollHeight; });
+      await itemTable.scrollIntoViewIfNeeded();
+      const long = await clicked(itemTable);
+      assert.ok(Math.abs(long.end) <= 1 && long.height > style.height, `a longer menu takes the area with it: ${JSON.stringify([style, long])}`);
+      await page.locator("#qtCancelButton").click();
+    }
+    // On a narrow screen the menu stands under the page and leaves the area its height: here the least it has, 280 px.
+    await page.setViewportSize({ width: 880, height: 900 });
+    await page.getByRole("button", { name: "Make a copy", exact: true }).click();
+    await page.locator("#qtEditorView").waitFor({ state: "visible" });
+    const narrow = await ends();
+    assert.ok(narrow.end < 0 && await page.locator("#qtStage").evaluate((node) => node.offsetHeight) === 280, `at 880 px: ${JSON.stringify(narrow)}`);
+    await page.locator("#qtCancelButton").click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
 
   step("a block on the last row of the top section stays readable: the label of the block below it and the grey sentence step aside");
   await page.getByRole("button", { name: "Make a copy", exact: true }).click();
@@ -896,7 +942,10 @@ try {
         return { area: [at.scrollTop, at.scrollLeft], rest: [document.querySelector("#pricingReferenceEditorBody").scrollTop, scrollX, scrollY,
           ...["#pricingReferenceModal h2, #pricingReferenceModal h3", "#settingsTemplatesTab", "#qtEditorFooter"].map(place)] };
       });
-      const began = await scrolls();
+      // The area ends where the menu beside it ends, which can be below the window: its foot, with the sideways bar, is brought into view.
+      const footInView = () => editor.evaluate(() => { document.querySelector("#qtStage").parentElement.scrollIntoView({ block: "end" }); });
+      await footInView();
+      let began = await scrolls();
       // The page area scrolled this way by that act, and everything around it stayed where it was.
       const movesOnlyTheArea = async (how, axis, act) => {
         const was = (await scrolls()).area[axis];
@@ -933,6 +982,8 @@ try {
       for (let i = 0; i < 12; i += 1) await editor.locator("#qtZoomIn").click();
       assert.equal(await editor.locator("#qtZoomValue").innerText(), "150%");
       await toStart();
+      await footInView();
+      began = await scrolls();
       seenArea = await area();
       assert.ok(seenArea.across >= 5 && seenArea.down >= 5 && seenArea.inside, `at 150% the page area has no sideways scroll bar of its own: ${JSON.stringify(seenArea)}`);
       await movesOnlyTheArea("its sideways scroll bar", 1, () => drag(1, 60));

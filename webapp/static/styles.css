@@ -9868,7 +9868,7 @@ body.privacy-page {
 .qt-zoom button:hover { background: var(--bg); }
 .qt-scope .qt-zoom button:focus-visible { outline-offset: -2px; }
 .qt-zoom-value { display: grid; place-items: center; min-width: 56px; border-right: 1px solid var(--line); border-left: 1px solid var(--line); color: var(--ink-secondary); font-size: 13px; font-weight: 750; font-variant-numeric: tabular-nums; }
-/* The page area scrolls on its own; QuoteTemplatesSettings.fitStage sets its height to what the Settings window has left. */
+/* The page area scrolls on its own; QuoteTemplatesSettings.fitStage ends it with the menu beside it, or with the Settings window when that is further down. */
 .qt-stage { overflow: auto; }
 .qt-paper-wrap { --qt-z: 1; width: max-content; margin: 0 auto; padding-top: calc(4px / var(--qt-z)); }
 

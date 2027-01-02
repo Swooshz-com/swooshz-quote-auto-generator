@@ -31043,6 +31043,7 @@ class QuoteTemplatesSettings {
     if (window.ResizeObserver && this.el("qtStage")) {
       const observer = new ResizeObserver(() => this.applyZoom());
       observer.observe(this.el("qtStage"));
+      observer.observe(this.el("qtSide"));
       if (this.el("pricingReferenceEditorBody")) observer.observe(this.el("pricingReferenceEditorBody"));
     }
     document.addEventListener("click", (event) => {
@@ -31903,22 +31904,37 @@ class QuoteTemplatesSettings {
     return this.zoom;
   }
 
-  // The page area takes the height left in the Settings window below its top, so both of its scroll bars stay
-  // in view while the page scrolls inside it.
+  // The page's box ends where the menu beside it ends, or where the Settings window ends when that is further down. A longer
+  // menu moves its end down; a shorter one leaves it, so a low block stays in place when clicked.
   fitStage() {
     const stage = this.el("qtStage");
     const body = this.el("pricingReferenceEditorBody");
     if (!stage || !body || !body.clientHeight) return;
+    const box = stage.parentElement;
     const space = (node, ...names) => names.reduce((sum, name) => sum + (parseFloat(getComputedStyle(node)[name]) || 0), 0);
-    const below = space(stage.parentElement, "paddingBottom", "borderBottomWidth") + space(body, "paddingBottom");
+    const end = space(box, "paddingBottom", "borderBottomWidth");
     const top = stage.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientTop + body.scrollTop;
-    const height = `${Math.max(QT_STAGE_MIN_PX, Math.floor(body.clientHeight - top - below))}px`;
-    if (stage.style.maxHeight !== height) stage.style.maxHeight = height;
+    const left = Math.max(QT_STAGE_MIN_PX, Math.floor(body.clientHeight - top - end - space(body, "paddingBottom")));
+    const least = this.menuHeight(box) - (stage.getBoundingClientRect().top - box.getBoundingClientRect().top) - end;
+    const height = { minHeight: least > 0 ? `${least}px` : "", maxHeight: `${Math.max(left, least)}px` };
+    const scrolled = stage.scrollTop;
+    Object.entries(height).forEach(([name, value]) => { if (stage.style[name] !== value) stage.style[name] = value; });
+    // A page scrolled to its end moves down in an area that grows; the window scrolls as far, so it stays under the pointer.
+    body.scrollTop += scrolled - stage.scrollTop;
+  }
+
+  // Tallest the menu beside the page's box has been since this template was opened at this window size; 0 when it stands below.
+  menuHeight(box) {
+    const side = this.el("qtSide");
+    if (side.offsetLeft < box.offsetLeft + box.offsetWidth) return 0;
+    const size = `${window.innerWidth} ${window.innerHeight}`;
+    const before = this.editor.menu?.size === size ? this.editor.menu.height : 0;
+    this.editor.menu = { size, height: Math.max(before, side.getBoundingClientRect().height) };
+    return this.editor.menu.height;
   }
 
   applyZoom() {
     if (!this.editor) return;
-    this.fitStage();
     const zoom = this.currentZoom();
     const wrap = this.el("qtPaperWrap");
     if (wrap.style.zoom !== String(zoom)) {
@@ -31928,6 +31944,7 @@ class QuoteTemplatesSettings {
     this.el("qtZoomValue").textContent = `${Math.round(zoom * 100)}%`;
     this.el("qtZoomFit").hidden = Math.abs(zoom - this.fitZoom()) < 0.005;
     this.el("qtPanNote").hidden = zoom <= this.fitZoom() + 0.005;
+    this.fitStage(); // after the line above the page, which may have got shorter or longer
     this.placeLabels();
   }
 
