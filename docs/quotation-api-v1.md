@@ -609,7 +609,9 @@ quantity, also joined to its unit ("28nos cork arch") or as a phrase of its own 
 colour, shape or size there ("[ Lit arch ] - white, 28 nos"); any other number in the words, such as the 28 of "28 m lit arch", is not
 read. Nor is a range, or a count with another number beside it that may be a count or a code: "[ Lit arch ] - 4 - 6 nos", "- 2 white,
 3 nos", "- P2.5, 2 nos". As no one can be asked, such a line has the size the analysis predicts when asked again, or else 1, which is
-priced later. Without brackets, a count with a space before its unit is read whatever stands behind it: "4 nos to 6 lit arches" is 4 nos.
+priced later. Without brackets, a count with a space before its unit is read whatever stands behind it, but for two kinds that end as a
+range does: one that goes on to a higher number of the same ("4 nos to 6 lit arches", "50 sqm - 60 sqm carpet"), and a count of pieces in
+front of what is called a set ("3 pcs sofa set").
 
 A listed item counted in another unit than the price list's, such as 5 nos of an item sold by the sqm, is no match: the
 line keeps its own size and is priced later. Before this, the quote stopped.
@@ -622,8 +624,8 @@ A line whose words leave open whether it is the item the analysis names has no i
 item or a thing for it ("Labour for removal of carpet tile", "Supply of carpet tile"), part of a longer listed name ("LED TV on
 stand" or "LED TV w/o stand" where "LED TV" and "LED TV on mobile floor stand" are listed) or all of it in another order
 ("Curtain, made to measure" beside "Made to measure curtain"), another listed item's name in its own script, or that the item
-itself is not there ("Not a gazebo", "Gazebo not included", "Gazebo not provided", "Gazebo, white, by others"; not "Gazebo, no
-sides"). Such a line keeps its words as written. A line that only names a part of its item keeps the item and its price, also where
+itself is not there ("Not a gazebo", "Gazebo not included", "Gazebo not provided", "Gazebo, white, by others", "Gazebo (3m x 3m by client)"; not "Gazebo, no
+sides" or "Gazebo, white by client"). Such a line keeps its words as written. A line that only names a part of its item keeps the item and its price, also where
 the part is listed ("Bar stool, no cushion" or "Bar stool has cushion" beside "Cushion for bar stool"). A line that means the part
 itself does not ("Bar stool cushion", "Bar stool cushion 5cm thick").
 If the price list changes after the analysis, a line keeps its own item: the one with the same section, name and remarks, sold
