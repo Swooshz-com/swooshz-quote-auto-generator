@@ -244,8 +244,9 @@ try {
   assert.equal(await page.locator("#qtSide h5").innerText(), "Project title");
   const bodyOrder = async () => (await draftState(page)).body;
   const notes = page.locator('#qtPaperWrap [data-block-type="notes"]');
-  // Free text sits well inside the page area, away from the edge where holding a block scrolls the page.
+  // Free text sits well inside the page area and the window, away from the edges where holding a block scrolls the page.
   await page.evaluate(() => {
+    document.querySelector("#pricingReferenceEditorBody").scrollTop = 0;
     const view = document.querySelector("#qtStage");
     const top = document.querySelector('#qtPaperWrap [data-block-type="free_text"]').getBoundingClientRect().top;
     view.scrollTop += top - view.getBoundingClientRect().top - 90;
