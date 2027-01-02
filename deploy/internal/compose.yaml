@@ -1,8 +1,8 @@
-# Application image source: b0bbdb2365be4cd251437f56ea906684209cd819
+# Application image source: 070c3ad1d028ac3b5b7b7c5f829b22c04f9714a7
 # Coolify supplies the runtime environment file and proxy routing.
 services:
   quote-internal:
-    image: "sha256:20020a42aa0ae6862f500528ab25937d135685920363ea619f34715de14eeda8"
+    image: "sha256:a6c9ef6c12fdb607b925f43537976601f625f314d7a0569deb8945da9042dcc5"
     pull_policy: never
     platform: linux/amd64
     restart: unless-stopped
