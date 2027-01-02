@@ -164,7 +164,7 @@
           "changes": [
             {
               "text": "If the pricing reference's tax changed, you see both taxes.",
-              "note": "On a quote that already has lines, with where to change it. No total changes by itself. Not if you typed the tax yourself or can only view the quote."
+              "note": "On a quote that already has lines, with where to change it, unless you typed the tax yourself or can only view the quote. No total changes by itself."
             },
             {
               "text": "An exchange rate that is 0, below 0 or empty is refused.",

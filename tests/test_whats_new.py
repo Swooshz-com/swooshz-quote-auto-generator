@@ -275,7 +275,7 @@ class CheckerTest(unittest.TestCase):
     LIMITS = (
         ("Prices you typed stay", "unless the currency changed"),
         ("Each ends with a short code", "hints beside a field have none"),
-        ("you see both taxes", "Not if you typed the tax yourself or can only view the quote"),
+        ("you see both taxes", "change it, unless you typed the tax yourself or can only view the quote. No total"),
         ("Press Re on that line within 10 minutes", "unless you changed or left the quote first"),
         ("Exactly half a cent now always rounds up", "A line an older quote already holds keeps its amount"),
         ("choose the quote template for each pricing reference", "A built-in pricing reference has no choice"),
