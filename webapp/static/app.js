@@ -5954,11 +5954,24 @@ class SignInElsewhere {
   // browser without room for their copies.
   static ASK_AGAIN_MS = [3000, 6000, 12000, 30000];
 
+  // This long after the last key or press, a box left open no longer keeps a signed-out window, and the customer's quote in it,
+  // on the screen (#209 row 130).
+  static LEFT_ALONE_MS = 5 * 60 * 1000;
+
   constructor() {
     this.words = 0;
     // The word whose question goes on now, or 0.
     this.asking = 0;
     this.heardSignOut = false;
+    this.touchedAt = Date.now();
+  }
+
+  bind() {
+    for (const type of ["keydown", "input", "pointerdown"]) window.addEventListener(type, () => { this.touchedAt = Date.now(); }, true);
+  }
+
+  leftAlone() {
+    return Date.now() - this.touchedAt >= SignInElsewhere.LEFT_ALONE_MS;
   }
 
   newWord() {
@@ -21578,9 +21591,10 @@ async function recoverRequiredAuthentication(status, data = {}, { unasked = fals
         && !state.quoteBasisSections.length && !state.activeJob && !activeOutputEditor && !state.browserRecoveryFileOperations
         && !["clientName", "projectTitle", "showName", "projectNumber"].some(name => String(elements[name]?.value || "").trim());
       if (cleanBoot) state.authenticationRecoveryBoot = true;
-      // The first time this page is about to leave. A page that stayed asks again and again, which takes nothing that staff are typing.
-      else if (asksAgain && entryIsOpen()) throw new Error("An entry is open.");
-      else if (!state.isBooting && !appIsBusy()) keepOpenEntries();
+      // The first time this page is about to leave. A page that stayed asks again and again, which takes nothing that staff are
+      // typing, until nobody has touched it for a while.
+      else if (asksAgain && entryIsOpen() && !signInElsewhere.leftAlone()) throw new Error("An entry is open.");
+      else if (!state.isBooting && !appIsBusy()) keepOpenEntries({ leftAlone: asksAgain });
       if (!cleanBoot && (state.isBooting || !scope || entryIsHalfDone() || commitActiveOutputEditor() === "blocked")) throw new Error("Recovery checkpoint blocked.");
       clearQuoteSessionDraftSaveTimer();
       if (!isCurrent()) return false;
@@ -22672,11 +22686,24 @@ function entryIsOpen() {
   return Boolean(activeOutputEditor || openBasisQuantityBox() || unusedCurrencyReason());
 }
 
-// What staff are typing as the page is left counts as entered, as when they click elsewhere.
-function keepOpenEntries() {
+// What staff are typing as the page is left counts as entered, as when they click elsewhere. Not in a window left alone, where it
+// may be half a number: the quote keeps what it had, and staff read what stood in the box. Only the words of a description
+// count there too. A box left empty is closed as with Escape.
+function keepOpenEntries({ leftAlone = false } = {}) {
   const notKept = (box) => {
     entryNotKept = { text: String(box?.value ?? "").trim().slice(0, 80), sessionId: safeQuoteSessionId(state.quoteSessionId || "") };
   };
+  const closesUntaken = (box) => {
+    const typed = Boolean(box.value.trim());
+    if (!leftAlone || (typed && box.dataset.outputEditorField === "description")) return false;
+    if (typed && box.value !== box.defaultValue) notKept(box);
+    return true;
+  };
+  if (activeOutputEditor && closesUntaken(activeOutputEditor.editor)) {
+    revokeOutputEditor();
+    renderPricingMatches(state.outputRows);
+    resumeBlockedOutputDraftSave();
+  }
   if (commitActiveOutputEditor() === "blocked") {
     notKept(activeOutputEditor?.editor || elements.quoteCurrencyCustom);
     // Without it, the quote and its browser copy take everything else.
@@ -22690,9 +22717,11 @@ function keepOpenEntries() {
   }
   const size = openBasisQuantityBox();
   if (!size) return;
-  commitBasisQuantityEditor(size, { report: false });
-  if (size.dataset.basisQuantityDone) return;
-  notKept(size);
+  if (!closesUntaken(size)) {
+    commitBasisQuantityEditor(size, { report: false });
+    if (size.dataset.basisQuantityDone) return;
+    notKept(size);
+  }
   closeBasisQuantityEditor(size);
 }
 
@@ -29439,6 +29468,7 @@ function wireEvents() {
   stepMessagePopup.bind();
   logout.bind();
   halfDoneMark.bind();
+  signInElsewhere.bind();
   wireRichTextEditors();
   if (elements.pricingReferenceFile) {
     elements.pricingReferenceFile.accept = PRICING_REFERENCE_FILE_ACCEPT;

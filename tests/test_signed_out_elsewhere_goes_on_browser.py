@@ -1,5 +1,5 @@
 """A window left open over a sign-out in another window of the same browser goes on, or keeps its work, for the same person (#209
-rows 35 to 38, 42, 43, 68, 82, 83, 89 to 92, 114 and 117 to 120), in a real browser: scripts/playwright-signed-out-elsewhere.mjs.
+rows 35 to 38, 42, 43, 68, 82, 83, 89 to 92, 114, 117 to 120 and 130), in a real browser: scripts/playwright-signed-out-elsewhere.mjs.
 Synthetic data and the mock AI only, no paid AI."""
 import unittest
 
@@ -30,6 +30,9 @@ CHECKS = {
         'theSignInMessageComesBackAtEachTry',
         'aSignInDuringTheWaitTakesTheMessageBack',
     ),
+    'leftAlone': (
+        'aBoxLeftOpenHoldsTheWindowForFiveMinutes',
+    ),
     'samePerson': (
         'theChangeIsThereAfterSigningInAgain',
         'aPictureAddedAfterItIsKept',
@@ -56,6 +59,9 @@ class SignedOutElsewhereGoesOnBrowserTest(SignedOutElsewhereParts, unittest.Test
 
     def test_a_window_that_could_not_leave_asks_again(self):
         self.passes('asksAgain')
+
+    def test_a_window_left_alone_leaves_with_a_box_open(self):
+        self.passes('leftAlone')
 
     def test_the_same_person_signs_in_again_with_its_work(self):
         self.passes('samePerson')
