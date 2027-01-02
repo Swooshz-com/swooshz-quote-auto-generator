@@ -109,15 +109,15 @@ export class FinishedQuoteChecks {
     return this.flow.changeReference({ cost: this.cost += 1 });
   }
 
-  // The price list that quotes take their prices from is deleted. Returns what puts it there again.
+  // The price list that quotes take their prices from is deleted. Returns what puts it there again, or as another one.
   async deleteReference() {
     const route = "/api/settings/pricing-references";
     const one = `${route}/synthetic-reference?source=company`;
     const { body: { pricing_reference: { id, label, tax, currency, items }, save_revision: revision } } = await this.run.api(this.page, "GET", one);
     const gone = await this.run.api(this.page, "DELETE", `${one}&save_revision=${encodeURIComponent(revision)}`, {});
     assert(gone.status === 200, "the pricing reference was not deleted", gone);
-    return async () => {
-      const saved = await this.run.api(this.page, "POST", route, { id, label, tax, currency, items });
+    return async (as = id) => {
+      const saved = await this.run.api(this.page, "POST", route, { id: as, label, tax, currency, items });
       assert(saved.status === 200, "the pricing reference was not put back", saved);
     };
   }

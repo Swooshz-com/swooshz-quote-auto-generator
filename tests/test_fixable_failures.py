@@ -137,8 +137,8 @@ console.log(JSON.stringify(input.map(([reason, count]) => {
     pricingReferenceId: "synthetic-reference", pricingReferenceSource: "company" };
   const stubs = { state, renderMessages: (messages) => { if (messages.length) out.popup = messages[0]; }, setResultStatus() {}, clearAiFailureBanner() {},
     isPlainObject: (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value), safeQuoteSessionErrorReference: () => "",
-    quoteSaveConflict: {}, requireQuoteDraftReopen() {}, appIsBusy: () => false, syncPricingReferenceChoices() {}, stepMessagePopup: { source: "" } };
-  const page = load(REVIEW_CONSTANTS, [...REVIEW_FUNCTIONS, "renderQuoteCommercialReviewState", "heldBecause", "generationFailureMessages", "blockedAnalysisReason",
+    quoteSaveConflict: {}, requireQuoteDraftReopen() {}, appIsBusy: () => false, syncPricingReferenceChoices() {}, stepMessagePopup: { source: "" }, withIssuedFiles: (reason) => reason };
+  const page = load(REVIEW_CONSTANTS, [...REVIEW_FUNCTIONS, "renderQuoteCommercialReviewState", "sayQuoteCommercialReview", "heldBecause", "generationFailureMessages", "blockedAnalysisReason",
     "showAiBlockedBanner", "stepNotSaved", "quoteSessionSaveFailureCode", "quoteSessionDraftSynchronizationFailureMessage"], stubs,
     "{ quoteCommercialReviewText, blockedStepCode, renderQuoteCommercialReviewState, generationFailureMessages, blockedAnalysisReason, showAiBlockedBanner, stepNotSaved, quoteSessionDraftSynchronizationFailureMessage }");
   out.text = page.quoteCommercialReviewText();
@@ -164,6 +164,27 @@ console.log(JSON.stringify(input.map(([reason, count]) => {
                 self.assertEqual(shown, {"text": words, "stepCode": "PRICING_REFERENCE_UNAVAILABLE", "popup": words + REVIEW_CODE,
                                          "excel": [words + REVIEW_CODE], "analysis": words, "saved": words + REVIEW_CODE, "next": words + REVIEW_CODE,
                                          "noReview": [["Server words" + "." + REVIEW_CODE], "One. Two."]})
+
+    def test_an_open_message_names_the_issued_files_the_dashboard_still_has_and_none_else(self):
+        """By the server's last answer, and only while staff changed nothing (#167 row 23). In a browser: scripts/playwright-finished-quote-kept.mjs."""
+        there, stale, gone = {"exists": True, "url": "/file", "stale": False}, {"exists": True, "url": "/file", "stale": True}, {"exists": False, "url": None, "stale": False}
+        keeps = " The Dashboard still has this quote's issued {}; choosing a pricing reference and pressing Next removes {}."
+        both, excel, pdf = keeps.format("Excel and PDF", "them"), keeps.format("Excel", "it"), keeps.format("PDF", "it")
+        cases = [({"xlsx": there, "pdf": there}, True, both), ({"xlsx": there, "pdf": gone}, True, excel), ({"xlsx": there}, True, excel), ({"xlsx": stale, "pdf": there}, True, pdf),
+                 ({"xlsx": stale, "pdf": stale}, True, ""), ({"xlsx": {**there, "url": None}}, True, ""), ({"xlsx": gone, "pdf": gone}, True, ""), (None, True, ""),
+                 ({"xlsx": there, "pdf": there}, False, "")]
+        reasons = (("pricing_reference_digest_mismatch", 2, False, CHANGED), ("pricing_reference_unavailable", 2, False, GONE), ("pricing_reference_unavailable", 1, False, GONE_NO_OTHER),
+                   ("invalid_snapshot", 2, False, None), ("pricing_reference_digest_mismatch", 2, True, None))
+        said = run_page(self, REVIEW_PAGE + r"""
+console.log(JSON.stringify(input.map(([exports, unchanged, reason, count, quoteViewOnly]) => {
+  const page = load(REVIEW_CONSTANTS, [...REVIEW_FUNCTIONS, "withIssuedFiles", "dashboardSessionById", "safeQuoteSessionId", "quoteSessionExport"],
+    { quoteSessionDraftComparisonKey: () => "", onlyPricingReviewChangedDraft: () => unchanged, validQuoteDraftVersion: () => true, state: { quoteViewOnly, quoteCommercialReview: review(reason), pricingReferences: references(count), quoteSessionId: "quote-synthetic",
+      quoteSessions: [{ session_id: "quote-other", exports: { xlsx: { exists: true, url: "/other" } } }, ...(exports ? [{ session_id: "quote-synthetic", exports }] : [])] } },
+    "{ withIssuedFiles, quoteCommercialReviewText }");
+  return [page.withIssuedFiles(page.quoteCommercialReviewText()), page.withIssuedFiles("Another reason.")];
+})));
+""", [[exports, unchanged, *reason[:3]] for exports, unchanged, _ in cases for reason in reasons])
+        self.assertEqual(said, [[OTHER if words is None else words + files, "Another reason."] for *_, files in cases for *_, words in reasons])
 
     def test_a_quote_staff_can_only_view_gives_no_steps_they_cannot_take(self):
         said = run_page(self, REVIEW_PAGE + r"""
@@ -200,9 +221,9 @@ console.log(JSON.stringify(input.map(([reason, count, viewOnly, picked]) => {
   const state = { quoteCommercialReview: null, quoteViewOnly: viewOnly, pricingReferenceId: "synthetic-reference", pricingReferenceSource: "company",
     pricingReferences: references(count).map((reference, index) => ({ ...reference, label: String(index) })), pricingReferenceSelectionIntent: picked ? { id: picked, source: "company" } : null };
   const page = load([...REVIEW_CONSTANTS, "CHOOSE_PRICING_REFERENCE_OPTION"],
-    [...REVIEW_FUNCTIONS, ...CHOICE_FUNCTIONS, "currentPricingReference", "shownPricingReferenceValue", "renderPricingReferenceChoices", "syncPricingReferenceChoices", "renderQuoteCommercialReviewState"],
+    [...REVIEW_FUNCTIONS, ...CHOICE_FUNCTIONS, "currentPricingReference", "shownPricingReferenceValue", "renderPricingReferenceChoices", "syncPricingReferenceChoices", "renderQuoteCommercialReviewState", "sayQuoteCommercialReview"],
     { state, elements: { profileSelect }, isPlainObject: (value) => Boolean(value) && typeof value === "object", sortedPricingReferencesForDisplay: (list) => list,
-      escapeHtml: String, renderMessages() {}, setResultStatus() {}, stepMessagePopup: { source: "" } }, "{ renderPricingReferenceChoices, renderQuoteCommercialReviewState }");
+      escapeHtml: String, renderMessages() {}, setResultStatus() {}, stepMessagePopup: { source: "" }, withIssuedFiles: (reason) => reason }, "{ renderPricingReferenceChoices, renderQuoteCommercialReviewState }");
   page.renderPricingReferenceChoices();
   // The review starts by the server's refusal, with the list already drawn.
   if (reason) { state.quoteCommercialReview = review(reason); page.renderQuoteCommercialReviewState(); }

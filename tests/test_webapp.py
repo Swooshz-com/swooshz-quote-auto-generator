@@ -25396,6 +25396,7 @@ function quoteBasisPersistenceProjection() {
   return { quote_basis: state.quoteBasis, quote_basis_sections: state.quoteBasisSections };
 }
 function saveWorkspaceViewState() {}
+function redrawIssuedFiles() {}
 function rowsAtQuoteRate(rows) { return rows; }
 const BASIS_CHAT_FROZEN_RECORDS = new WeakMap(); const quoteSaveConflict = { noteSize() {} }; const WAITING_STAGES = ["analyzing", "generating"];
 
@@ -29447,6 +29448,7 @@ const blockedStepMessage = { forget() {}, refresh() {} };
 const resultStatuses = [];
 const setResultStatus = (label, tone) => resultStatuses.push({ label, tone });
 const renderQuoteCommercialReviewState = () => {};
+const redrawIssuedFiles = () => {}; // Covered by scripts/playwright-finished-quote-kept.mjs.
 const fetchFailureLogDetails = (url, details) => ({ url, ...details });
 // The server does not know this analysis: its start never reached it (#209).
 const unknownJob = { error: "Not found" };

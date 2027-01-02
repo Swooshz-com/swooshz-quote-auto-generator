@@ -138,8 +138,10 @@ column width is refused for it, and a number that fits keeps its own cell style.
 The quote date does the same in its block. A date typed bold, italic or underlined
 is a text: in a block of one column it runs on into the empty cells beside it, and
 gets smaller only where it does not fit there either. Excel draws each character
-in whole pixels, so 0.47 points a character are added to the words of a number with
-no room beside it (`DRAWN_CHARACTER_ALLOWANCE_PT`). The template editor says so where a
+in whole pixels, so 0.47 points a character, and 1.25 in type under 8 points (Excel
+needs up to 1.24 there, measured in bold Calibri 7.5), are added to the words of a
+number with no room beside it
+(`DRAWN_CHARACTER_ALLOWANCE_PT`, `drawn_character_allowance`). The template editor says so where a
 total over a million or the longest date would print under those 6 points, and names
 free text of the top section that is cut (`printNotes` in `webapp/static/app.js`); none
 of it stops a save.

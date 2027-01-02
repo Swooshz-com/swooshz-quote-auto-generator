@@ -2273,7 +2273,7 @@ class BlockedStepMessage {
 
   show(reason) {
     const title = reason === UNRESOLVED_BASIS_LINES_MESSAGE ? BASIS_ROWS_NEED_DECISION_TITLE : this.options.title || AI_ANALYSIS_BLOCKED_TITLE;
-    renderMessages([withErrorCode(`${title} ${reason}`, this.options.code || blockedStepCode(reason))], "error", { source: BlockedStepMessage.SOURCE });
+    renderMessages([withErrorCode(`${title} ${withIssuedFiles(reason)}`, this.options.code || blockedStepCode(reason))], "error", { source: BlockedStepMessage.SOURCE });
   }
 }
 
@@ -4248,6 +4248,21 @@ function quoteCommercialReviewText(review = state.quoteCommercialReview) {
   return QUOTE_COMMERCIAL_REVIEW_MESSAGE;
 }
 
+// The steps above in a message that is drawn again while it is open, with the issued files the Dashboard still has, by the
+// server's last answer on this quote, and what removes them (#167 row 23). A change of staff's own can remove them too, so it
+// names them only while the quote is as the server acknowledged it, and not once a save was refused because another tab or
+// person changed it. An edit that ends them stays a change when it is undone (markOutputRowsDirty).
+function withIssuedFiles(reason) {
+  if (!reason.startsWith(QUOTE_COMMERCIAL_REVIEW_LEAD) || reason === QUOTE_COMMERCIAL_REVIEW_MESSAGE) return reason;
+  const session = dashboardSessionById(state.quoteSessionId) || {};
+  const files = [["xlsx", "Excel"], ["pdf", "PDF"]].filter(([kind]) => {
+    const { exists, url, stale } = quoteSessionExport(session, kind);
+    return exists && url && !stale;
+  }).map(([, name]) => name);
+  if (!files.length || !validQuoteDraftVersion(state.pricingDraftVersion) || !onlyPricingReviewChangedDraft(quoteSessionDraftComparisonKey())) return reason;
+  return `${reason} The Dashboard still has this quote's issued ${files.join(" and ")}; choosing a pricing reference and pressing ${uploadNextName()} removes ${files.length > 1 ? "them" : "it"}.`;
+}
+
 function setQuoteCommercialReview(reason = "invalid_snapshot", id = state.pricingReferenceId, source = state.pricingReferenceSource) {
   const reasonCode = QUOTE_COMMERCIAL_REVIEW_REASONS.has(reason) ? reason : "review_state_invalid";
   state.quoteCommercialReview = {
@@ -4267,13 +4282,25 @@ function renderQuoteCommercialReviewState() {
     renderMessages([], "", { source: "commercial_review" });
     return false;
   }
-  const review = state.quoteCommercialReview || {};
   // That the picked one is gone says to choose too, and why staff must do it again.
-  if (stepMessagePopup.source !== PICKED_REFERENCE_GONE_SOURCE) renderMessages([withErrorCode(quoteCommercialReviewText(review), "PRICING_REFERENCE_UNAVAILABLE")], "error", {
-    source: "commercial_review", key: JSON.stringify([review.reason_code, review.blocked_identity]),
-  });
+  if (stepMessagePopup.source !== PICKED_REFERENCE_GONE_SOURCE) sayQuoteCommercialReview();
   setResultStatus("Pricing review required", "is-warn");
   return true;
+}
+
+function sayQuoteCommercialReview() {
+  const review = state.quoteCommercialReview || {};
+  renderMessages([withErrorCode(withIssuedFiles(quoteCommercialReviewText(review)), "PRICING_REFERENCE_UNAVAILABLE")], "error", {
+    source: "commercial_review", key: JSON.stringify([review.reason_code, review.blocked_identity]),
+  });
+}
+
+// Staff changed the quote: an open message names the issued files only while that is true. After a save syncControlStates
+// draws it again.
+function redrawIssuedFiles() {
+  if (!quoteCommercialReviewRequired() || !stepMessagePopup.isOpen()) return;
+  if (stepMessagePopup.source === "commercial_review") sayQuoteCommercialReview();
+  else blockedStepMessage.refresh();
 }
 
 function clearQuoteCommercialReview() {
@@ -8063,6 +8090,7 @@ function saveSessionState() {
   if (commitActiveOutputEditor({ commit: false }) === "blocked") return;
   if (state.isBooting || !currentBrowserRecoveryScope()) return;
   browserTabRecovery.touch();
+  redrawIssuedFiles();
   try {
     if (state.activeAppView === "dashboard" && !safeQuoteSessionId(state.quoteSessionId) && !quoteDraftShouldPersistToDashboard()) {
       ownQuoteSaves.forget();
@@ -8972,6 +9000,7 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
     if (own?.older) hold("CONNECTION_LOST");
     return;
   }
+  mergeDashboardQuoteSession({ ...session, has_draft_state: true });
   if (session.draft_version === version) {
     // The same draft: the server's files fill in those this browser could not give.
     await draftFileContents.takeServerFiles(session, sessionId);
@@ -8985,7 +9014,6 @@ async function reconcileRestoredQuoteWithServer({ adoptedLegacyCopy = false } = 
     const pickedRate = { [state.exchangeRateBoxKey]: elements.quoteExchangeRate.value };
     const pickWasGone = pickedReferenceGoneIsSaid();
     if (await applySavedQuoteSession(session, sessionId, { forceQuoteView: view === "quote", openPanel: state.activeSidePanel }) === true) {
-      mergeDashboardQuoteSession({ ...session, has_draft_state: true });
       rememberRestoredQuoteSessionBaseline(sessionId);
       state.activeAppView = view;
       if (pickWasGone) sayPickedReferenceIsGone();

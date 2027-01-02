@@ -4425,7 +4425,7 @@ class TemplateQuoteRenderer:
                     room = (own + spill) * quote_template.DIGIT_EM[theme["font"]] * theme["size_pt"] / self._width_unit() - padding / 2
             else:
                 room = own - padding
-                words += letters * quote_template.DRAWN_CHARACTER_ALLOWANCE_PT
+                words += letters * quote_template.drawn_character_allowance(self.styles.text_shape(cell.get("s"))[1])
             if words > room:
                 cell.set("s", self.styles.shrunk(cell.get("s")))
 
