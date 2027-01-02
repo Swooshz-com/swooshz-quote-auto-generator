@@ -9750,7 +9750,7 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
   renderProfileNameModal();
   updatePresetButtons();
   try {
-    const attempt = await profileSaveAttempt(payload);
+    const attempt = { ...await profileSaveAttempt(payload), isImport };
     // An earlier save may have been done: the profile list is read before anything is sent again (#209).
     if (unconfirmed) {
       if (!await loadCompanyProfiles()) {
@@ -9761,7 +9761,8 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
       const saved = profileSavedBy(unconfirmed);
       if (saved && ["label", "details", "pack"].every((key) => unconfirmed[key] === attempt[key])) finishProfileSave(saved, safeLabel, isImport, layoutCopy);
       else {
-        if (saved) noteOwnCompanyProfileSave(saved);
+        // An import never reached Quote Company, so the version opened stays as it was: the next save merges it in, or asks (#209).
+        if (saved && !unconfirmed.isImport) noteOwnCompanyProfileSave(saved);
         resend = { ...options, ...profileResendOptions(unconfirmed, safeLabel, options) };
       }
       return;
