@@ -224,19 +224,15 @@ try {
   assert.ok(view.inside, `after the drag the block is in view: ${JSON.stringify(view)}`);
   await discard(page);
 
-  step("the page area has its own scroll bars in view; the date and the title move apart; a block below the top section drags up and down");
+  step("the page area has its own scroll bars; the date and the title move apart; a block below the top section drags up and down");
   await page.getByRole("button", { name: "Make a copy", exact: true }).click();
   await page.locator("#qtEditorView").waitFor({ state: "visible" });
   const area = await page.evaluate(() => {
     const view = document.querySelector("#qtStage");
-    const box = view.getBoundingClientRect();
-    const body = document.querySelector("#pricingReferenceEditorBody").getBoundingClientRect();
-    return { overflow: getComputedStyle(view).overflowY, taller: view.scrollHeight > view.clientHeight + 100,
-      bottom: box.bottom, limit: Math.min(body.bottom, window.innerHeight) };
+    return { overflow: getComputedStyle(view).overflowY, taller: view.scrollHeight > view.clientHeight + 100 };
   });
   assert.equal(area.overflow, "auto", "the page area scrolls up and down on its own");
   assert.ok(area.taller, "the page is taller than its area, so the area's own up-down scroll bar shows");
-  assert.ok(area.bottom <= area.limit + 1, `the page area ends inside the Settings window, its scroll bars in view: ${JSON.stringify(area)}`);
   const quoteBlocks = () => page.evaluate(() => quoteTemplatesSettings.editor.draft.t.blocks
     .filter((block) => block.type === "quote_details").map((block) => [block.fields.join(), block.row, block.col]));
   assert.deepEqual(await quoteBlocks(), [["quote_date", 16, 1], ["project_title", 18, 1]]);
@@ -248,8 +244,9 @@ try {
   assert.equal(await page.locator("#qtSide h5").innerText(), "Project title");
   const bodyOrder = async () => (await draftState(page)).body;
   const notes = page.locator('#qtPaperWrap [data-block-type="notes"]');
-  // Free text sits well inside the page area, away from the edge where holding a block scrolls the page.
+  // Free text sits well inside the page area and the window, away from the edges where holding a block scrolls the page.
   await page.evaluate(() => {
+    document.querySelector("#pricingReferenceEditorBody").scrollTop = 0;
     const view = document.querySelector("#qtStage");
     const top = document.querySelector('#qtPaperWrap [data-block-type="free_text"]').getBoundingClientRect().top;
     view.scrollTop += top - view.getBoundingClientRect().top - 90;
@@ -264,6 +261,95 @@ try {
     "Notes dragged up above the free text");
   assert.equal(await page.evaluate(() => quoteTemplatesSettings.editor.draft.firstOfType("notes").col), 1, "an up-down drag keeps its column");
   assert.match(await page.locator("#qtSide .qt-help").first().innerText(), /^Drag it on the page, or use the arrow keys\./);
+  await discard(page);
+
+  step("the page area ends where the menu beside it ends, and no lower for a shorter menu; a low block stays under the pointer when clicked");
+  {
+    // A frame passes before the area takes a new menu's height; `end` is how far the area ends below the menu.
+    const ends = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(() => {
+      const bottom = (selector) => document.querySelector(selector).getBoundingClientRect().bottom;
+      done({ end: bottom(".qt-canvas") - bottom("#qtSide"), height: document.querySelector(".qt-canvas").offsetHeight });
+    })); }));
+    const endsWithMenu = async (when) => { const now = await ends(); assert.ok(Math.abs(now.end) <= 1, `${when}: ${JSON.stringify(now)}`); return now; };
+    const itemTable = page.locator('#qtPaperWrap [data-block-type="item_table"]');
+    for (const [width, height] of [[1366, 768], [1920, 1080]]) {
+      await page.setViewportSize({ width, height });
+      await page.getByRole("button", { name: "Make a copy", exact: true }).click();
+      await page.locator("#qtEditorView").waitFor({ state: "visible" });
+      await page.locator(".pricing-reference-settings-panel.is-wide").evaluate((panel) => Promise.all(panel.getAnimations().map((animation) => animation.finished)));
+      await endsWithMenu(`Page style at ${width}`);
+      for (let i = 0; i < 12 && await page.locator("#qtZoomValue").innerText() !== "30%"; i += 1) await page.locator("#qtZoomOut").click();
+      assert.equal(await page.locator("#qtZoomValue").innerText(), "30%");
+      await endsWithMenu(`Page style at ${width} and 30%`);
+      for (let i = 0; i < 7; i += 1) await page.locator("#qtZoomIn").click();
+      const style = await endsWithMenu(`Page style at ${width} and 100%`);
+      // The page is scrolled to its end, and the block there is clicked: its menu is a short one, then the long one of the item table.
+      const clicked = async (block) => {
+        const top = async () => (await block.boundingBox()).y;
+        const was = await top();
+        await block.click({ position: { x: 30, y: 6 } });
+        const now = await ends();
+        assert.ok(Math.abs(await top() - was) <= 1, `the clicked block moved from ${was} to ${await top()} at ${width}`);
+        return now;
+      };
+      await page.locator("#qtStage").evaluate((node) => { node.scrollTop = node.scrollHeight; });
+      const signature = page.locator('#qtPaperWrap [data-block-type="signature"]');
+      await signature.scrollIntoViewIfNeeded();
+      const short = await clicked(signature);
+      assert.ok(short.end > 100 && short.height === style.height, `a shorter menu leaves the area as it is: ${JSON.stringify([style, short])}`);
+      await page.locator("#qtStage").evaluate((node) => { node.scrollTop = node.scrollHeight; });
+      await itemTable.scrollIntoViewIfNeeded();
+      const long = await clicked(itemTable);
+      assert.ok(Math.abs(long.end) <= 1 && long.height > style.height, `a longer menu takes the area with it: ${JSON.stringify([style, long])}`);
+      await page.locator("#qtCancelButton").click();
+    }
+    // On a narrow screen the menu stands under the page and leaves the area its height: here the least it has, 280 px.
+    await page.setViewportSize({ width: 880, height: 900 });
+    await page.getByRole("button", { name: "Make a copy", exact: true }).click();
+    await page.locator("#qtEditorView").waitFor({ state: "visible" });
+    const narrow = await ends();
+    assert.ok(narrow.end < 0 && await page.locator("#qtStage").evaluate((node) => node.offsetHeight) === 280, `at 880 px: ${JSON.stringify(narrow)}`);
+    await page.locator("#qtCancelButton").click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+
+  step("a block on the last row of the top section stays readable: the label of the block below it and the grey sentence step aside");
+  await page.getByRole("button", { name: "Make a copy", exact: true }).click();
+  await page.locator("#qtEditorView").waitFor({ state: "visible" });
+  // The blocks that the shown label of a block, and the grey sentence, cover on the screen.
+  const covered = () => page.evaluate(() => {
+    const blocks = [...document.querySelectorAll("#qtPaperWrap .qt-block")];
+    const over = (node, own) => { const a = node.getBoundingClientRect(); return a.width ? blocks.filter((block) => {
+      const b = block.getBoundingClientRect();
+      return block !== own && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+    }).map((block) => block.querySelector(".qt-tag").textContent) : null; };
+    const labels = blocks.filter((block) => block.matches(".is-selected, .has-problem")).map((block) => block.querySelector(".qt-tag"));
+    return { labels: labels.map((label) => [label.textContent, getComputedStyle(label).backgroundColor, over(label, label.parentElement)]), sentence: over(document.querySelector(".qt-header-end span"), null) };
+  });
+  const BLUE = "rgb(37, 99, 235)";
+  const itemTable = page.locator('#qtPaperWrap [data-block-type="item_table"]');
+  const titleBlock = page.getByRole("button", { name: /^Project title, columns/ });
+  assert.deepEqual(await covered(), { labels: [], sentence: [] }, "with that row free the sentence shows");
+  await titleBlock.click();
+  await page.keyboard.press("ArrowDown");
+  await itemTable.click();
+  assert.deepEqual(await covered(), { labels: [["Item table", BLUE, []]], sentence: null }, "with the title on that row");
+  await page.locator("#qtZoomFit").click();
+  for (let i = 0; i < 12; i += 1) {
+    assert.deepEqual(await covered(), { labels: [["Item table", BLUE, []]], sentence: null }, `at ${await page.locator("#qtZoomValue").innerText()}`);
+    await page.locator("#qtZoomIn").click();
+  }
+  // A block with a problem carries its red label whether it is selected or not.
+  await page.locator("#qtSide").getByRole("button", { name: "Done, show page style" }).click();
+  await page.getByRole("button", { name: "Select column C" }).click();
+  await page.locator("#qtSide").getByLabel("Width", { exact: true }).fill("10");
+  await page.locator("#qtSide").getByLabel("Width", { exact: true }).press("Tab");
+  const red = await covered();
+  assert.deepEqual([red.labels.map(([name, , over]) => [name, over]), red.sentence], [[["Item table", []]], null], "the red label");
+  assert.notEqual(red.labels[0][1], BLUE);
+  await titleBlock.click();
+  await page.keyboard.press("ArrowUp");
+  assert.deepEqual((await covered()).sentence, [], "the sentence is back once the row is free");
   await discard(page);
 
   step("copy Standard, move Terms above Totals, add and rename a column, change the heading colour");
@@ -824,9 +910,12 @@ try {
 
   const standard = await (await context.request.get(base + "/api/settings/quote-templates")).json();
   const definition = standard.templates.find((template) => template.builtin).definition;
+  // One of them holds a line of free text at the top that its two columns cut in print.
+  const cutLine = { type: "free_text", area: "header", row: 14, rows: 1, col: 1, span: 2, heading: "", lines: ["Prices exclude the organiser fees and the electrical works"], style: {} };
+  const withCutLine = definition.blocks.flatMap((block) => (block.type === "item_table" ? [cutLine, block] : [block]));
   for (let n = 2; n <= 10; n += 1) {
     const saved = await context.request.post(base + "/api/settings/quote-templates", {
-      headers: { ...csrf, Origin: base }, data: { definition: { ...definition, name: `Synthetic ${n}` } },
+      headers: { ...csrf, Origin: base }, data: { definition: { ...definition, ...(n === 8 ? { blocks: withCutLine } : {}), name: `Synthetic ${n}` } },
     });
     assert.equal(saved.status(), 200);
   }
@@ -854,7 +943,10 @@ try {
         return { area: [at.scrollTop, at.scrollLeft], rest: [document.querySelector("#pricingReferenceEditorBody").scrollTop, scrollX, scrollY,
           ...["#pricingReferenceModal h2, #pricingReferenceModal h3", "#settingsTemplatesTab", "#qtEditorFooter"].map(place)] };
       });
-      const began = await scrolls();
+      // The area ends where the menu beside it ends, which can be below the window: its foot, with the sideways bar, is brought into view.
+      const footInView = () => editor.evaluate(() => { document.querySelector("#qtStage").parentElement.scrollIntoView({ block: "end" }); });
+      await footInView();
+      let began = await scrolls();
       // The page area scrolled this way by that act, and everything around it stayed where it was.
       const movesOnlyTheArea = async (how, axis, act) => {
         const was = (await scrolls()).area[axis];
@@ -891,6 +983,8 @@ try {
       for (let i = 0; i < 12; i += 1) await editor.locator("#qtZoomIn").click();
       assert.equal(await editor.locator("#qtZoomValue").innerText(), "150%");
       await toStart();
+      await footInView();
+      began = await scrolls();
       seenArea = await area();
       assert.ok(seenArea.across >= 5 && seenArea.down >= 5 && seenArea.inside, `at 150% the page area has no sideways scroll bar of its own: ${JSON.stringify(seenArea)}`);
       await movesOnlyTheArea("its sideways scroll bar", 1, () => drag(1, 60));
@@ -941,6 +1035,36 @@ try {
     } finally {
       await drawing.close();
     }
+  }
+
+  step("what the print would cut or print too small is named: free text at the top, a large total, the quote date; the template can still be saved");
+  {
+    await openTemplates(page);
+    await page.getByRole("button", { name: "Edit Synthetic 8", exact: true }).click();
+    await page.locator("#qtEditorView").waitFor({ state: "visible" });
+    const side = page.locator("#qtSide");
+    const noteIs = async (words) => assert.equal(await page.locator("#qtFooterNote").innerText(), words);
+    await noteIs('The free text "Prices exclude the organiser fees and th..." is wider than its block and will be cut in print. Let the block span more columns or widen one of them.');
+    assert.equal(await page.locator("#qtStatus").innerText(), "Ready to save");
+    await shot(page, "free-text-cut", ".pricing-reference-settings-panel");
+    const setSpan = async (columns) => {
+      await side.getByLabel("Spans (columns)", { exact: true }).fill(columns);
+      await side.getByLabel("Spans (columns)", { exact: true }).press("Tab");
+    };
+    await page.locator('#qtPaperWrap [data-block-type="free_text"]').filter({ hasText: "Prices exclude" }).click();
+    await setSpan("6");
+    await noteIs("Unsaved changes");
+    await page.getByRole("button", { name: /^Quote date, columns/ }).click();
+    await setSpan("1");
+    const date = "The quote date would print smaller than 6 points in its block. Let it span more columns or widen column A. Unsaved changes";
+    await noteIs(date);
+    await side.getByRole("button", { name: "Done, show page style" }).click();
+    await page.getByRole("button", { name: "Select column E" }).click();
+    await side.getByLabel("Width", { exact: true }).fill("6.5");
+    await side.getByLabel("Width", { exact: true }).press("Tab");
+    await noteIs(`A total over a million would print smaller than 6 points in the Estimate column. Widen column E. ${date}`);
+    await discard(page);
+    await page.locator("#pricingReferenceCloseButton").click();
   }
 
   step("at the limit New template is off and the limit message shows; delete one");
