@@ -18,7 +18,9 @@ READ = {"whole": ("[ Reed arch ] - 28 nos", "reed", "[ Reed arch ]", 28, "nos"),
 ASKED = {"length": ("28 m lit arch", "", "nos"), "two": ("[ Reed arch ] - 2 nos + 3 nos", "reed", "nos"), "each": ("[ Reed arch ] - 3 nos per wall", "reed", "nos"), "other": ("[ Carpet tile ] - 28 nos", "tile", "sqm")}
 ONE = {"shelves": ("[ Info counter ] - With 2 nos shelves", "desk", "nos"), "doors": ("[ Info counter ] - White, with 2 sets of doors", "desk", "nos"), "spots": ("[ Info counter ] - C/w 3 pcs spotlights", "desk", "nos"),
        "keys": ("Cabinet with 2 sets of keys", "", "nos"), "speakers": ("LED TV 55 inch with 2 units speakers", "", "nos"), "high": ("[ Reed arch ] - 3m high", "reed", "nos"), "size": ("3m x 3m gazebo", "", "nos"),
-       "tall": ("3m high arch", "", "nos"), "half": ("1.8m counter", "", "nos"), "tier": ("2-tier shelf", "", "nos"), "named": ("5pcs cutlery set", "set", "nos")}
+       "tall": ("3m high arch", "", "nos"), "half": ("1.8m counter", "", "nos"), "tier": ("2-tier shelf", "", "nos"), "named": ("5pcs cutlery set", "set", "nos"),
+       # A number in a unit that the listed item is not counted in is the size of something else.
+       "garland": ("[ Reed arch ] - 12 m of garland", "reed", "nos"), "cover": ("[ Edging strip ] - 20 sqm of cover", "edge", "m")}
 
 
 class SizesOnlyInWordsTest(own.ListedLines):
