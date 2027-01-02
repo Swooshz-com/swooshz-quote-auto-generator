@@ -13,6 +13,7 @@ class FilesOnTheirWayBrowserTest(BrowserParts, unittest.TestCase):
     test_files_chosen_one_after_the_other_keep_the_limits_of_places_and_pages = part("limits")
     test_the_copy_of_a_deleted_quote_says_which_files_it_could_not_take = part("copied")
     test_the_files_a_copy_could_not_take_are_said_after_the_sign_in_ended = part("copiedSignedOut")
+    test_they_are_said_in_a_window_that_stayed_open_too = part("copiedStays")
     test_pictures_lost_once_are_asked_for_again_and_a_file_added_meanwhile_is_saved = part("lost")
     test_a_quote_in_another_currency_says_its_rate_while_pictures_come_and_an_empty_one_is_held = part("currency")
 

@@ -6239,6 +6239,8 @@ class SignInElsewhere {
     state.authenticationRecoveryRequested = false;
     renderMessages([], "", { source: "sign_in" });
     if (logout.quoteIsUnsent()) queueQuoteSessionDraftStateSave();
+    // No refresh follows that would say it. Said once that save is in, as it tells that the new quote is saved.
+    sayFilesNotCopied({ afterSave: true });
     // The sign-in message stood in the place of the one about an answer of the AI that this page still has to read. It is
     // said each time, also when staff closed the last one's.
     if (unreadDraftJob()) {
@@ -6883,13 +6885,15 @@ class DraftFileContents {
     // An earlier list with all of these files broke the same limit, so it was not stored either.
     const keys = files.map(this.keyOf);
     this.unheard = this.unheard.filter((sent) => !sent.whole || !keys.every((key) => sent.keys.has(key)));
-    this.refused = { sessionId, keys: new Set(files.filter((file) => !this.heldRecord(file) && !this.mayBeHeld(file)).map(this.keyOf)) };
+    this.refused = { sessionId, keys: new Set(files.filter((file) => !this.heldRecord(file)).map(this.keyOf)) };
     this.onStanding();
   }
 
   // A save that sent this list got no answer.
   noteUnheardSave(files) {
-    if (files) this.unheard.push({ keys: new Set(files.map(this.keyOf)), whole: true });
+    if (!files) return;
+    this.unheard.push({ keys: new Set(files.map(this.keyOf)), whole: true });
+    this.onStanding();
   }
 
   // A save without an answer may have taken this file to the server, which has said nothing of it since.
@@ -7029,16 +7033,16 @@ class DraftFileContents {
 
   // How a file of the quote stands, for its card on Upload: "saved" when the server said it holds it and nothing of it is
   // missing here; "missing" when neither has it, or the last save was refused with it; "" while that is not known, as for
-  // one still on its way, and for a saved one this page could not read.
+  // one still on its way or sent with a save that got no answer, and for a saved one this page could not read.
   standingOf(file) {
     const record = quoteSaveConflict.held() ? undefined : this.heldRecord(file);
     if (record) return referenceFileIsHere(file) || record.held === true ? "saved" : "";
     const known = this.serverSaid() || ["create", ""].includes(state.pricingDraftVersion);
-    if (!known || state.quoteViewOnly) return "";
+    if (!known || state.quoteViewOnly || this.mayBeHeld(file)) return "";
     if (referenceFileIsHere(file) || this.picturesAreComing()) {
       return this.refused.sessionId === safeQuoteSessionId(state.quoteSessionId || "") && this.refused.keys.has(this.keyOf(file)) ? "missing" : "";
     }
-    return this.heldRecord(file) || this.mayBeHeld(file) ? "" : "missing";
+    return this.heldRecord(file) ? "" : "missing";
   }
 
   // The missing files of the quote whose contents are not here either, so only the same file chosen again brings them back.
@@ -23159,14 +23163,17 @@ function filesNotCopiedAreSaid() {
   saveSessionState();
 }
 
-// The page opened again before it could say so.
-function sayFilesNotCopied() {
+// The page opened again, or went on after a new sign-in, before it could say so. afterSave: not before what the page still has
+// to save is in.
+function sayFilesNotCopied({ afterSave = false } = {}) {
   const note = filesNotCopied;
   if (!note) return;
-  const saved = validQuoteDraftVersion(state.pricingDraftVersion) && safeQuoteSessionId(state.quoteSessionId || "") === note.sessionId;
+  const isSaved = () => validQuoteDraftVersion(state.pricingDraftVersion) && safeQuoteSessionId(state.quoteSessionId || "") === note.sessionId;
+  const savesFirst = () => afterSave && !quoteSaveConflict.held() && (appIsBusy() || quoteHasUnsentChange());
+  const saved = isSaved() || savesFirst();
   showQuoteNotSavedModal((saved ? savedAsNewQuoteWords(note.sessionId) : inNewQuoteWords(note.sessionId)) + filesNotCopiedWords(note.count), saved ? "Saved as a new quote" : undefined, {
-    isTrue: () => filesNotCopied === note,
-    waits: () => !elements.excelGeneratingModal.hidden,
+    isTrue: () => filesNotCopied === note && (savesFirst() || saved === isSaved()),
+    waits: () => !elements.excelGeneratingModal.hidden || savesFirst(),
     anyView: true,
     shown: filesNotCopiedAreSaid,
   });

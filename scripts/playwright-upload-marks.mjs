@@ -195,8 +195,9 @@ async function unanswered(checks) {
     await change();
     await gone;
     await page.unroute(`**${LIST}`, route);
-    await comesTrue(page, () => !elements.excelGeneratingModal.hidden);
-    await page.locator("#excelGeneratingCloseButton").click();
+    // The page says so once, until a save goes through.
+    await comesTrue(page, () => ownQuoteSaves.unanswered() && !quoteSessionDraftSavePromise);
+    if (await page.evaluate(() => !elements.excelGeneratingModal.hidden)) await page.locator("#excelGeneratingCloseButton").click();
   };
   const id = await flow.quoteId();
   const [render] = await names(page);
@@ -218,6 +219,14 @@ async function unanswered(checks) {
   await page.evaluate(() => queueQuoteSessionDraftStateSave({ sessionStateSaved: true, delay: 0 }));
   checks.expect([await until(page, "cross"), await marks(page), await savedNames(checks, id)], [true, [...all("small", 2), ...all("cross", 2)], [render, "stored.png"]],
     "files the server refused have no cross after a save that was lost");
+
+  // The other way round: a good file refused beside the long PDF is stored once that is taken out, but no answer comes.
+  await checks.closeMessage();
+  await withoutAnswer(true, () => page.locator('[aria-label="Remove long.pdf"]').click());
+  checks.expect([await standings(page), await savedNames(checks, id)], [[[render, "small"], ["stored.png", "small"], ["side-view.png", "none"]], [render, "stored.png", "side-view.png"]],
+    "a file refused before, whose next save got no answer, is called missing");
+  await page.evaluate(() => queueQuoteSessionDraftStateSave({ sessionStateSaved: true, delay: 0 }));
+  checks.expect([await until(page, "small"), await marks(page)], [true, all("small", 3)], "that file once the server has answered");
 }
 
 // The pictures of a quote arrive while the keyboard is on a file's Remove button: it stays there.

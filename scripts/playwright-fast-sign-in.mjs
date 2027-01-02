@@ -656,6 +656,11 @@ async function openedWithoutPictures({ run }, { id }, address, unsent = [`${LIST
   return { fresh, held };
 }
 
+// The message over the page: its title and words, or nothing.
+const notice = (page) => page.evaluate(() => (elements.excelGeneratingModal.hidden ? [] : [elements.excelGeneratingTitle.textContent, elements.excelGeneratingMessage.textContent]));
+const copiedWithoutFiles = async (page, copy) => ["Saved as a new quote",
+  `Your work is saved as a new quote, Ref ${await page.evaluate((id) => dashboardShortSessionReference({ session_id: id }), copy)}. The other quote was not changed. ${NOT_COPIED}`];
+
 // A quote deleted on another computer before its pictures were here: its copy has what can still be had, and staff read
 // what cannot. The same files chosen again are in the copy.
 async function copied(checks) {
@@ -694,6 +699,9 @@ async function copied(checks) {
   checks.expect([copy !== quote.id, await roles()], [true, ["quote_company_logo"]], "the copy of a quote deleted before its pictures were here");
   if (!message.includes(NOT_COPIED)) throw new Error(`FAULT the copy lost its pictures without a word: ${message}`);
   await fresh.locator("#excelGeneratingCloseButton").click();
+  await fresh.reload();
+  await opened(fresh);
+  checks.expect(await notice(fresh), [], "files that could not be copied are said again after a refresh");
   await run.openPanel(fresh, "images");
   await choose(fresh, await pictureFile(checks, "synthetic-side-320.png", 320));
   await comesTrue(fresh, () => !draftFileContents.listIsOwed() && state.images.some((image) => image.data_url));
@@ -721,6 +729,25 @@ async function copied(checks) {
   await other.context().close();
 }
 
+// A change is refused, as the quote was deleted, and the sign-in ends with the first save of its copy. Returns what tells the copy's id.
+async function endsSignInWhileCopying({ run }, page) {
+  await run.openPanel(page, "customer");
+  await page.locator("#projectNumberEditor").fill("SQ-CHANGED");
+  await page.locator("#projectNumberEditor").press("Tab");
+  const save = page.getByRole("button", { name: "Save as a new quote" });
+  await save.waitFor({ state: "visible", ...WAIT });
+  let copy = "";
+  await page.route(`**${LIST}`, async (sent) => {
+    if (sent.request().method() !== "POST" || copy) return sent.fallback();
+    copy = sent.request().postDataJSON().session_id;
+    await run.api(page, "POST", "/logout");
+    return sent.fallback();
+  });
+  await save.click();
+  return () => copy;
+}
+const filesOf = async (checks, id) => (await checks.quote(id)).draft_files.map((file) => file.file_role);
+
 // The sign-in ends while the copy of a deleted quote is saved: once the same person is back, the page says which quote their
 // work is in and how many files it lacks, once. A copy that has all its files says nothing.
 async function copiedSignedOut(checks) {
@@ -732,47 +759,29 @@ async function copiedSignedOut(checks) {
   await run.openDashboardQuote(whole, quote.id);
   await run.api(page, "DELETE", `${LIST}/${quote.id}`);
   await held.stop();
-  const notice = (one) => one.evaluate(() => (elements.excelGeneratingModal.hidden ? [] : [elements.excelGeneratingTitle.textContent, elements.excelGeneratingMessage.textContent]));
   // Returns the copy's id, with the same person signed in again.
   const signedOutWhileSaving = async (one) => {
-    await run.openPanel(one, "customer");
-    await one.locator("#projectNumberEditor").fill("SQ-CHANGED");
-    await one.locator("#projectNumberEditor").press("Tab");
-    const save = one.getByRole("button", { name: "Save as a new quote" });
-    await save.waitFor({ state: "visible", ...WAIT });
-    let copy = "";
-    const route = async (sent) => {
-      if (sent.request().method() !== "POST") return sent.fallback();
-      copy ||= sent.request().postDataJSON().session_id;
-      await run.api(one, "POST", "/logout");
-      return sent.fallback();
-    };
-    await one.route(`**${LIST}`, route);
-    await save.click();
+    const copy = await endsSignInWhileCopying(checks, one);
     await one.waitForURL("**/login", WAIT);
-    await one.unroute(`**${LIST}`, route);
     await signIn(one, run.server.baseUrl);
     await opened(one);
     await new QuoteFlow(run, one).idle();
-    return copy;
+    return copy();
   };
-  const filesOf = async (id) => (await checks.quote(id)).draft_files.map((file) => file.file_role);
 
   const copy = await signedOutWhileSaving(fresh);
-  const [title, message = ""] = await notice(fresh);
-  const reference = await fresh.evaluate((id) => dashboardShortSessionReference({ session_id: id }), copy);
-  checks.expect([await fresh.evaluate(() => state.activeAppView), copy !== quote.id, await filesOf(copy)], ["dashboard", true, ["quote_company_logo"]], "the copy whose save ended the sign-in");
-  checks.expect([title, message], ["Saved as a new quote", `Your work is saved as a new quote, Ref ${reference}. The other quote was not changed. ${NOT_COPIED}`],
-    "files that could not be copied are not said after a new sign-in");
+  const said = await notice(fresh);
+  checks.expect([await fresh.evaluate(() => state.activeAppView), copy !== quote.id, await filesOf(checks, copy)], ["dashboard", true, ["quote_company_logo"]], "the copy whose save ended the sign-in");
+  checks.expect(said, await copiedWithoutFiles(fresh, copy), "files that could not be copied are not said after a new sign-in");
   await fresh.screenshot({ path: `${run.runRoot}/not-copied.png` });
-  if (title) await fresh.locator("#excelGeneratingCloseButton").click();
+  if (said.length) await fresh.locator("#excelGeneratingCloseButton").click();
   await fresh.reload();
   await opened(fresh);
   checks.expect(await notice(fresh), [], "files that could not be copied are said again");
   await fresh.context().close();
 
   const second = await signedOutWhileSaving(whole);
-  checks.expect([await notice(whole), (await filesOf(second)).length], [[], quote.files.length], "a copy that has all its files says that some are missing");
+  checks.expect([await notice(whole), (await filesOf(checks, second)).length], [[], quote.files.length], "a copy that has all its files says that some are missing");
   await whole.context().close();
 }
 
@@ -903,4 +912,67 @@ async function watchUnavailable(page) {
   return () => page.evaluate(() => window.everUnavailable);
 }
 
-await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, copiedSignedOut, lost, currency });
+
+// The same in a window that stays open, as the browser has no room for its copy of the quote: the same person signs in again
+// in another one, and this one goes on, saves the new quote and then says how many files it lacks, once. With an answer to
+// that save that cannot be used it does not say that the work is saved.
+async function copiedStays(checks) {
+  const { page, run } = checks;
+  const quote = await PicturedQuote.make(checks);
+  const windows = [];
+  for (const address of ["203.0.113.71", "203.0.113.72"]) windows.push(await openedWithoutPictures(checks, quote, address));
+  await run.api(page, "DELETE", `${LIST}/${quote.id}`);
+  // Returns the copy's id, with the same person signed in again in another window.
+  const signedInBeside = async ({ fresh, held }, atSave = (sent) => sent.fallback()) => {
+    await held.stop();
+    await fresh.evaluate(() => {
+      const { setItem } = Storage.prototype;
+      window.roomAgain = () => { Storage.prototype.setItem = setItem; };
+      Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith(QUOTE_SESSION_STORAGE_KEY)) throw new DOMException("Synthetic: no room", "QuotaExceededError");
+        return setItem.call(this, key, value);
+      };
+    });
+    const copy = await endsSignInWhileCopying(checks, fresh);
+    await comesTrue(fresh, () => state.authenticationRecoveryRequested && !state.quoteSessionRestoreBusy);
+    checks.expect([new URL(fresh.url()).pathname, await notice(fresh), (await run.api(page, "GET", `${LIST}/${copy()}`)).status], ["/", [], 404], "the window whose sign-in ended while it saved the copy");
+    await fresh.route(`**${LIST}`, (sent) => (sent.request().method() === "POST" ? atSave(sent) : sent.fallback()));
+    await fresh.evaluate(() => window.roomAgain());
+    const beside = await fresh.context().newPage();
+    await signIn(beside, run.server.baseUrl);
+    await opened(beside);
+    return copy();
+  };
+  // What the window says, one message after the other.
+  const allSaid = async (one) => {
+    const said = [];
+    for (let now = await notice(one); now.length && said.length < 4; now = await notice(one)) {
+      said.push(now);
+      await one.locator("#excelGeneratingCloseButton").click();
+      await one.waitForTimeout(300);
+    }
+    return said;
+  };
+
+  const { fresh } = windows[0];
+  const copy = await signedInBeside(windows[0]);
+  checks.expect(await comesTrue(fresh, () => !elements.excelGeneratingModal.hidden), true, "a window that stayed open does not say that files could not be copied");
+  checks.expect([await allSaid(fresh), await filesOf(checks, copy)], [[await copiedWithoutFiles(fresh, copy)], ["quote_company_logo"]], "what a window that stayed open says of the new quote");
+  await fresh.reload();
+  await opened(fresh);
+  checks.expect(await notice(fresh), [], "files that could not be copied are said again after a window went on");
+  await fresh.context().close();
+
+  const { fresh: refused } = windows[1];
+  const unsaved = await signedInBeside(windows[1], (sent) => sent.fulfill({ json: { status: "saved" } }));
+  checks.expect(await comesTrue(refused, () => !state.authenticationRecoveryRequested && quoteSaveConflict.held() && !quoteSessionDraftSavePromise && !appIsBusy()), true, "the new quote can still be saved after an answer that does not name it");
+  await refused.waitForTimeout(500);
+  const said = await allSaid(refused);
+  checks.expect([said.filter(([title]) => title !== "Quote not saved"), (await run.api(page, "GET", `${LIST}/${unsaved}`)).status], [[], 404], "a new quote that is not saved is called saved");
+  await refused.reload();
+  await opened(refused);
+  const later = await allSaid(refused);
+  checks.expect(later.filter(([title, words]) => title === "Quote not saved" && words.startsWith("Your work is in a new quote now") && words.endsWith(NOT_COPIED)).length, 1, `the files that a new quote lacks are not said after a refresh (${JSON.stringify(later)})`);
+  await refused.context().close();
+}
+await new FinishedQuoteChecks("fast-sign-in").runPart({ loading, asked, another, ended, waited, made, kept, again, pictured, changing, limits, copied, copiedSignedOut, copiedStays, lost, currency });

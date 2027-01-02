@@ -429,6 +429,10 @@ async function firstSaves() {
     await page.route(QUOTE, (route) => route.abort("connectionreset"));
     const unreachable = await opensAgain(page);
     await page.unroute(QUOTE);
+    // A "Not found" that is not the app's own, as from a server in between, tells nothing either.
+    await page.route(QUOTE, (route) => route.fulfill({ status: 404, contentType: "text/html", body: "<h1>404 page not found</h1>" }));
+    const between = await opensAgain(page);
+    await page.unroute(QUOTE);
     const seen = await opensAgain(page);
     // The same picture chosen again takes its place, and the quote is saved with it.
     await page.keyboard.press("Escape");
@@ -442,8 +446,8 @@ async function firstSaves() {
     await upload(page, "second-render.png", 500);
     await unanswered(page);
     const second = await opensAgain(page);
-    return { ok: second.said === PICTURE_GONE && second.marks.join() === "saved,missing" && quiet(failing, 0) && quiet(unreachable, 0) && seen.details === DETAILS && seen.files === 0 && seen.said === PICTURE_GONE && seen.marks.join() === "missing"
-      && quiet(again, 1) && again.marks.join() === "saved", detail: { failing, unreachable, seen, again, second } };
+    return { ok: second.said === PICTURE_GONE && second.marks.join() === "saved,missing" && quiet(failing, 0) && quiet(unreachable, 0) && quiet(between, 0) && seen.details === DETAILS && seen.files === 0 && seen.said === PICTURE_GONE && seen.marks.join() === "missing"
+      && quiet(again, 1) && again.marks.join() === "saved", detail: { failing, unreachable, between, seen, again, second } };
   }, { expectedStarts: 0 });
 
   await testCase("aFirstSaveWhoseAnswerWasLostSaysNothing", async (page) => {
