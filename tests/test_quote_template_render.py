@@ -1137,7 +1137,10 @@ class NumberRoomTest(unittest.TestCase):
         if narrow:
             columns[3]["width"] += columns[narrow - 1]["width"] - 4  # an empty column, so the page keeps its size
             columns[narrow - 1]["width"] = 4
-        tmp, path = render(definition, synthetic_brief(**brief), synthetic_lines(3))
+        return self.shrunk_in(definition, synthetic_lines(3), **brief)
+
+    def shrunk_in(self, definition, lines, **brief):
+        tmp, path = render(definition, synthetic_brief(**brief), lines)
         with tmp, zipfile.ZipFile(path) as archive:
             styles = ET.fromstring(archive.read("xl/styles.xml"))
             sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
@@ -1161,6 +1164,46 @@ class NumberRoomTest(unittest.TestCase):
         )
         amounts = {float(text) for text in self.shrunk(amount)}
         self.assertEqual(amounts, {300.0, 420.0, 480.0, 1200.0, 108.0, 1308.0}, "the lines, their total, the tax and the total with it")
+
+    def dated(self, day, standard, bold=False, title_col=1, title_row=18, **block):
+        """What shrinks in a quote of that date, with the date in a block of its own on row 16."""
+        definition = copy.deepcopy(standard)
+        at, details = next((at, block) for at, block in enumerate(definition["blocks"]) if block["type"] == "quote_details")
+        definition["blocks"][at:at + 1] = [
+            {**details, "rows": 1, "fields": ["quote_date"], **block},
+            {**details, "rows": 1, "fields": ["project_title"], "row": title_row, "col": title_col, "span": 1},
+        ]
+        rich_text = {"quoteDate": "<div><b>typed bold</b></div>"} if bold else {}
+        return self.shrunk_in(definition, synthetic_lines(2), quote_date=day, rich_text=rich_text)
+
+    def test_a_date_without_room_in_its_block_shrinks(self):
+        """One column wide above "Estimate", 26 September 2026 printed as #### and the template editor said nothing (#167)."""
+        for standard in (STANDARD_RAW, standard_in_calibri_13()):
+            with self.subTest(theme=standard["theme"]["size_pt"]):
+                self.assertEqual(self.dated("2026-09-26", standard, col=5, span=1), {"46291.0"})
+                self.assertEqual(self.dated("2026-05-06", standard, col=5, span=1), set())
+                self.assertEqual(self.dated("2026-09-26", standard, col=1, span=3), set(), "three columns have room for it")
+                # Typed bold it is a text; merged over its block, it does not run on into the empty cells beside that.
+                self.assertEqual(self.dated("2026-09-26", standard, bold=True, col=1, span=2), {"26 September 2026"})
+                self.assertEqual(self.dated("2026-09-26", standard, bold=True, col=1, span=3), set())
+
+    def test_a_date_typed_bold_that_fits_over_the_empty_cells_beside_it_keeps_its_size(self):
+        """In smaller type it would stay in its own column, which is half as wide as the room it has."""
+        standard = standard_in_calibri_13()
+        self.assertEqual(self.dated("2026-09-26", standard, bold=True, col=1, span=1, title_col=3, title_row=16), set())
+        self.assertEqual(self.dated("2026-09-26", standard, bold=True, col=1, span=1, title_col=2, title_row=16), {"26 September 2026"})
+
+    def test_a_number_in_small_type_that_excel_draws_wider_shrinks(self):
+        """Excel draws each digit in whole pixels: at 8 points this amount printed as ### in a column its letters' widths fit."""
+        definition = copy.deepcopy(STANDARD_RAW)
+        columns = definition["grid"]["columns"]
+        columns[3]["width"] += columns[4]["width"] - 9.6
+        columns[4]["width"] = 9.6
+        next(block for block in definition["blocks"] if block["type"] == "item_table")["style"]["size_pt"] = 8
+        lines = synthetic_lines(2)
+        lines[0].amount, lines[1].amount = 1234567.0, 1234.0
+        self.assertIn("1234567.0", self.shrunk_in(definition, lines))
+        self.assertNotIn("1234.0", self.shrunk_in(definition, lines))
 
     def test_a_long_terms_heading_keeps_its_line_breaks(self):
         terms = [f"Term {number}" for number in range(1, 11)]

@@ -38,6 +38,9 @@ const upload = (names) => {
     contentFingerprintFromDataUrl: async (dataUrl) => "content " + dataUrl, normalizedContentFingerprint: () => "",
     renderMessages: (messages) => popups.push(...messages), renderFiles() {}, quoteHasDerivedResults: () => false, setWorkflowStage() {},
     currentGenerator: () => ({ imageNoun: "reference file" }), keepQuoteChange() {},
+    // No file of the quote is missing, and each chosen one is wanted until the end: tests.test_upload_marks_browser has the others.
+    draftFileContents: { lost: () => [], placesOf: () => new Map() }, uploadCards: { noteChosen() {} },
+    filesWaiting: { during: (files, add) => add(() => files.map(() => true)) },
     refusedFileMessage: "", appIsBusy: () => busy, setDashboardLoadingState: (on) => { busy = on; },
   };
   const constants = ["ERROR_CODES", "MAX_REFERENCE_IMAGES", "MAX_REFERENCE_IMAGE_MIB", "MAX_REFERENCE_PDF_MIB", "MAX_REFERENCE_TOTAL_MIB", "MAX_REFERENCE_PDF_PAGES",
@@ -45,7 +48,7 @@ const upload = (names) => {
       .filter((name) => source.includes(`\nconst ${name} = `))];
   const names_ = ["withErrorCode", "showFileRefusal", "refuseReferenceFiles", "designFileType", "isAcceptedReferenceFile", "referenceFileType", "isPdfReference",
     "isDesignReference", "referenceFileHasPayload", "isSecondDesign", "referencePdfPages",
-    "readChosenFile", "filesToImageEntries", "referenceFileEntry", "imageDuplicateKey", "uniqueImageEntries", "imageCapacity", "showUploadLine", "setImageUploadStatus",
+    "readChosenFile", "filesToImageEntries", "referenceFileEntry", "imageDuplicateKey", "uniqueImageEntries", "imageCapacity", "takesReferenceFiles", "showUploadLine", "setImageUploadStatus",
     "sayUploadResult", "withReferenceFileRead", "referenceFileIsTooLarge", "addReferenceFiles", "readImagesFromFiles", "removeImageAt",
     "withBrowserRecoveryFileOperation", "waitForDraftFileReads", "filesAreReadForAnalysis"].filter(has);
   const page = load(constants, names_, stubs, `{ choose: (files) => withBrowserRecoveryFileOperation(() => readImagesFromFiles(files)), remove: removeImageAt,

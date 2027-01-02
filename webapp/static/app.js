@@ -1090,6 +1090,7 @@ function ensureClientQuoteSessionId() {
   if (existingSessionId) return existingSessionId;
   transitionGenerationContext(newClientQuoteSessionId(), "");
   state.pricingDraftVersion = "create";
+  filesWaiting.takeId(state.quoteSessionId);
   saveSessionState();
   return state.quoteSessionId;
 }
@@ -1783,8 +1784,8 @@ function currentGenerator() {
 
 function updateGeneratorCopy() {
   const generator = currentGenerator();
-  const atImageLimit = state.images.length >= MAX_REFERENCE_IMAGES;
-  if (state.activeSidePanel === "images") elements.sideDrawerSubtitle.textContent = generator.intakeSubtitle;
+  const atImageLimit = !takesReferenceFiles();
+  if (state.activeSidePanel === "images" && !state.quoteViewOnly) elements.sideDrawerSubtitle.textContent = generator.intakeSubtitle;
   elements.dropTitle.textContent = atImageLimit
     ? "Maximum reference files added"
     : state.images.length ? "Add more reference files" : generator.dropTitle;
@@ -2844,6 +2845,11 @@ function imageCapacity(existingImages = state.images) {
   return Math.max(0, MAX_REFERENCE_IMAGES - existingImages.length);
 }
 
+// Upload has room for a new file, or a missing one whose place the same file takes again.
+function takesReferenceFiles() {
+  return imageCapacity() > 0 || draftFileContents.lost().length > 0;
+}
+
 // The line under the upload box: what was said last, and that a file is being read for as long as one is. The reads are
 // counted here because state.browserRecoveryFileOperations counts a logo too.
 const uploadLine = { reads: 0, said: "" };
@@ -2924,7 +2930,7 @@ async function readImagesFromFiles(files) {
     if (chosen.length) refuseReferenceFiles(ACCEPTED_REFERENCE_FILES_MESSAGE, "UNSUPPORTED_MEDIA");
     return;
   }
-  if (!imageCapacity()) {
+  if (!takesReferenceFiles()) {
     refuseReferenceFiles(`Maximum ${MAX_REFERENCE_IMAGES} reference files reached. Remove one before adding more.`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
@@ -2932,32 +2938,38 @@ async function readImagesFromFiles(files) {
   const usable = withinSize.filter((file) => !isSecondDesign(file, withinSize));
   const toRead = usable.slice(0, MAX_REFERENCE_IMAGES);
   const tooLarge = referenceFiles.filter(referenceFileIsTooLarge);
-  const add = () => addReferenceFiles(toRead, {
+  const add = (take) => addReferenceFiles(toRead, take, {
     tooLarge: tooLarge.filter((file) => !designFileType(file)).length,
     tooLargeDesign: tooLarge.filter(designFileType).length,
     secondDesign: withinSize.length - usable.length,
     tooMany: usable.length - toRead.length,
     wrongType: chosen.length > referenceFiles.length,
   });
-  return toRead.length ? withReferenceFileRead(add) : add();
+  return toRead.length ? withReferenceFileRead(() => filesWaiting.during(toRead, add)) : add(() => []);
 }
 
-// Reads these files and adds those the quote has room for. leftOut: what of the same choice is not read at all. Returns
-// whether a file was added.
-async function addReferenceFiles(files, leftOut) {
+// Reads these files and adds those the quote has room for. take: which of them staff still want once all is read
+// (filesWaiting). leftOut: what of the same choice is not read at all. Returns whether a file was added.
+async function addReferenceFiles(files, take, leftOut) {
   // One that cannot be read is left out alone.
   const read = await Promise.all(files.map((file) => referenceFileEntry(file).catch(() => null)));
-  const images = read.filter(Boolean);
+  const whole = read.filter(Boolean);
   // Only adding a PDF can be refused: a quote saved before the limit keeps the pages it has.
-  const pdfPages = images.some(isPdfReference) ? await referencePdfPages([...state.images, ...images]) : new Map();
+  const pdfPages = whole.some(isPdfReference) ? await referencePdfPages([...state.images, ...whole]) : new Map();
   // Nothing is waited for from here on: other files may have been added during the reads, so the free places count now.
-  const { unique: notListed, duplicateCount } = uniqueImageEntries(images);
+  const stillWanted = take();
+  const wanted = read.filter((_image, index) => stillWanted[index]);
+  const images = wanted.filter(Boolean);
+  // A missing file chosen again takes its own place: it is no new file, and never one too many.
+  const back = draftFileContents.placesOf(images);
+  const listed = state.images.map((image) => back.get(image) || image);
+  const { unique: notListed, duplicateCount } = uniqueImageEntries(images.filter((image) => !listed.includes(image)), listed);
   const theDesign = [...state.images, ...notListed].find(isDesignReference);
   const unique = notListed.filter((image) => image === theDesign || !isDesignReference(image));
   const secondDesign = leftOut.secondDesign + notListed.length - unique.length;
   const added = unique.slice(0, imageCapacity());
   const overflowCount = unique.length - added.length + leftOut.tooMany;
-  const unreadable = read.length - images.length;
+  const unreadable = wanted.length - images.length;
   const unreadableMessage = "The selected file could not be securely verified. Please try adding it again.";
   if (unreadable) unreadFileMessage = withErrorCode(unreadableMessage, "FILE_UNREADABLE");
   const duplicateMessage = duplicateCount ? ` ${duplicateCount} duplicate file${duplicateCount === 1 ? "" : "s"} skipped.` : "";
@@ -2970,32 +2982,36 @@ async function addReferenceFiles(files, leftOut) {
     + refused(unreadable, unreadableMessage, counted) + (leftOut.wrongType ? ` ${ACCEPTED_REFERENCE_FILES_MESSAGE}` : "");
   const leftOutCode = leftOut.wrongType ? "UNSUPPORTED_MEDIA" : unreadable ? "FILE_UNREADABLE" : "UPLOAD_LIMIT_EXCEEDED";
   if (!images.length) {
-    refuseReferenceFiles(leftOutMessage(false).trim(), leftOutCode);
+    // Nothing is said of files staff removed while they waited.
+    if (leftOutMessage(false)) refuseReferenceFiles(leftOutMessage(false).trim(), leftOutCode);
     return;
   }
   const sayLeftOut = () => {
     if (leftOutMessage(true)) showFileRefusal(leftOutMessage(true).trim(), leftOutCode);
   };
-  if (!added.length) {
+  if (!added.length && !back.size) {
     sayLeftOut();
     sayUploadResult(`${duplicateMessage}${leftOutMessage(true)}`.trim());
     return;
   }
-  const nextImages = [...state.images, ...added];
+  const nextImages = [...listed, ...added];
   if (nextImages.reduce((total, image) => total + (Number(image.size) || 0), 0) > MAX_REFERENCE_TOTAL_MIB * 1024 * 1024) {
     refuseReferenceFiles(`Choose up to ${MAX_REFERENCE_TOTAL_MIB} MiB of reference files in total.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  if (added.some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
+  if ([...added, ...back.values()].some(isPdfReference) && nextImages.reduce((total, image) => total + (pdfPages.get(image) || 0), 0) > MAX_REFERENCE_PDF_PAGES) {
     refuseReferenceFiles(`PDF references can have up to ${MAX_REFERENCE_PDF_PAGES} pages in total across PDFs.${leftOutMessage(false)}`, "UPLOAD_LIMIT_EXCEEDED");
     return;
   }
-  state.images = nextImages;
+  back.forEach((image, place) => Object.assign(place, image));
+  state.images = [...state.images, ...added];
+  uploadCards.noteChosen([...back.keys(), ...added]);
   renderFiles();
   if (!quoteHasDerivedResults()) setWorkflowStage("ready_to_analyze");
   const generator = currentGenerator();
   sayLeftOut();
-  sayUploadResult(`${added.length} new ${generator.imageNoun}${added.length === 1 ? "" : "s"} added.${duplicateMessage}${leftOutMessage(true)}`);
+  const count = added.length + back.size;
+  sayUploadResult(`${count} new ${generator.imageNoun}${count === 1 ? "" : "s"} added.${duplicateMessage}${leftOutMessage(true)}`);
   keepQuoteChange();
   return true;
 }
@@ -4835,34 +4851,183 @@ function applyDefaultQuoteDate() {
 }
 
 function renderFiles() {
-  elements.imageIntake.classList.toggle("has-images", Boolean(state.images.length));
-  updateGeneratorCopy();
-  if (elements.imageInput) elements.imageInput.disabled = state.images.length >= MAX_REFERENCE_IMAGES;
-  if (!state.images.length) {
-    elements.fileList.innerHTML = "";
-    return;
-  }
-  elements.fileList.innerHTML = state.images
+  const focused = uploadCards.focusedFile();
+  const files = [...state.images, ...filesWaiting.here()];
+  elements.imageIntake.classList.toggle("has-images", Boolean(files.length));
+  elements.fileList.innerHTML = files
     .map((image, index) => {
       const thumb = isPdfReference(image) || isDesignReference(image)
         ? `<span class="file-thumb file-thumb-file" aria-hidden="true">${referenceFileTypeLabel(image)}</span>`
         : referenceFileHasPayload(image)
           ? `<img class="file-thumb" src="${escapeHtml(image.data_url)}" alt="">`
           : `<span class="file-thumb file-thumb-file" aria-hidden="true">IMG</span>`;
-      const payloadNotice = referenceFileIsHere(image) || draftFileContents.picturesAreComing() ? "" : " - file unavailable";
       return `
         <div class="file-item">
-          ${thumb}
+          <div class="file-picture">${thumb}<div class="file-mark" aria-hidden="true"></div></div>
           <div>
             <strong>${escapeHtml(image.name)}</strong>
-            <span>${escapeHtml(referenceFileTypeLabel(image))} - ${formatBytes(image.size)}${payloadNotice}</span>
+            <span></span>
+            <div class="sr-only"></div>
           </div>
           <button class="file-remove" type="button" data-remove-image="${index}" aria-label="Remove ${escapeHtml(image.name)}">x</button>
         </div>
       `;
     })
     .join("");
+  uploadCards.drew(files, focused);
 }
+
+// The mark on each file card of Upload (#429): saved with the quote, missing, or none. It is set on the cards that are there,
+// so a save or an answer of the server never draws the pictures again.
+class UploadCards {
+  static JUST_SAVED_MS = 2000;
+  static ICONS = { saved: "M5 12.5l4.5 4.5L19 7.5", missing: "M7 7l10 10M17 7L7 17" };
+  // The file of each card, in their order.
+  drawn = [];
+  // Files staff chose on this page that they have not seen saved yet, and those whose large tick is showing.
+  chosen = new WeakSet();
+  justSaved = new WeakSet();
+
+  noteChosen(files) {
+    files.forEach((file) => this.chosen.add(file));
+  }
+
+  // The file whose Remove button has the keyboard. By the file, not its place: others may be gone when the list is drawn again.
+  focusedFile() {
+    return this.drawn[this.removeButtons().indexOf(document.activeElement)];
+  }
+
+  removeButtons() {
+    return [...elements.fileList.querySelectorAll(".file-remove")];
+  }
+
+  drew(files, focused) {
+    this.drawn = [...files];
+    this.mark();
+    // One that waited is another object once the quote has it.
+    const isFocused = (file) => file === focused || (focused?.sessionId !== undefined && file.name === focused.name && file.size === focused.size);
+    this.removeButtons()[this.drawn.findIndex(isFocused)]?.focus({ preventScroll: true });
+  }
+
+  // The large ticks show once, for files chosen here, from when staff see them saved. A quote that opens again has small ones.
+  showLargeTicks(standings) {
+    if (state.activeAppView !== "quote" || state.activeSidePanel !== "images") return;
+    const files = this.drawn.filter((file, index) => standings[index] === "saved" && this.chosen.has(file));
+    if (!files.length) return;
+    files.forEach((file) => {
+      this.chosen.delete(file);
+      this.justSaved.add(file);
+    });
+    window.setTimeout(() => {
+      files.forEach((file) => this.justSaved.delete(file));
+      this.mark();
+    }, UploadCards.JUST_SAVED_MS);
+  }
+
+  mark() {
+    updateGeneratorCopy();
+    if (elements.imageInput) elements.imageInput.disabled = !takesReferenceFiles();
+    const waits = (file) => filesWaiting.files.includes(file);
+    const standings = this.drawn.map((file) => (waits(file) ? (file.lost ? "missing" : "") : draftFileContents.standingOf(file)));
+    this.showLargeTicks(standings);
+    [...elements.fileList.children].forEach((card, index) => {
+      const file = this.drawn[index];
+      const standing = standings[index];
+      const mark = card.querySelector(".file-mark");
+      if (mark.dataset.standing !== standing) {
+        mark.dataset.standing = standing;
+        mark.innerHTML = standing ? `<div class="file-mark-disc"><svg viewBox="0 0 24 24"><path d="${UploadCards.ICONS[standing]}"/></svg></div>` : "";
+        card.querySelector(".sr-only").textContent = standing === "saved" ? "Saved with the quote." : "";
+      }
+      mark.classList.toggle("is-small", standing === "saved" && !this.justSaved.has(file));
+      card.classList.toggle("is-missing", standing === "missing");
+      const unread = waits(file) || referenceFileIsHere(file) || draftFileContents.picturesAreComing() ? "" : " - file unavailable";
+      const words = standing === "missing" ? "Not uploaded. Add it again." : `${referenceFileTypeLabel(file)} - ${formatBytes(file.size)}${unread}`;
+      const line = card.querySelector("strong + span");
+      if (line.textContent !== words) line.textContent = words;
+    });
+  }
+}
+
+const uploadCards = new UploadCards();
+
+// The files of a choice with a PDF, until the quote has them (#429). Their pages count with those of the quote's own PDFs,
+// which may still be on their way, so each has its card on Upload at once. They are kept with the tab's browser copy: one
+// whose read a refresh ended is lost, and its card says so until staff choose it again or remove it.
+class FilesWaiting {
+  // { name, type, size, sessionId, lost, choice }, of every quote: another one opened meanwhile changes nothing here.
+  files = [];
+
+  // None on a quote that may only be read: staff cannot add them there.
+  here() {
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    return state.quoteViewOnly ? [] : this.files.filter((file) => file.sessionId === sessionId);
+  }
+
+  show() {
+    renderFiles();
+    saveSessionState();
+  }
+
+  // The red cards of the open quote that these files answer.
+  lostOf(files) {
+    return this.here().filter((file) => file.lost && files.some(({ name, size }) => name === file.name && size === file.size));
+  }
+
+  // Shows these chosen files while add reads and adds them. add gets a call that ends their wait: it says which of them
+  // staff did not remove meanwhile. With none left nothing waits for the read any more.
+  async during(chosen, add) {
+    const again = this.lostOf(chosen);
+    const choice = {};
+    const removed = new Promise((resolve) => { choice.end = resolve; });
+    const waiting = chosen.some(isPdfReference) ? chosen.map(({ name, type, size }) => (
+      { name, type: referenceFileType({ name, type }), size, sessionId: safeQuoteSessionId(state.quoteSessionId || ""), lost: false, choice })) : [];
+    const take = () => {
+      const kept = chosen.map((_file, index) => !waiting.length || this.files.includes(waiting[index]));
+      this.files = this.files.filter((file) => !waiting.includes(file));
+      return kept;
+    };
+    if (again.length || waiting.length) {
+      this.files = [...this.files.filter((file) => !again.includes(file)), ...waiting];
+      this.show();
+    }
+    try {
+      return await Promise.race([add(take), removed]);
+    } finally {
+      // Files that were not added leave no card.
+      take();
+      if (uploadCards.drawn.some((file) => waiting.includes(file))) this.show();
+    }
+  }
+
+  drop(isDropped) {
+    const dropped = this.files.filter(isDropped);
+    this.files = this.files.filter((file) => !dropped.includes(file));
+    dropped.forEach(({ choice }) => { if (choice && !this.files.some((file) => file.choice === choice)) choice.end(); });
+  }
+
+  remove(file) {
+    this.drop((one) => one === file);
+    this.show();
+  }
+
+  // A new quote gets its id with its first save.
+  takeId(sessionId) {
+    this.files.forEach((file) => { file.sessionId ||= sessionId; });
+  }
+
+  forCopy() {
+    return this.files.map(({ name, type, size, sessionId }) => ({ name, type, size, sessionId }));
+  }
+
+  restore({ filesWaiting: files }) {
+    const named = (Array.isArray(files) ? files : []).filter((file) => isPlainObject(file) && typeof file.name === "string" && file.name);
+    this.files = named.map(({ name, type, size, sessionId }) => (
+      { name, type: String(type || ""), size: Number(size) || 0, sessionId: safeQuoteSessionId(sessionId || ""), lost: true }));
+  }
+}
+
+const filesWaiting = new FilesWaiting();
 
 function normalizeLineItem(item = {}) {
   item = typeof canonicalizePrimaryOrderFields === "function" ? canonicalizePrimaryOrderFields(item) : item;
@@ -5876,10 +6041,17 @@ class BrowserTabRecovery {
   }
 }
 
+// A file chosen for the copy's quote was not added yet (FilesWaiting), so the quote opens next with its card. The quote itself
+// lacks nothing by it: it still counts as saved, no other tab is said to hold changes, and its copy goes when it is idle.
+function recoveryCopyMissesFile(record) {
+  const sessionId = safeQuoteSessionId(record.quoteSessionId || "");
+  return Array.isArray(record.filesWaiting) && record.filesWaiting.some((file) => isPlainObject(file) && safeQuoteSessionId(file.sessionId || "") === sessionId);
+}
+
 // The copy of a new quote that was never saved, with work in it: nothing but this browser has it, and New Quote brings it back.
 function newQuoteCopyHasWork(record) {
   return record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true && record.activeAppView !== "dashboard"
-    && !record.quoteSessionDraftSaveStarted && newQuoteHasWork(record.images, record.quoteDetails?.project?.known_details);
+    && !record.quoteSessionDraftSaveStarted && (newQuoteHasWork(record.images, record.quoteDetails?.project?.known_details) || recoveryCopyMissesFile(record));
 }
 
 // A quote record of this sign-in with work the server lacks: refused, an answer still to come or to apply, a new quote
@@ -5911,11 +6083,15 @@ function recoveryRecordHasUnsavedDraft(record, tabId) {
   }
 }
 
+// A copy of a saved quote that was open in its tab.
+function isOpenSavedQuoteCopy(record) {
+  return record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true
+    && record.quoteSessionDraftSaveStarted === true && record.activeAppView !== "dashboard" && Boolean(safeQuoteSessionId(record.quoteSessionId || ""));
+}
+
 // A copy of a saved quote with work the server lacks, as far as the copy itself tells: Modify quote brings it back.
 function savedQuoteCopyIsUnsaved(record, tabId) {
-  return recoveryRecordIsHeld(record) || (record.browserRecoveryScope === currentBrowserRecoveryScope() && record.quoteViewOnly !== true
-    && record.quoteSessionDraftSaveStarted === true && record.activeAppView !== "dashboard"
-    && Boolean(safeQuoteSessionId(record.quoteSessionId || "")) && recoveryRecordHasUnsavedDraft(record, tabId));
+  return recoveryRecordIsHeld(record) || (isOpenSavedQuoteCopy(record) && recoveryRecordHasUnsavedDraft(record, tabId));
 }
 
 const browserTabRecovery = new BrowserTabRecovery({
@@ -6618,13 +6794,15 @@ class DraftFileContents {
   // The next quote starts at the first limit again.
   // A read of pictures that follow their quote is asked once more after askAgainMs when the connection or the server failed.
   // onLateAnswer: the server's files came after the save that asked for them had gone on without its list.
-  constructor({ saveWaitMs = 8000, readLimitMs = 60000, askAgainMs = 2000, onLateAnswer = () => {}, onNoAnswer = () => {} } = {}) {
+  // onStanding: what the server holds, or is known to hold, changed, so a file may stand otherwise than before (standingOf).
+  constructor({ saveWaitMs = 8000, readLimitMs = 60000, askAgainMs = 2000, onLateAnswer = () => {}, onNoAnswer = () => {}, onStanding = () => {} } = {}) {
     this.saveWaitMs = saveWaitMs;
     this.readLimitMs = readLimitMs;
     this.askAgainMs = askAgainMs;
     this.slowReads = { sessionId: "", count: 0 };
     this.onLateAnswer = onLateAnswer;
     this.onNoAnswer = onNoAnswer;
+    this.onStanding = onStanding;
     // The file list the server holds for a quote: the one record of what is saved. Whether a change is still owed is
     // always the page's files compared with it, whatever answered first. files: without their content, or null when this
     // tab cannot tell. said: the server itself said so; otherwise it is the list this tab's copy names, which the server
@@ -6639,6 +6817,8 @@ class DraftFileContents {
     this.readFailure = null;
     // The copy not saved yet, the quote it was made from, and the 3D file the server said that quote holds.
     this.copy = { sessionId: "", sourceSessionId: "", designs: [] };
+    // The files a save was refused with for a limit, or for one that cannot be read, which the server does not hold.
+    this.refused = { sessionId: "", keys: new Set() };
   }
 
   // This quote is a copy of another and not saved yet: its first save names the source, so the server knows its files
@@ -6648,8 +6828,13 @@ class DraftFileContents {
   }
 
   // A save was refused: the source may have lost its 3D file since, so a page with the contents sends those next.
-  noteRefusedSave() {
+  // files: the list it sent, when it was refused for its files. None of it went up then, the good ones neither.
+  noteRefusedSave(files = null) {
     this.copy = { ...this.copy, designs: [] };
+    if (!files) return;
+    const sessionId = safeQuoteSessionId(state.quoteSessionId || "");
+    this.refused = { sessionId, keys: new Set(files.filter((file) => !this.heldRecord(file)).map(this.keyOf)) };
+    this.onStanding();
   }
 
   copySourceFor(sessionId) {
@@ -6659,6 +6844,7 @@ class DraftFileContents {
   // This tab's copy came back with a change the server lacks, which may be a file: which list the server holds is not known.
   noteUnsavedCopy() {
     this.server = { ...this.server, files: null, said: false };
+    this.onStanding();
   }
 
   named() {
@@ -6679,13 +6865,16 @@ class DraftFileContents {
   }
 
   // files: all the server holds for the saved quote (it was opened, read or saved with them), or null when it did not say.
-  noteServerFiles(sessionId, files) {
+  // saved: a save with this list was accepted, so none of an earlier, refused one is left out any more.
+  noteServerFiles(sessionId, files, { saved = false } = {}) {
+    if (saved) this.refused = { sessionId: "", keys: new Set() };
     const said = Array.isArray(files);
     const { headerLogo } = state;
     const logoIsLost = said && headerLogo && !referenceFileHasPayload(headerLogo) && !files.some((file) => this.keyOf(file) === this.keyOf(headerLogo));
     this.server = { sessionId: safeQuoteSessionId(sessionId || ""), said,
       files: (said ? files : this.namedRecords()).map((file) => ({ ...file, data_url: "" })),
       logo: logoIsLost ? files.find((file) => file?.file_role === "quote_company_logo" && referenceFileHasPayload(file)) || null : null };
+    this.onStanding();
   }
 
   // Every file the draft names: as a save sends it when its content is loaded, else as the draft names it.
@@ -6751,10 +6940,49 @@ class DraftFileContents {
     return state.pricingDraftVersion !== "create" && this.unloaded().some((file) => !this.serverLacks(file));
   }
 
+  // The server itself said which files it holds for the open quote.
+  serverSaid() {
+    return this.server.said && this.server.sessionId === safeQuoteSessionId(state.quoteSessionId || "");
+  }
+
+  // This file as the server said it holds it for the open quote.
+  heldRecord(file) {
+    return this.serverSaid() ? this.server.files.find((held) => this.keyOf(held) === this.keyOf(file)) : undefined;
+  }
+
   // The server said which files it holds for the open quote, and this is not one of them.
   serverLacks(file) {
-    const { sessionId, files, said } = this.server;
-    return said && sessionId === safeQuoteSessionId(state.quoteSessionId || "") && !files.some((held) => this.keyOf(held) === this.keyOf(file));
+    return this.serverSaid() && !this.heldRecord(file);
+  }
+
+  // How a file of the quote stands, for its card on Upload: "saved" when the server said it holds it and nothing of it is
+  // missing here; "missing" when neither has it, or the last save was refused with it; "" while that is not known, as for
+  // one still on its way, and for a saved one this page could not read.
+  standingOf(file) {
+    const record = quoteSaveConflict.held() ? undefined : this.heldRecord(file);
+    if (record) return referenceFileIsHere(file) || record.held === true ? "saved" : "";
+    const known = this.serverSaid() || ["create", ""].includes(state.pricingDraftVersion);
+    if (!known || state.quoteViewOnly) return "";
+    if (referenceFileIsHere(file) || this.picturesAreComing()) {
+      return this.refused.sessionId === safeQuoteSessionId(state.quoteSessionId || "") && this.refused.keys.has(this.keyOf(file)) ? "missing" : "";
+    }
+    return this.heldRecord(file) ? "" : "missing";
+  }
+
+  // The missing files of the quote whose contents are not here either, so only the same file chosen again brings them back.
+  lost() {
+    return state.images.filter((file) => !referenceFileIsHere(file) && this.standingOf(file) === "missing");
+  }
+
+  // The missing files among which these chosen ones are: each with the chosen file that is the same.
+  placesOf(chosen) {
+    const places = new Map();
+    const lost = this.lost();
+    chosen.forEach((image) => {
+      const place = lost.find((file) => !places.has(file) && dashboardDraftImagePayloadMatches(image, file));
+      if (place) places.set(place, image);
+    });
+    return places;
   }
 
   // True while the page has a file change the server has not confirmed: a file or logo added, replaced or removed. A file
@@ -6982,7 +7210,7 @@ const draftFileContents = new DraftFileContents({ onLateAnswer: function send() 
   if (state.activeAppView !== "quote" || state.pricingDraftVersion === false || !draftFileContents.listIsOwed()) return;
   if (appIsBusy()) window.setTimeout(send, 1000);
   else queueQuoteSessionDraftStateSave();
-}, onNoAnswer: () => refusedQuoteSave.noteFiles() });
+}, onNoAnswer: () => refusedQuoteSave.noteFiles(), onStanding: () => uploadCards.mark() });
 
 // The reference files this page last wrote to the browser file store, for one recovery scope and
 // epoch. A save with unchanged files skips their put, which would structured-clone every data URL on
@@ -7672,6 +7900,7 @@ function buildRecoverySnapshot(snapshot = buildSessionSnapshot()) {
   if (entryNotKept && entryNotKept.sessionId === safeQuoteSessionId(state.quoteSessionId || "")) copy.entryNotKept = entryNotKept;
   const reMessage = halfTypedReMessage.now();
   if (reMessage) copy.reMessage = reMessage;
+  if (filesWaiting.files.length) copy.filesWaiting = filesWaiting.forCopy();
   // A page being left, hidden or signed in again may next be read by a newer release (recoveryCopyFingerprint).
   if (state.quoteSessionDraftSaveStarted && (state.isPageUnloading || state.authenticationRecoveryRequested || document.visibilityState === "hidden")) {
     copy.draftFingerprint = recoveryCopyFingerprint(copy);
@@ -7718,10 +7947,13 @@ function saveSessionState() {
   browserTabRecovery.touch();
   try {
     if (state.activeAppView === "dashboard" && !safeQuoteSessionId(state.quoteSessionId) && !quoteDraftShouldPersistToDashboard()) {
-      window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
       ownQuoteSaves.forget();
-      saveWorkspaceViewState();
-      return;
+      // A file that another quote still waits for is only named in this copy.
+      if (!filesWaiting.files.length) {
+        window.localStorage.removeItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY));
+        saveWorkspaceViewState();
+        return;
+      }
     }
     acknowledgePricingReviewInDraft();
     const snapshot = buildRecoverySnapshot();
@@ -8350,7 +8582,11 @@ async function applyQuoteSessionSnapshot(saved = {}, options = {}) {
   if (isOwnedBrowserSnapshot) {
     entryNotKept = recoveryEntryNotKept(savedState);
     halfTypedReMessage.restore(savedState);
-  }
+    filesWaiting.restore(savedState);
+  } else filesWaiting.drop((file) => !file.sessionId);
+  // One that the quote has by now, such as from another computer, is not asked for any more.
+  const added = filesWaiting.lostOf(state.images);
+  filesWaiting.drop((file) => added.includes(file));
   const recoveredVersion = isOwnedBrowserSnapshot ? savedState.pricingDraftVersion : options.serverDraftVersion;
   state.pricingDraftVersion = targetSessionId ? false : "";
   state.quoteSaveConflictAnnounced = false;
@@ -8553,7 +8789,7 @@ function keptQuoteIsSettled() {
   const version = state.pricingDraftVersion;
   return validQuoteDraftVersion(version) && recoveryCleanDraftVersion() === version && !ownQuoteSaves.unanswered()
     && !quoteSaveConflict.held() && !entryNotKept && !halfTypedReMessage.now() && !basisChatReplyWaits(state.basisChat, state.activeJob)
-    && !draftFileContents.listIsOwed() && !untakenPricingReference();
+    && !draftFileContents.listIsOwed() && !untakenPricingReference() && !filesWaiting.here().length;
 }
 
 function keptQuoteIsOnDashboard() {
@@ -9777,7 +10013,7 @@ function uploadPricesDiffer() {
 }
 
 function uploadHasWorkToClear() {
-  return state.images.length > 0 || Boolean(String(elements.knownDetails?.value || "").trim())
+  return state.images.length > 0 || filesWaiting.here().length > 0 || Boolean(String(elements.knownDetails?.value || "").trim())
     || pendingPricingReferenceSelectionChanged() || uploadPricesDiffer();
 }
 
@@ -9787,6 +10023,8 @@ function resetImagesDraft() {
   if (appIsBusy()) return;
   const hadKnownDetails = Boolean(String(elements.knownDetails?.value || "").trim()), pricesDiffer = uploadPricesDiffer();
   state.images = [];
+  const waiting = filesWaiting.here();
+  filesWaiting.drop((file) => waiting.includes(file));
   if (elements.imageInput) elements.imageInput.value = "";
   setImageUploadStatus("");
   renderMessages([], "", { source: "file" });
@@ -9872,6 +10110,7 @@ function resetCurrentQuoteDraftState() {
   state.pricingReferenceId = "";
   state.pricingReferenceSource = "";
   state.images = [];
+  filesWaiting.drop((file) => !file.sessionId);
   setImageUploadStatus("");
   state.headerLogo = null;
   state.feedbackContextRequestId += 1;
@@ -20422,6 +20661,7 @@ function requireQuoteDraftReopen(unanswered = "") {
     else forgetRecoveryAcknowledgedDraft();
   }
   state.pricingDraftVersion = false;
+  draftFileContents.onStanding();
   saveSessionState();
 }
 
@@ -22292,7 +22532,8 @@ async function saveCurrentQuoteSession(options = {}) {
       && validQuoteDraftVersion(session.draft_version) && validPricingLedgerReceipt(session.pricing_ledger)
       && unchangedDraftLedgerMatches(session, expectedVersion));
     if (!validAcknowledgement) {
-      draftFileContents.noteRefusedSave();
+      const { limit_message: limit, quote_too_long: tooLong } = quoteSessionSaveFailureFrom(result);
+      draftFileContents.noteRefusedSave(limit && !tooLong ? payload.draft_files : null);
       return refuseQuoteSessionSave(result, "/api/quote-sessions", options.saveFailure);
     }
     state.quoteSessionLoadError = "";
@@ -22310,7 +22551,7 @@ async function saveCurrentQuoteSession(options = {}) {
     state.pricingDraftVersion = session.draft_version;
     if (payloadDraftKey) rememberConfirmedQuoteSessionDraft(savedSessionId, payloadDraftKey);
     // Only a list this save sent is confirmed by its answer: one held back, or changed since, is still owed.
-    if (Array.isArray(payload.draft_files)) draftFileContents.noteServerFiles(savedSessionId, payload.draft_files);
+    if (Array.isArray(payload.draft_files)) draftFileContents.noteServerFiles(savedSessionId, payload.draft_files, { saved: true });
     refusedQuoteSave.noteFiles();
     // A save without the draft leaves the server's draft as it was, so an acknowledged draft stays acknowledged.
     if (payloadDraftKey) rememberSavedDraftAsAcknowledged(savedSessionId, session.draft_version, payloadDraftKey, payloadFingerprint);
@@ -22828,7 +23069,7 @@ function sayEntryNotKept() {
 function clearedCopyStaysCleared() {
   try {
     return window.localStorage.getItem(tabRecordKey(QUOTE_SESSION_STORAGE_KEY)) === null
-      && !entryNotKept && !recoveryWorkIsOpen() && !basisChatReplyWaits(state.basisChat, state.activeJob) && !logout.quoteIsUnsent();
+      && !entryNotKept && !recoveryWorkIsOpen() && !basisChatReplyWaits(state.basisChat, state.activeJob) && !filesWaiting.here().length && !logout.quoteIsUnsent();
   } catch {
     return false;
   }
@@ -24005,7 +24246,7 @@ async function readReferencesToOpenQuote() {
 
 // A tab closed before its last change to a quote was saved left the change in its browser copy: this tab takes the newest copy
 // that isWanted(record, tabId) over, so the change is saved, or said if the quote changed since (#209). A copy whose work did
-// reach the server goes.
+// reach the server goes, unless a file was not added there.
 // onlyIfSure: a copy whose tab may still be open stays where it is.
 async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
   let copies = [];
@@ -24019,7 +24260,7 @@ async function openClosedTabCopy(isWanted, { onlyIfSure = false } = {}) {
   try {
     for (const copy of copies) {
       if (!await browserTabRecovery.claimClosed(copy.tabId, { onlyIfSure })) continue;
-      if (await askAboutOtherTabCopy(copy) === "saved") removeOtherTabCopy(copy.tabId);
+      if (!recoveryCopyMissesFile(copy.record) && await askAboutOtherTabCopy(copy) === "saved") removeOtherTabCopy(copy.tabId);
       else if (browserTabRecovery.takeOver(copy.tabId)) {
         loadsAgain = true;
         break;
@@ -24052,7 +24293,8 @@ async function modifyDashboardQuote(sessionId, options = {}) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   const isResume = options.resume === true;
   if (!safeSessionId || (!isResume && appIsBusy()) || state.quoteSessionRestoreBusy) return false;
-  const isUnsavedCopy = (record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId && savedQuoteCopyIsUnsaved(record, tabId);
+  const isUnsavedCopy = (record, tabId) => safeQuoteSessionId(record.quoteSessionId || "") === safeSessionId
+    && (savedQuoteCopyIsUnsaved(record, tabId) || (isOpenSavedQuoteCopy(record) && recoveryCopyMissesFile(record)));
   if (!isResume && state.activeAppView === "dashboard" && await openClosedTabCopy(isUnsavedCopy)) return true;
   const operation = isResume ? normalizeDashboardOperation(options.operation || state.dashboardOperation || {}) : saveDashboardOperation({ type: "modify", sourceSessionId: safeSessionId });
   if (!operation) return false;
@@ -27923,6 +28165,7 @@ function setSidePanel(panelName, options = {}) {
     renderMatchSummary({ pricing_matches: [] });
   }
   elements.sideWorkspace.setAttribute("aria-hidden", "false");
+  if (nextPanel === "images") uploadCards.mark();
   updateSidePanelNav();
   saveSessionState();
   if (nextPanel !== previousPanel) resetQuoteFlowScroll();
@@ -29670,7 +29913,10 @@ function wireEvents() {
   elements.fileList.addEventListener("click", (event) => {
     const button = event.target.closest("[data-remove-image]");
     if (!button) return;
-    removeImageAt(Number(button.dataset.removeImage));
+    const index = Number(button.dataset.removeImage);
+    const waiting = filesWaiting.here()[index - state.images.length];
+    if (waiting) filesWaiting.remove(waiting);
+    else removeImageAt(index);
   });
 
   document.querySelectorAll("button[data-side-panel]").forEach((button) => {
@@ -30294,6 +30540,7 @@ const QT_RULES = Object.freeze({
   quantityDigits: 3, // MIN_QUANTITY_DIGITS
   quantityDigitEm: 0.55, // QUANTITY_DIGIT_EM
   cellPaddingPt: 6, // CELL_TEXT_PADDING_POINTS
+  smallestPrintPt: 6, // SMALLEST_UNIT_WORD_PT (scripts/generate_quote.py)
   // The part of the letter size that a print leaves free in a heading's column, measured in Excel's prints at five fonts
   // and sizes.
   headingInsetEm: Object.freeze({ left: 0.36, center: 0.243, right: 0.36 }),
@@ -30409,24 +30656,66 @@ function qtVisibleWidth(t, first, span) { // _visible_width_units
   t.grid.columns.slice(first - 1, first - 1 + span).forEach((column) => { if (!column.hidden) total += column.width; });
   return total;
 }
-const QT_BOLD_WIDTHS = Object.freeze({ // TEXT_WIDTHS, bold: from the space to "~", in 2048ths of the text size
-  Calibri: [
-    463, 667, 898, 1020, 1038, 1493, 1443, 478, 638, 638, 1020, 1020, 528, 627, 547, 880, 1038, 1038, 1038, 1038, 1038,
-    1038, 1038, 1038, 1038, 1038, 565, 565, 1020, 1020, 1020, 949, 1840, 1241, 1148, 1084, 1291, 999, 940, 1305, 1292,
-    546, 678, 1120, 866, 1790, 1349, 1385, 1090, 1405, 1153, 968, 1014, 1337, 1211, 1856, 1128, 1064, 979, 665, 880,
-    665, 1020, 1020, 615, 1011, 1099, 857, 1099, 1031, 648, 971, 1099, 503, 523, 983, 503, 1666, 1099, 1101, 1099, 1099,
-    728, 817, 710, 1099, 969, 1526, 941, 970, 814, 704, 973, 704, 1020,
-  ],
-  Arial: [
-    569, 682, 971, 1139, 1139, 1821, 1479, 487, 682, 682, 797, 1196, 569, 682, 569, 569, 1139, 1139, 1139, 1139, 1139,
-    1139, 1139, 1139, 1139, 1139, 682, 682, 1196, 1196, 1196, 1251, 1997, 1479, 1479, 1479, 1479, 1366, 1251, 1593,
-    1479, 569, 1139, 1479, 1251, 1706, 1479, 1593, 1366, 1593, 1479, 1366, 1251, 1479, 1366, 1933, 1366, 1366, 1251,
-    682, 569, 682, 1196, 1139, 682, 1139, 1251, 1139, 1251, 1139, 682, 1251, 1251, 569, 569, 1139, 569, 1821, 1251,
-    1251, 1251, 1251, 797, 1139, 682, 1251, 1139, 1593, 1139, 1139, 1024, 797, 573, 797, 1196,
-  ],
+const QT_LETTER_WIDTHS = Object.freeze({ // TEXT_WIDTHS, regular and bold: from the space to "~", in 2048ths of the text size
+  Calibri: [[
+    463, 667, 821, 1020, 1038, 1464, 1397, 452, 621, 621, 1020, 1020, 511, 627, 517, 791, 1038, 1038, 1038, 1038,
+    1038, 1038, 1038, 1038, 1038, 1038, 548, 548, 1020, 1020, 1020, 949, 1831, 1185, 1114, 1092, 1260, 1000, 941,
+    1292, 1276, 516, 653, 1064, 861, 1751, 1322, 1356, 1058, 1378, 1112, 941, 998, 1314, 1162, 1822, 1063, 998, 959,
+    628, 791, 628, 1020, 1020, 596, 981, 1076, 866, 1076, 1019, 625, 964, 1076, 470, 490, 931, 470, 1636, 1076,
+    1080, 1076, 1076, 714, 801, 686, 1076, 925, 1464, 887, 927, 809, 644, 943, 644, 1020,
+  ], [
+    463, 667, 898, 1020, 1038, 1493, 1443, 478, 638, 638, 1020, 1020, 528, 627, 547, 880, 1038, 1038, 1038, 1038,
+    1038, 1038, 1038, 1038, 1038, 1038, 565, 565, 1020, 1020, 1020, 949, 1840, 1241, 1148, 1084, 1291, 999, 940,
+    1305, 1292, 546, 678, 1120, 866, 1790, 1349, 1385, 1090, 1405, 1153, 968, 1014, 1337, 1211, 1856, 1128, 1064,
+    979, 665, 880, 665, 1020, 1020, 615, 1011, 1099, 857, 1099, 1031, 648, 971, 1099, 503, 523, 983, 503, 1666,
+    1099, 1101, 1099, 1099, 728, 817, 710, 1099, 969, 1526, 941, 970, 814, 704, 973, 704, 1020,
+  ]],
+  Arial: [[
+    569, 569, 727, 1139, 1139, 1821, 1366, 391, 682, 682, 797, 1196, 569, 682, 569, 569, 1139, 1139, 1139, 1139,
+    1139, 1139, 1139, 1139, 1139, 1139, 569, 569, 1196, 1196, 1196, 1139, 2079, 1366, 1366, 1479, 1479, 1366, 1251,
+    1593, 1479, 569, 1024, 1366, 1139, 1706, 1479, 1593, 1366, 1593, 1479, 1366, 1251, 1479, 1366, 1933, 1366, 1366,
+    1251, 569, 569, 569, 961, 1139, 682, 1139, 1139, 1024, 1139, 1139, 569, 1139, 1139, 455, 455, 1024, 455, 1706,
+    1139, 1139, 1139, 1139, 682, 1024, 569, 1139, 1024, 1479, 1024, 1024, 1024, 684, 532, 684, 1196,
+  ], [
+    569, 682, 971, 1139, 1139, 1821, 1479, 487, 682, 682, 797, 1196, 569, 682, 569, 569, 1139, 1139, 1139, 1139,
+    1139, 1139, 1139, 1139, 1139, 1139, 682, 682, 1196, 1196, 1196, 1251, 1997, 1479, 1479, 1479, 1479, 1366, 1251,
+    1593, 1479, 569, 1139, 1479, 1251, 1706, 1479, 1593, 1366, 1593, 1479, 1366, 1251, 1479, 1366, 1933, 1366, 1366,
+    1251, 682, 569, 682, 1196, 1139, 682, 1139, 1251, 1139, 1251, 1139, 682, 1251, 1251, 569, 569, 1139, 569, 1821,
+    1251, 1251, 1251, 1251, 797, 1139, 682, 1251, 1139, 1593, 1139, 1139, 1024, 797, 573, 797, 1196,
+  ]],
 });
-const QT_MORE_BOLD_WIDTHS = Object.freeze({ // MORE_TEXT_WIDTHS, bold
-  Calibri: {
+const QT_MORE_LETTER_WIDTHS = Object.freeze({ // MORE_TEXT_WIDTHS, regular and bold
+  Calibri: [{
+    0x00a1: "29b3fc40e3fc40e3fc3fc3246ad3384193fc27340e3272b63fc2b02ad2564664b02052751f836141951755f5673b54a14a14a14a1"
+      + "4a14a161b4443e83e83e83e82042042042044ff52a54c54c54c54c54c3fc54f5225225225223e64224383d53d53d53d53d53d562f"
+      + "3623fb3fb3fb3fb1d61d61d61d64344344384384384384383fc43c43443443443439f43439f",
+    0x0110: "4ff46a",
+    0x0131: "1d6",
+    0x0141: "3701fb",
+    0x0152: "6ef6cc",
+    0x0391: "4a145a3534843e83bf4fc54c2044284956d752a3ef54c4fc4220003ab3e63e66134276005502043e648a3a544c23245548a440392"
+      + "4303a52c844c4412323a33b446639730243846c4123494413194555363695a9592",
+    0x0400: "3e83e84ff3704613ad20420428d6fa7034f24585224384f54a144d45a3705273e86683ca5225224584e36d74fc54c4f94224443e6"
+      + "43859442751c4726f271e4eb6184404627084713d54433d52c44773fb5833624534533b641556944743842a43436231939f4fe377"
+      + "4553c05d45fe44a5543c238b5c63cb3fb3fb4532c438d3211d61d61ea6026284433b645339f433",
+    0x0490: "3762d5",
+    0x05d0: "44b3f32f338f48f1da25349d46e1da3903ce3784ae4a51da2eb48b43142745437a3e244b39058c4d7",
+    0x060c: "266",
+    0x061b: "266",
+    0x061f: "3ca",
+    0x0621: "30127617937a18555b1856692c66696694ca4ca4ca34734735835872b72b84684661c61c4b54b572072055b55b55b05f6c84f9556"
+      + "45f36e45b52437a55b55b",
+    0x0660: "410410410410410410410410410410",
+    0x2010: "27300040e3fc73e73e3293fc1ff1ff1ff1ff3593593593583fc3fc3fc000205000586",
+    0x2032: "1c4334",
+    0x2039: "2b62b6",
+    0x20ac: "40e",
+    0x2122: "5a4",
+    0x2212: "3fc",
+    0x2248: "3fc",
+    0x2260: "3fc",
+    0x2264: "3fc3fc",
+  }, {
     0x00a1: "29b3fc40e3fc40e3fc3fc3516ad35444f3fc27340e31f2bd3fc2b42b02684824c822426d20537b44f54358759d3b54d94d94d94d9"
       + "4d94d963443c3e73e73e73e722222222222251d5455695695695695693fc5725395395395394284424703f33f33f33f33f33f3633"
       + "3594074074074071f71f71f71f744b44b44d44d44d44d44d3fc45a44b44b44b44b3ca44b3ca",
@@ -30456,8 +30745,38 @@ const QT_MORE_BOLD_WIDTHS = Object.freeze({ // MORE_TEXT_WIDTHS, bold
     0x2248: "3fc",
     0x2260: "3fc",
     0x2264: "3fc3fc",
-  },
-  Arial: {
+  }],
+  Arial: [{
+    0x00a1: "2aa4734734734732144732aa5e52f64734ac2aa5e546b3334642aa2aa2aa49c44c2aa2aa2aa2ec4736ac6ac6ac4e3556556556556"
+      + "5565568005c75565565565562392392392395c75c76396396396396394ac6395c75c75c75c75565564e347347347347347347371d"
+      + "4004734734734732392392392394734734734734734734734644e3473473473473400473400",
+    0x0110: "5c7473",
+    0x0131: "239",
+    0x0141: "4731c7",
+    0x0152: "80078d",
+    0x0391: "5565564685585564e35c76392395565586aa5c75336395c75560004f24e35566625566af5fb2395564a03914731c74604a049a400"
+      + "4743913874734731c740040049c40039547358548d3db4f03294605304335b463f",
+    0x0400: "5565576eb4555c05562392394008758156d54a95c05155c055654055645556b5567634d55c05c04a95406aa5c76395c05565c74e3"
+      + "5156155565eb5557557806557155405c08155c74734954402eb4ab47355a3ab4784783804ab58046b4734554734003aa400695400"
+      + "49542b66b6955005c042b4156004554734734732eb4154001c72391c774068047338047840046b",
+    0x0490: "3e934a",
+    0x05d0: "4814563314114d11f930f4ca4b81f94133b03b44ca4cf1f92d249843c48845f3b13d446641358e524",
+    0x060c: "28d",
+    0x061b: "28d",
+    0x061f: "2da",
+    0x0621: "34d1a81a83751a851b1a85b52425b55b54814814812b32b33e93e96926928c98c94a74a745a45a67f67f51b51b51b1a864f4a74cf"
+      + "40d2b443524237551b51b",
+    0x0660: "435435435435435435435435435435",
+    0x2010: "00000047347380080034e46b1c71c71c71c72aa2aa2aa2aa4734732cd000000000800",
+    0x2032: "1802d5",
+    0x2039: "2aa2aa",
+    0x20ac: "473",
+    0x2122: "800",
+    0x2212: "4ac",
+    0x2248: "464",
+    0x2260: "464",
+    0x2264: "464464",
+  }, {
     0x00a1: "2aa47347347347323d4732aa5e52f64734ac2aa5e546b3334642aa2aa2aa49c4732aa2aa2aa2ec4736ac6ac6ac4e35c75c75c75c7"
       + "5c75c78005c75565565565562392392392395c75c76396396396396394ac6395c75c75c75c75565564e347347347347347347371d"
       + "4734734734734732392392392394e34e34e34e34e34e34e34644e34e34e34e34e34734e3473",
@@ -30487,9 +30806,21 @@ const QT_MORE_BOLD_WIDTHS = Object.freeze({ // MORE_TEXT_WIDTHS, bold
     0x2248: "464",
     0x2260: "464",
     0x2264: "464464",
-  },
+  }],
 });
-const QT_BORROWED_WIDTHS = Object.freeze({ // BORROWED_TEXT_WIDTHS, bold
+const QT_BORROWED_LETTER_WIDTHS = Object.freeze([{ // BORROWED_TEXT_WIDTHS, regular and bold
+  0x0e01: "4c34e753d4ec4ec5623f04734f65045816e56a84f84f84736796fa6d34ec4ec4ae5ba4524e550a50a50e50e5aa5964f84cb4a236f"
+    + "4894ee4f83e14ec5f44dd55c5b84c34c343b3960003e13e10000000000000000000000000000000004b62a84bc3f03894173e13fe"
+    + "0000000000000000000000004d14d150e57b5815dd5dd52b6316315b858d885",
+  0x0903: "0016906908a44884885a37a37496014904904904908a48a48a48a46e86c44fd5236c05696545fd6206534ba56f5b95215ee4e5519"
+    + "4fb5124dc4dc4d17284fc5bc5634fa3e93e95b770b70b4b46424da5c34d10002140004b8214214214000000000000000000000000"
+    + "21421421421400021e2148870000000000000000000006e86c44fd5fd5b95217285047496010000003755124263b04614324b44e2"
+    + "4e75404a3487",
+  0x0b83: "60100092fa9786c6968f4bec0000000006da6da788000770770fff71500000000088167800079a00093e6cf000000000d7f6f2000"
+    + "00000066da0b6ce0000000007ad8305aa7358048a27a583f9dbadca94cfe0000000000005ad21600000100100000000071d5d69c6"
+    + "000fffffffff00000000078a0000000000000000008a20000000000000000000000000000000000000000004777158e082f7e6927"
+    + "9186da98e93e",
+}, {
   0x0e01: "5715985be5805805db45a4f05605f462b7937a85935934d56be80e8395805805715d34c756f5735735d75d766866859355e552433"
     + "57152559343f5815aa5255ae6935105104813cf00043f43f00000000000000000000000000000000057d2be50c3d93d943143f458"
     + "0000000000000000000000004f250e5ba6375a863d63d5737ba6316cb63d85a",
@@ -30501,18 +30832,19 @@ const QT_BORROWED_WIDTHS = Object.freeze({ // BORROWED_TEXT_WIDTHS, bold
     + "000000704abb75e0000000007fe8876127ac8a392e7ea8f7a43b71b84dac00000000000061c266000001001000000000799619a13"
     + "000fffffffff00000000081e00000000000000000092e0000000000000000000000000000000000000000004c175493f88d885959"
     + "9637139db9a2",
-});
+}]);
 function qtPackedWidth(runs, code) { // one letter of such a table: three hex digits each, 000 for none
   const start = Object.keys(runs).map(Number).filter((first) => first <= code).pop();
   return start === undefined ? 0 : parseInt(runs[start].slice((code - start) * 3, (code - start) * 3 + 3), 16) || 0;
 }
-function qtBoldTextEm(text, font) { // text_em, for the bold headings
+function qtTextEm(text, font, bold) { // text_em, for each letter of a text
+  const half = bold ? 1 : 0;
   return Array.from(text).reduce((total, character) => {
     if (/[\p{Mn}\p{Me}]/u.test(character)) return total;
     const letter = character === "\u00a0" ? " " : character.normalize("NFD")[0];
-    const code = letter.codePointAt(0);
-    return total + (QT_BOLD_WIDTHS[font][code - 32] || qtPackedWidth(QT_MORE_BOLD_WIDTHS[font], code)
-      || qtPackedWidth(QT_BORROWED_WIDTHS, code) || 2048) / 2048;
+    const own = (code) => QT_LETTER_WIDTHS[font][half][code - 32] || qtPackedWidth(QT_MORE_LETTER_WIDTHS[font][half], code)
+      || qtPackedWidth(QT_BORROWED_LETTER_WIDTHS[half], code);
+    return total + (own(character.codePointAt(0)) || own(letter.codePointAt(0)) || 2048) / 2048;
   }, 0);
 }
 function qtPrintScale(t) { // print_scale
@@ -30758,24 +31090,85 @@ class QuoteTemplateDraft {
     column.align = align;
   }
 
-  // The item table's headings that the print cuts: wider than their column and the empty cells beside it that their
-  // alignment lets them run into. Nothing here stops a save.
+  // Font, size and boldness a block's own text prints in.
+  typeOf(block) {
+    const { theme } = this.t;
+    return { font: block.style?.font || theme.font, size: block.style?.size_pt || theme.size_pt, bold: Boolean(block.style?.bold) };
+  }
+
+  // Points a text has in page columns first to last: their own and the empty ones beside them, up to the `filled` ones,
+  // that its alignment lets it run into.
+  textRoom(first, last, align, filled) {
+    const { theme, grid } = this.t;
+    // The digit's exact width, not qtUnitPoints: that is the narrowest any display gives, and names texts that fit.
+    const unit = QT_RULES.digitEm[theme.font] * theme.size_pt;
+    const room = (from, to) => (from > to ? 0 : qtVisibleWidth(this.t, from, to - from + 1) * unit);
+    const left = room(Math.max(0, ...filled.filter((col) => col < first)) + 1, first - 1);
+    const right = room(last + 1, Math.min(grid.columns.length + 1, ...filled.filter((col) => col > last)) - 1);
+    const beside = { left: right, right: left }[align] ?? 2 * Math.min(left, right);
+    return room(first, last) + beside - QT_RULES.headingInsetEm[align] * theme.size_pt;
+  }
+
+  // The item table's headings that the print cuts: wider than their column and the empty cells beside it.
   cutHeadings() {
     const table = this.firstOfType("item_table");
     if (!table) return [];
-    const { theme, grid } = this.t;
+    const { font, size } = this.typeOf(table);
     const headings = table.columns.filter((column) => column.label);
-    // The digit's exact width, not qtUnitPoints: that is the narrowest any display gives, and names headings that fit.
-    const unit = QT_RULES.digitEm[theme.font] * theme.size_pt;
-    const room = (first, last) => (first > last ? 0 : qtVisibleWidth(this.t, first, last - first + 1) * unit);
-    return headings.filter((column) => {
-      const others = headings.map((other) => other.col);
-      const left = room(Math.max(0, ...others.filter((col) => col < column.col)) + 1, column.col - 1);
-      const right = room(column.col + 1, Math.min(grid.columns.length + 1, ...others.filter((col) => col > column.col)) - 1);
-      const beside = { left: right, right: left }[column.align] ?? 2 * Math.min(left, right);
-      const width = qtBoldTextEm(column.label, table.style?.font || theme.font) * (table.style?.size_pt || theme.size_pt);
-      return width > room(column.col, column.col) + beside - QT_RULES.headingInsetEm[column.align] * theme.size_pt;
-    });
+    const filled = headings.map((column) => column.col);
+    return headings.filter((column) => qtTextEm(column.label, font, true) * size > this.textRoom(column.col, column.col, column.align, filled));
+  }
+
+  // The first line of free text in the top section that the print cuts. Across several columns it ends with its block; in
+  // one column it runs on over the empty ones beside it.
+  cutFreeText() {
+    const header = this.t.blocks.filter((block) => this.isHeader(block));
+    return header.filter((block) => block.type === "free_text").flatMap((block) => {
+      const { font, size, bold } = this.typeOf(block);
+      const last = block.col + block.span - 1;
+      const first = this.printingCol(block);
+      const texts = [...(block.heading ? [[block.heading, true]] : []), ...block.lines.map((line) => [line, bold])].slice(0, block.rows);
+      return texts.filter(([text, heavy], offset) => {
+        const row = block.row + offset;
+        const beside = header.filter((other) => other !== block && other.row <= row && row < other.row + other.rows);
+        const filled = first < last ? qtRange(1, this.t.grid.columns.length) : beside.flatMap((other) => qtRange(other.col, other.col + other.span - 1));
+        return first && qtTextEm(text, font, heavy) * size > this.textRoom(first, last, block.style?.align || "left", filled);
+      }).map(([text]) => text);
+    })[0] || "";
+  }
+
+  // The first of a block's page columns that prints, or 0 when none does.
+  printingCol(block) { return qtRange(block.col, block.col + block.span - 1).find((col) => !this.t.grid.columns[col - 1]?.hidden) || 0; }
+
+  // Whether a number that gets smaller to fit these page columns would print too small to read. Measured as the Excel is made.
+  printsTooSmall(words, first, span, { font, bold }) {
+    const room = qtVisibleWidth(this.t, first, span) * qtUnitPoints(this.t.theme) - QT_RULES.cellPaddingPt;
+    return room < qtTextEm(words, font, bold) * QT_RULES.smallestPrintPt;
+  }
+
+  // What the print would cut or make too small to read, in words for the admin: the first of each kind. Nothing here stops a save.
+  printNotes() {
+    const notes = [];
+    const heading = this.cutHeadings()[0];
+    if (heading) notes.push(`The heading "${heading.label}" is wider than its column and will be cut in print. Shorten it or widen column ${qtLetter(heading.col)}.`);
+    const totals = this.firstOfType("totals");
+    const amount = this.firstOfType("item_table")?.columns.find((column) => column.key === "amount");
+    // The amount prints in its first page column only.
+    if (totals && amount && !this.t.grid.columns[amount.col - 1].hidden
+      && this.printsTooSmall("1,000,000.00", amount.col, 1, { ...this.typeOf(totals), bold: true })) {
+      notes.push(`A total over a million would print smaller than ${QT_RULES.smallestPrintPt} points in the ${amount.label || QT_COLUMN_KINDS.amount} column. Widen column ${qtLetter(amount.col)}.`);
+    }
+    const dated = this.t.blocks.find((block) => block.type === "quote_details" && block.fields.includes("quote_date"));
+    const dateCol = dated ? this.printingCol(dated) : 0;
+    // The widest date of the year.
+    if (dateCol && this.printsTooSmall("26 September 2026", dated.col, dated.span, this.typeOf(dated))) {
+      notes.push(`The quote date would print smaller than ${QT_RULES.smallestPrintPt} points in its block. Let it span more columns or widen column ${qtLetter(dateCol)}.`);
+    }
+    const text = Array.from(this.cutFreeText());
+    if (text.length) {
+      notes.push(`The free text "${text.slice(0, 40).join("")}${text.length > 40 ? "..." : ""}" is wider than its block and will be cut in print. Let the block span more columns or widen one of them.`);
+    }
+    return notes;
   }
 
   // Everything the reader would refuse, as [{ key, text }]: key names the block to fix (null for the page).
@@ -31084,6 +31477,7 @@ class QuoteTemplatesSettings {
     if (window.ResizeObserver && this.el("qtStage")) {
       const observer = new ResizeObserver(() => this.applyZoom());
       observer.observe(this.el("qtStage"));
+      observer.observe(this.el("qtSide"));
       if (this.el("pricingReferenceEditorBody")) observer.observe(this.el("pricingReferenceEditorBody"));
     }
     document.addEventListener("click", (event) => {
@@ -31468,14 +31862,16 @@ class QuoteTemplatesSettings {
     if (!template) return;
     this.renderList();
     const url = `${QT_API}/default`;
-    const { ok, data } = ownAnswer(url, await this.api.post(url, { template_id: id }), (answer) => answer.status === "saved" && answer.default_template_id === id);
-    if (!ok) {
-      this.setBanner(this.el("qtListStatus"), "Not changed.", this.failureText(data));
-      this.focusRow(id);
-      return;
-    }
-    await this.loadList();
-    this.setBanner(this.el("qtListStatus"), "Default changed.", `"${template.name}" is now the workspace default. Pricing references without their own template use it.`);
+    const { ok, status, data, unread } = ownAnswer(url, await this.api.post(url, { template_id: id }), (answer) => answer.status === "saved" && answer.default_template_id === id);
+    // No answer from the app, or its own failure part way: the list says whether it was changed (#306).
+    const inDoubt = !ok && !data?.page_unloading && (unread || status >= 500);
+    if (ok || inDoubt) await this.loadList();
+    const read = this.list.status === "ready";
+    const say = (title, text) => this.setBanner(this.el("qtListStatus"), title, text);
+    if (ok || (inDoubt && read && this.list.defaultId === id)) {
+      say("Default changed.", `"${template.name}" is now the workspace default. Pricing references without their own template use it.`);
+    } else if (inDoubt && !read) say("May have been saved.", this.failureWith("The list could not be read to check.", data));
+    else say("Not changed.", this.failureText(data));
     this.focusRow(id);
   }
 
@@ -31944,22 +32340,37 @@ class QuoteTemplatesSettings {
     return this.zoom;
   }
 
-  // The page area takes the height left in the Settings window below its top, so both of its scroll bars stay
-  // in view while the page scrolls inside it.
+  // The page's box ends where the menu beside it ends, or where the Settings window ends when that is further down. A longer
+  // menu moves its end down; a shorter one leaves it, so a low block stays in place when clicked.
   fitStage() {
     const stage = this.el("qtStage");
     const body = this.el("pricingReferenceEditorBody");
     if (!stage || !body || !body.clientHeight) return;
+    const box = stage.parentElement;
     const space = (node, ...names) => names.reduce((sum, name) => sum + (parseFloat(getComputedStyle(node)[name]) || 0), 0);
-    const below = space(stage.parentElement, "paddingBottom", "borderBottomWidth") + space(body, "paddingBottom");
+    const end = space(box, "paddingBottom", "borderBottomWidth");
     const top = stage.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientTop + body.scrollTop;
-    const height = `${Math.max(QT_STAGE_MIN_PX, Math.floor(body.clientHeight - top - below))}px`;
-    if (stage.style.maxHeight !== height) stage.style.maxHeight = height;
+    const left = Math.max(QT_STAGE_MIN_PX, Math.floor(body.clientHeight - top - end - space(body, "paddingBottom")));
+    const least = this.menuHeight(box) - (stage.getBoundingClientRect().top - box.getBoundingClientRect().top) - end;
+    const height = { minHeight: least > 0 ? `${least}px` : "", maxHeight: `${Math.max(left, least)}px` };
+    const scrolled = stage.scrollTop;
+    Object.entries(height).forEach(([name, value]) => { if (stage.style[name] !== value) stage.style[name] = value; });
+    // A page scrolled to its end moves down in an area that grows; the window scrolls as far, so it stays under the pointer.
+    body.scrollTop += scrolled - stage.scrollTop;
+  }
+
+  // Tallest the menu beside the page's box has been since this template was opened at this window size; 0 when it stands below.
+  menuHeight(box) {
+    const side = this.el("qtSide");
+    if (side.offsetLeft < box.offsetLeft + box.offsetWidth) return 0;
+    const size = `${window.innerWidth} ${window.innerHeight}`;
+    const before = this.editor.menu?.size === size ? this.editor.menu.height : 0;
+    this.editor.menu = { size, height: Math.max(before, side.getBoundingClientRect().height) };
+    return this.editor.menu.height;
   }
 
   applyZoom() {
     if (!this.editor) return;
-    this.fitStage();
     const zoom = this.currentZoom();
     const wrap = this.el("qtPaperWrap");
     if (wrap.style.zoom !== String(zoom)) {
@@ -31969,6 +32380,28 @@ class QuoteTemplatesSettings {
     this.el("qtZoomValue").textContent = `${Math.round(zoom * 100)}%`;
     this.el("qtZoomFit").hidden = Math.abs(zoom - this.fitZoom()) < 0.005;
     this.el("qtPanNote").hidden = zoom <= this.fitZoom() + 0.005;
+    this.fitStage(); // after the line above the page, which may have got shorter or longer
+    this.placeLabels();
+  }
+
+  // The name label of a selected block, and of one with a problem, stands above its block. Where it would cover another
+  // block there it goes below, else inside its own block. The grey sentence at the end of the top section gives way too.
+  placeLabels() {
+    const blocks = [...document.querySelectorAll("#qtPaperWrap .qt-block")].map((node) => ({ node, box: node.getBoundingClientRect() }));
+    const covers = (box, own) => blocks.some(({ node, box: other }) => node !== own && box.left < other.right - 0.5 && other.left < box.right - 0.5
+      && box.top < other.bottom - 0.5 && other.top < box.bottom - 0.5);
+    blocks.filter(({ node }) => ["is-selected", "has-problem"].some((name) => node.classList.contains(name))).forEach(({ node, box }) => {
+      const label = node.querySelector(".qt-tag");
+      label.classList.remove("is-below", "is-inside");
+      const above = label.getBoundingClientRect();
+      const top = box.bottom + box.top - above.bottom; // as far below the block as it stands above it
+      if (!covers(above, node)) return;
+      label.classList.add(covers({ left: above.left, right: above.right, top, bottom: top + above.height }, node) ? "is-inside" : "is-below");
+    });
+    const sentence = document.querySelector("#qtPaperWrap .qt-header-end span");
+    if (!sentence) return;
+    sentence.hidden = false;
+    sentence.hidden = covers(sentence.getBoundingClientRect(), null);
   }
 
   stepZoom(delta) {
@@ -32436,9 +32869,7 @@ class QuoteTemplatesSettings {
 
   footerText() {
     if (this.discardAsked()) return QT_DISCARD_NOTE;
-    const cut = this.editor.draft.cutHeadings()[0];
-    const heading = cut ? `The heading "${cut.label}" is wider than its column and will be cut in print. Shorten it or widen column ${qtLetter(cut.col)}.` : "";
-    return [heading, this.isDirty() ? "Unsaved changes" : ""].filter(Boolean).join(" ");
+    return [...this.editor.draft.printNotes(), ...(this.isDirty() ? ["Unsaved changes"] : [])].join(" ");
   }
 
   renderAll() {

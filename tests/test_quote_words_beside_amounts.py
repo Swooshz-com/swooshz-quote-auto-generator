@@ -5,6 +5,7 @@ the amount beside it hides the end. All data is made up; cells are read back fro
 import copy
 import hashlib
 import json
+import unicodedata
 import unittest
 
 from tests.quote_template_support import in_calibri_13, standard_in_calibri_13
@@ -28,6 +29,8 @@ OTHER_LETTERS = {
 }
 CHINESE = "\u4e3b\u80cc\u666f\u5899\u91c7\u7528\u6728\u7ed3\u6784\u6846\u67b6\u548c\u767d\u8272\u54d1\u5149\u9970\u9762"
 OTHER_LETTERS |= {f"{name} with Chinese": f"{OTHER_LETTERS[name][:40]} {CHINESE[:5]}" for name in ("Russian", "Greek", "Thai")}
+# "Television fitting and light garland, flag, garden, sofa" in Tamil, whose vowels o and oo (U+0BCA, U+0BCB) print as two signs.
+TAMIL = "\u0ba4\u0bca\u0bb2\u0bc8\u0b95\u0bcd\u0b95\u0bbe\u0b9f\u0bcd\u0b9a\u0bbf \u0baa\u0bca\u0bb0\u0bc1\u0ba4\u0bcd\u0ba4\u0bc1\u0ba4\u0bb2\u0bcd \u0bae\u0bb1\u0bcd\u0bb1\u0bc1\u0bae\u0bcd \u0b92\u0bb3\u0bbf \u0ba4\u0bcb\u0bb0\u0ba3\u0bae\u0bcd \u0baa\u0bcb\u0b9f\u0bc1\u0ba4\u0bb2\u0bcd \u0b95\u0bca\u0b9f\u0bbf \u0ba4\u0bcb\u0b9f\u0bcd\u0b9f\u0bae\u0bcd \u0b9a\u0bcb\u0baa\u0bbe"
 # Points a text of 13 pt took in Excel's own print (Calibri, and Tahoma or Nirmala UI where Calibri has no such letters).
 EXCEL_PRINTED = {
     "\u0413\u043b\u0430\u0432\u043d\u0430\u044f \u0441\u0442\u0435\u043d\u0430 \u0441 \u043a\u0430\u0440\u043a\u0430\u0441\u043e\u043c": 141.6,
@@ -37,6 +40,11 @@ EXCEL_PRINTED = {
     "\u0bae\u0bc1\u0ba4\u0ba9\u0bcd\u0bae\u0bc8\u0b9a\u0bcd \u0b9a\u0bc1\u0bb5\u0bb0\u0bcd \u0bae\u0bb0\u0b9a\u0bcd\u0b9a\u0b9f\u0bcd\u0b9f\u0b95\u0bae\u0bcd": 210.5,
     "\u092e\u0941\u0916\u094d\u092f \u0926\u0940\u0935\u093e\u0930 \u0932\u0915\u0921\u093c\u0940 \u0915\u093e \u0922\u093e\u0902\u091a\u093e": 139.6,
     "\u4e3b\u80cc\u666f\u5899\u91c7\u7528\u6728\u7ed3\u6784\u6846\u67b6": 143.0,
+}
+# The same for lines with many such Tamil vowels. They count a little wide, never narrow.
+EXCEL_PRINTED_TWO_PART_VOWELS = {
+    "\u0b95\u0bca\u0ba3\u0bcd\u0b9f \u0baa\u0bca\u0bb0\u0bc1\u0b9f\u0bcd\u0b95\u0bb3\u0bcd \u0ba4\u0bca\u0b99\u0bcd\u0b95\u0bc1\u0bae\u0bcd \u0ba4\u0bca\u0b95\u0bc1\u0baa\u0bcd\u0baa\u0bc1 \u0b95\u0bcb\u0baa\u0bc1\u0bb0\u0bae\u0bcd \u0ba8\u0bcb\u0b95\u0bcd\u0b95\u0bbf": 421.3,
+    "\u0ba4\u0bca\u0bb2\u0bc8\u0b95\u0bcd\u0b95\u0bbe\u0b9f\u0bcd\u0b9a\u0bbf \u0baa\u0bca\u0bb0\u0bc1\u0ba4\u0bcd\u0ba4\u0bc1\u0ba4\u0bb2\u0bcd \u0bae\u0bb1\u0bcd\u0bb1\u0bc1\u0bae\u0bcd \u0b92\u0bb3\u0bbf \u0ba4\u0bcb\u0bb0\u0ba3\u0bae\u0bcd \u0baa\u0bcb\u0b9f\u0bc1\u0ba4\u0bb2\u0bcd": 451.8,
 }
 
 
@@ -163,6 +171,23 @@ class WordsBesideAmountsTest(unittest.TestCase):
         for text, printed in EXCEL_PRINTED.items():
             with self.subTest(text=text):
                 self.assertAlmostEqual(sum(qt.text_em(letter, "Calibri", False) for letter in text) * 13 / printed, 1, delta=0.025)
+
+    def test_a_tamil_line_ends_before_its_amount(self):
+        """A vowel that prints as two signs counted as its first one, so the end of a word was lost beside the amount (#167)."""
+        for definition in (STANDARD_RAW, standard_in_calibri_13()):
+            printed = Printed(self, definition, lines_of(TAMIL))
+            room, lines = printed.units("CD") - 6, list(printed.words().values())[1:]
+            with self.subTest(theme=definition["theme"]["size_pt"]):
+                self.assertEqual(" ".join(lines), TAMIL)
+                for line in lines:
+                    self.assertLessEqual(printed.width(unicodedata.normalize("NFD", line)), room, line)  # each sign on its own
+
+    def test_a_vowel_of_two_signs_counts_at_least_as_wide_as_excel_prints_it(self):
+        for text, printed in EXCEL_PRINTED_TWO_PART_VOWELS.items():
+            with self.subTest(text=text):
+                counted = sum(qt.text_em(letter, "Calibri", False) for letter in text) * 13 / printed
+                self.assertGreater(counted, 0.995)
+                self.assertLess(counted, 1.1)
 
     def test_a_client_name_in_other_letters_that_fits_stays_on_one_row(self):
         name = OTHER_LETTERS["Russian"][:50]

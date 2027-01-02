@@ -332,6 +332,7 @@
   "tests/test_unreadable_copy_browser.py": 17.1,
   "tests/test_unused_module_names.py": 1.3,
   "tests/test_upload_counts.py": 1.4,
+  "tests/test_upload_marks_browser.py": 60.0,
   "tests/test_upload_reads_browser.py": 20.4,
   "tests/test_validate_dynamic_pricing_reference_rules.py": 2.8,
   "tests/test_validate_local_pdf_dependency_usage.py": 6.0,
