@@ -17,10 +17,18 @@ READ = {"whole": ("[ Reed arch ] - 28 nos", "reed", "[ Reed arch ]", 28, "nos"),
         "unlisted": ("6nos pine arch", "", "pine arch", 6, "nos")}
 ASKED = {"length": ("28 m lit arch", "", "nos"), "two": ("[ Reed arch ] - 2 nos + 3 nos", "reed", "nos"), "each": ("[ Reed arch ] - 3 nos per wall", "reed", "nos"), "other": ("[ Carpet tile ] - 28 nos", "tile", "sqm")}
 ONE = {"shelves": ("[ Info counter ] - With 2 nos shelves", "desk", "nos"), "doors": ("[ Info counter ] - White, with 2 sets of doors", "desk", "nos"), "spots": ("[ Info counter ] - C/w 3 pcs spotlights", "desk", "nos"),
-       "keys": ("Cabinet with 2 sets of keys", "", "nos"), "speakers": ("LED TV 55 inch with 2 units speakers", "", "nos"), "high": ("[ Reed arch ] - 3m high", "reed", "nos"), "size": ("3m x 3m gazebo", "", "nos"),
+       "keys": ("Cabinet with 2 sets of keys", "", "nos"), "speakers": ("LED TV 55 inch with 2 units speakers", "", "nos"), "high": ("[ Reed arch ] - 3m high", "reed", "nos"), "size": ("3m x 3m gazebo", "", "nos"), "sides": ("3 x 3m gazebo", "", "nos"), "round": ("Round 3m pine arch", "", "nos"),
        "tall": ("3m high arch", "", "nos"), "half": ("1.8m counter", "", "nos"), "tier": ("2-tier shelf", "", "nos"), "named": ("5pcs cutlery set", "set", "nos"),
        # A number in a unit that the listed item is not counted in is the size of something else.
        "garland": ("[ Reed arch ] - 12 m of garland", "reed", "nos"), "cover": ("[ Edging strip ] - 20 sqm of cover", "edge", "m")}
+# A range, or a count with the count of a part or a code in front of it: nobody can tell the quantity, so staff are asked and an API quote has none.
+OPEN = {"dash": ("[ Info counter ] - 4 - 6 nos", "desk", "nos"), "area": ("[ Carpet tile ] - 50 - 60 sqm", "tile", "sqm"), "run": ("[ Edging strip ] - 10 - 12 m run", "edge", "m"),
+        "white": ("[ Reed arch ] - White, 2 - 3 nos", "reed", "nos"), "part": ("[ Reed arch ] - 2 white, 3 nos", "reed", "nos"), "code": ("[ Info counter ] - USB3, 4 nos", "desk", "nos"),
+        "tight": ("[ Reed arch ] - 4-6 nos", "reed", "nos"), "long": ("[ Reed arch ] - 4 \u2013 6 nos", "reed", "nos"), "to": ("[ Reed arch ] - 4 to 6 nos", "reed", "nos"), "slash": ("[ Reed arch ] - 4/6 nos", "reed", "nos"),
+        "tilde": ("[ Reed arch ] - 4~6 nos", "reed", "nos"), "or": ("[ Reed arch ] - 4 or 6 nos", "reed", "nos"), "about": ("[ Reed arch ] - Approx 4 - 6 nos", "reed", "nos"), "sets": ("[ Reed arch ] - 1-2 sets", "reed", "nos"),
+        "clock": ("[ Reed arch ] - 10:30, 4 nos", "reed", "nos"), "date": ("[ Reed arch ] - 12/1, 4 nos", "reed", "nos"), "phone": ("[ Reed arch ] - 6555 1234, 4 nos", "reed", "nos"),
+        "twice": ("[ Edging strip ] - 10 m - 12 m run", "edge", "m"), "behind": ("[ Carpet tile ] - 50 sqm - 60 sqm", "tile", "sqm"), "more": ("[ Reed arch ] - 4 nos - 6", "reed", "nos"), "half": ("[ Carpet tile ] - 0.5 - 1.5 sqm", "tile", "sqm"), "comma": ("[ Reed arch ] - 5,5 nos", "reed", "nos"),
+        "bare": ("4 - 6 nos pine arch", "", "nos"), "bare_to": ("4 to 6 nos pine arch", "", "nos")}
 
 
 class SizesOnlyInWordsTest(own.ListedLines):
@@ -46,6 +54,19 @@ class SizesOnlyInWordsTest(own.ListedLines):
             for line_id, (words, _item, _unit) in ASKED.items()})
         self.assertNotIn("asked_line_id", str(api.get("analysis_findings")))
 
+    def test_a_range_or_the_count_of_a_part_is_no_quantity(self):
+        self.list_items(*LISTED)
+        lines = {line_id: (line[0], line[1], None, "") for line_id, line in OPEN.items()}
+        staff, api = self.staff_draft(lines), self.api_draft(lines)
+        for draft, asks in ((staff, True), (api, False)):
+            sizes = self.drafted_sizes(draft)
+            for line_id, (words, _item, unit) in OPEN.items():
+                with self.subTest(line_id, asks=asks):
+                    self.assertEqual(sizes[line_id][1:], (1, unit, asks))
+                    self.assertTrue(sizes[line_id][0].endswith(words.split(" ] - ")[-1]), sizes[line_id])
+        self.assertEqual({finding["asked_line_id"] for finding in staff["analysis_findings"] if finding.get("asked_line_id")}, set(OPEN))
+        self.assertIsNone(self.excel(staff))
+
     def test_the_quantity_read_reaches_the_excel(self):
         self.list_items(*LISTED)
         drafted = self.staff_draft({line_id: (line[0], line[1], None, "") for line_id, line in READ.items() if line[1]})
@@ -62,10 +83,18 @@ class SizesOnlyInWordsTest(own.ListedLines):
         for words, stated in (
                 ("[ Arch ] - 1,200 sqm", (1200, "sqm", "[ Arch ]")), ("[ Arch ] - 12.5 sqm.", (12.5, "sqm", "[ Arch ]")), ("[ Arch ] - 2 set", (2, "set", "[ Arch ]")), ("[ Arch ] - 1 piece", (1, "nos", "[ Arch ]")),
                 ("[ Arch ] - 2 nos, 3m high", (2, "nos", "[ Arch ] - 3m high")), ("[ Arch ] - 28 nos - white, round", (28, "nos", "[ Arch ] - white, round")), ("[ Arch ] - 55 inch, 2 nos", (2, "nos", "[ Arch ] - 55 inch")),
+                ("[ Arch ] - 500 x 500, 2 nos", (2, "nos", "[ Arch ] - 500 x 500")), ("[ Arch ] - 3m x 1m, 2 nos", (2, "nos", "[ Arch ] - 3m x 1m")), ("[ Arch ] - 5 ft wide, 2 nos", (2, "nos", "[ Arch ] - 5 ft wide")),
+                ("[ Arch ] - 600 x 900mm, 2 nos", (2, "nos", "[ Arch ] - 600 x 900mm")), ("[ Arch ] - 55 in wide, 2 nos", (2, "nos", "[ Arch ] - 55 in wide")), ("[ Arch ] - 2 nos, 500 x 500", (2, "nos", "[ Arch ] - 500 x 500")), ("[ Arch ] - 2 nos, P2.5", (2, "nos", "[ Arch ] - P2.5")),
+                ("[ Arch ] - 12 m run, 2.4m high", (12, "m length", "[ Arch ] - 2.4m high")), ("[ Arch ] - 12 m run, 3m x 2m", (12, "m length", "[ Arch ] - 3m x 2m")), ("[ Arch ] - 100mm, 12 m run", (12, "m length", "[ Arch ] - 100mm")), ("28nos 2 seater sofa, 13A", (28, "nos", "2 seater sofa, 13A")),
+                ("[ Arch ] - 60 sqm, hall 5", (60, "sqm", "[ Arch ] - hall 5")),
                 ("28nos of cork arch", (28, "nos", "cork arch")), ("28m2 carpet", (28, "sqm", "carpet")), ("3no. gazebo", (3, "nos", "gazebo")),
                 # A part's count, a second count, or a number that is no count at all.
                 ("[ Arch ] - 28 nos white", None), ("[ Arch ] - spotlights, 4 nos", None), ("[ Arch ] - laminate, 4 nos", None), ("[ Arch ] - 2 nos white, 3 nos", None), ("[ Arch ] - 2 nos, with 4 nos shelves", None),
                 ("[ Arch ] - 2 nos (per side)", None), ("[ Arch ] - 2 nos, 1 each side", None), ("[ Arch ] - 5,5 sqm", None), ("[ Arch ] - 0 nos", None), ("[ Arch ] - 200000 nos", None),
+                # Two numbers of which either, or neither, may be the quantity.
+                ("[ Arch ] - 10 x 600mm, 3 nos", (3, "nos", "[ Arch ] - 10 x 600mm")), ("[ Arch ] - 10x 600mm, 3 nos", None), ("[ Arch ] - 10am, 4 nos", None), ("[ Arch ] - White 1,200 sqm", None), ("[ Arch ] - A4, 4 nos", None),
+                ("[ Arch ] - 4 nos, 2 white", None), ("[ Arch ] - 4 nos, or 6", None), ("[ Arch ] - 4 nos, for 6", None), ("[ Arch ] - 4 nos, white 6", None), ("[ Arch ] - 4 nos, 6 max", None), ("[ Arch ] - 2 in white, 3 nos", None), ("[ Arch ] - 4 nos (6)", None), ("[ Arch ] - 4 nos, x6", None), ("[ Arch ] - 12 m run - 14 m run", None), ("[ Arch ] - 4 nos, 10:30", None),
+                ("28nos pine arch, 30", None), ("28nos or 30 pine arch", None), ("28nos or thirty pine arch", None), ("28nos up to 30 pine arch", None), ("28nos - 30 pine arches", None), ("28nos 30 white arch", None), ("60 sqm to 70 sqm carpet", None),
                 ("28nos", None), ("2pc-set table", None), ("28 m lit arch", None), ("Arch, 28 nos", None)):
             with self.subTest(words):
                 found = webapp.SizeInWords.of(words)

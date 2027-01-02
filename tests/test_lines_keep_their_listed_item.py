@@ -616,7 +616,7 @@ class ListedLinesTest(ListedLines):
         self.list_items(listed("platform", "Platform", "nos", 65, object_families=["platform"]), listed("ramp", "Ramp to platform", "nos", 85, object_families=["access_slope"]),
                         listed("tv", "TV monitor", "nos", 200, object_families=["screen_unit"]), listed("bracket", "Wall bracket for TV monitor", "nos", 20, object_families=["fixing_kit"]),
                         listed("carpet", f"sqm {CARPET}", "sqm", 9, object_families=["floor_cover"]))
-        waits = {"client": ("Platform by client", "platform", 2, "nos"), "own": ("Client's own platform", "platform", 3, "nos"), "us": ("[ Platform ] - Not provided by us", "platform", 4, "nos"),
+        waits = {"size": ("[ Platform ] - 3m x 3m by client", "platform", 11, "nos"), "behind": ("Platform by client 3m x 3m", "platform", 12, "nos"), "client": ("Platform by client", "platform", 2, "nos"), "own": ("Client's own platform", "platform", 3, "nos"), "us": ("[ Platform ] - Not provided by us", "platform", 4, "nos"),
                  "brackets": ("Platform {by others}", "platform", 5, "nos"), "no": (f"\u4e0d\u8981 {CARPET}", "carpet", 6, "sqm"), "brings": (f"{CARPET} \u5ba2\u6237\u81ea\u5907", "carpet", 7, "sqm")}
         priced = {"inches": ('TV monitor 55" + wall bracket 40cm deep', "tv", 8, "nos"), "print": ("Platform, design by client", "platform", 9, "nos"), "for": (f"\u4e3a\u5ba2\u6237\u63d0\u4f9b{CARPET}", "carpet", 10, "sqm")}
         lines = {**waits, **priced}
@@ -627,7 +627,7 @@ class ListedLinesTest(ListedLines):
         self.assertEqual({row["source_basis_line_id"] for row in staff["line_items"] if row.get("effective_unit_price")}, set(priced))
         printed = self.excel(staff, {line_id: line[1] for line_id, line in waits.items()})
         self.assertEqual(sorted((size, amount) for _words, size, amount in printed), sorted(
-            [("2 nos", "130.0"), ("3 nos", "195.0"), ("4 nos", "260.0"), ("5 nos", "325.0"), ("6 sqm", "54.0"), ("7 sqm", "63.0"), ("8 nos", "1600.0"), ("9 nos", "585.0"), ("10 sqm", "90.0")]))
+            [("2 nos", "130.0"), ("3 nos", "195.0"), ("4 nos", "260.0"), ("5 nos", "325.0"), ("6 sqm", "54.0"), ("7 sqm", "63.0"), ("8 nos", "1600.0"), ("9 nos", "585.0"), ("10 sqm", "90.0"), ("11 nos", "715.0"), ("12 nos", "780.0")]))
 
     def test_work_on_an_item_has_its_price_only_where_the_ai_names_the_item(self):
         """Row 92: the code compares words and cannot tell work from a thing, so the AI is told (`test_pricing_catalog_prompt`)."""
@@ -1116,8 +1116,15 @@ class LeftOpenTest(unittest.TestCase):
                   "Platform must be supplied by the venue", "Platform, by client: see plan", "[ Platform ] - By client", "Client's own platform", "Clients\u2019 own white platform", "Platform, client's own", "Platform is the client's own",
                   "Platform (their own)", "Platform not provided by us", "Platform not by us", "Platform is not to be supplied by us", "Platform shall be supplied by others", "Platform will not be needed", "Platform no longer needed",
                   "Platform will no longer be required", "Platform \u3014by others\u3015", "Platform \u300cby others\u300d", "Platform {by others}", "Platform \u300aby client\u300b", "Platform x2 by others", "Platform \u00d72 by others",
+                  # The mark behind a name in brackets is the app's own.
+                  "[ Platform ] - x2 by others", "[ Platform ] - 2 nos by others", "[ Platform ] - 3 metres wide by others", "[ Platform ] - 3m x 3m by client",
+                  # What the item is like or how many there are, behind the words.
+                  "Platform by client 3m x 3m", "Platform by others 2 nos", "Platform by others x2", "Platform by client 2 nos", "Platform by client x2", "Platform by client white", "Platform by hall 3m wide", "[ Platform ] - by others 2 nos", "Platform by client 3m x 3m, white",
+                  "Platform client's own 3m x 3m", "Platform not needed 3m x 3m", "Platform, ramp by others white, platform by client",
                   "Platform 3 metres wide by others", "Platform 6' by others", 'Platform 55" by client', "Platform A4 by others", "\u4e0d\u8981 platform", "\u4e0d\u8981 platform + ramp", "Platform \u5ba2\u6237\u81ea\u5907"),
                  ("Platform, design by client", "Platform design by client", "Platform with logo by client", "Platform, ramp by client", "Platform, white by client", "Platform as requested by client", "Platform by client's request", "Platform approved by organiser",
+                  "Platform by hall 5", "Platform by the hall 5", "Platform by hall 5A", "Platform by hall 5, white", "Platform by hall E2 3m wide", "Platform by venue 2", "[ Platform ] - by hall 5", "Platform, white and round by client",
+                  "[ Platform ] - ramp by others", "[ Platform ] - white, round by others", "Platform by client logo", "Platform by others 2 nos ramp", "Platform not included 3m ramp", "[ Platform ] - not included 3m x 3m: ramp",
                   "Platform by the hallway", "Platform by hall entrance", "Platform not provided by client", "No platform provided by hall", "Platform, not by client", "Platform provided by us", "Platform, ramp not provided by us", "Platform not by usual route",
                   "Platform no longer than 3m", "Platform will not be needed after the show", "Koncept's own platform", "Our own platform", "Client's own design platform", "Platform for client's own use", "Platform, client's own colours",
                   "Platform \u300aramp by others\u300b", "Platform \u4e0d\u8981 ramp")),
@@ -1140,13 +1147,16 @@ class LeftOpenTest(unittest.TestCase):
         """Row 91."""
         lookup = s.pricing_catalog_runtime_lookup({"items": [
             listed("tv", "TV monitor", "nos", object_families=["screen_unit"]), listed("bracket", "Wall bracket for TV monitor", "nos", object_families=["fixing_kit"]), listed("led", "LED screen", "nos", object_families=["led_face"]),
-            listed("stand", "Stand for LED screen", "nos", object_families=["holder"]), listed("counter", "Counter", "nos", object_families=["counter_unit"]), listed("hub", "USB3 hub for counter", "nos", object_families=["port_box"])]})
+            listed("stand", "Stand for LED screen", "nos", object_families=["holder"]), listed("counter", "Counter", "nos", object_families=["counter_unit"]), listed("hub", "USB3 hub for counter", "nos", object_families=["port_box"]),
+            listed("truss", "Truss", "nos", object_families=["frame_bar"]), listed("corner", "F-34 corner for truss", "nos", object_families=["joint_piece"])]})
         evidence = quote_engine.CatalogEvidence(list(lookup.values()))
         for item_id, words, may_mean in (
                 *(("tv", f"TV monitor {size} + wall bracket 40cm deep", []) for size in ('55"', "55\u201d", "55''", "55 inch", "55-inch", "140 cm", "5 ft wide", "1.4 metres wide", "x2", "\u00d72", "2m high")),
                 ("led", "LED screen P2.5 + stand 2m high", []), ("led", "LED screen P3 has stand", []), ("counter", "Counter + USB3 hub", []),
                 # A code that is the other item's own, and a part with no sign in front of it.
-                *(("counter", words, ["counter", "hub"]) for words in ("Counter USB3 + hub", "Counter USB3 has hub", "Counter USB3 inc hub")), ("tv", 'TV monitor 55" wall bracket', ["tv", "bracket"])):
+                *(("counter", words, ["counter", "hub"]) for words in ("Counter USB3 + hub", "Counter USB3 has hub", "Counter USB3 inc hub")), ("truss", "Truss F-34 + corner", ["truss", "corner"]),
+                # Another code, or half of one.
+                *(("truss", words, []) for words in ("Truss F-44 + corner", "Truss P-34 + corner", "Truss 34 + corner", "Truss 34cm + corner")), ("tv", 'TV monitor 55" wall bracket', ["tv", "bracket"])):
             with self.subTest(words):
                 self.assertEqual(quote_engine.items_a_line_may_mean(words, lookup[item_id], evidence), may_mean)
 

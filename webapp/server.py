@@ -175,6 +175,7 @@ from webapp.quote_engine import (
     PHRASE_MARK,
     PLACE_RELATIONS,
     RELATIONS,
+    SIDES_OR_LENGTH,
     PreparedDraftMedia,
     CatalogEvidence,
     QuoteDraftRunner,
@@ -33147,6 +33148,11 @@ def ask_staff_for_sizes(sections: list[dict[str, Any]], every_row: list[dict[str
 
 # The size that words start with, also joined to its unit ("28nos").
 WORDS_SIZE_RE = re.compile(LEADING_QUANTITY_PREFIX_RE.pattern.replace(r")\s+(?P<unit>", r")(?P<apart>\s*)(?P<unit>"), LEADING_QUANTITY_PREFIX_RE.flags)
+# What joins a count to another number, or says how sure it is: "4 to 6 nos", "4/6 nos", "approx 4 nos".
+COUNT_JOINERS = r"[-\u2013\u2014~/&+]|\b(?:to|or|and|till|until|approx(?:imately)?|about|around|circa|min(?:imum)?|max(?:imum)?|up|at|least|most|total|qty|quantity|say|maybe|perhaps|possibly)\b"
+# A number on its own, which may be another count, with the words beside it: not the one in "13A", "P2.5" or "2-tier".
+BARE_NUMBER_RE = re.compile(
+    r"(?:(?<![^\W\d_])(?P<label>[^\W\d_]+)\s+)?(?<![\w.])(?:[x\u00d7]\s*)?\d[\d.,]*(?!\w)(?:\s*-?\s*(?P<named>[^\W\d_]+))?", re.IGNORECASE)
 # Behind a count, what may make it the count of one part: "3 nos per wall".
 ONE_OF_SEVERAL_RE = re.compile(r"\b(?:per|each|every)\b", re.IGNORECASE)
 
@@ -33164,12 +33170,13 @@ class SizeInWords:
     def of(words: str) -> "SizeInWords | None":
         """The count the words start with, or for a line with its item in brackets the one that is a phrase of its own behind
         them, with at most the item's colour, shape and size in front: "28nos cork arch", "[ Reed arch ] - white, 28 nos".
-        None where the rest counts something too, or the count may be that of a part: staff say then which one it is."""
+        None where another number may be a count too ("4 - 6 nos", "2 white, 3 nos"), or the count may be that of a part: staff say
+        then which one it is."""
         bracketed = bracketed_catalog_reference_parts(words)
         text = bracketed[1] if bracketed else words
         for start in (0, *(mark.end() for mark in re.finditer(PHRASE_MARK, text) if bracketed)):
             before = re.sub(PHRASE_MARK, " ", text[:start])
-            if not only_says_what_a_thing_is_like(before):
+            if not only_says_what_a_thing_is_like(before) or re.search(r"\d", SIDES_OR_LENGTH.sub(" ", before)):
                 return None
             match = WORDS_SIZE_RE.match(text[start:])
             behind = text[start + match.end():] if match else ""
@@ -33180,12 +33187,29 @@ class SizeInWords:
             quantity = leading_number(number) or 0
             if (not re.fullmatch(r"\d+(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?", number) or not 0 < quantity <= PREDICTED_QUANTITY_MAX
                     or not (bracketed or rest) or ONE_OF_SEVERAL_RE.search(rest)
-                    or any(other.counts.startswith("count:") for other in ReviseNumber.all_in(rest))):
+                    or SizeInWords.may_hold_a_count(before, match["unit"]) or SizeInWords.may_hold_a_count(behind, match["unit"])):
                 return None
             if bracketed:
                 rest = f"[ {bracketed[0]} ] - {rest}" if rest else f"[ {bracketed[0]} ]"
             return SizeInWords(format_quantity_number(quantity), normalize_quantity_prefix_unit(match["unit"]), rest, not match["apart"])
         return None
+
+    @staticmethod
+    def may_hold_a_count(words: str, unit: str) -> bool:
+        """Whether words beside a count in this unit may count the same thing: in pieces, sets or lots, in the same unit, or with a
+        number that is joined to the count or names nothing itself ("- 6", "or six panels", "2 white"; not "2 seater" or "hall 5")."""
+        def names_something(word: str | None) -> bool:
+            return bool(word) and not (only_says_what_a_thing_is_like(word) or revise_word_is_little(word.lower()) or re.fullmatch(COUNT_JOINERS, word, re.IGNORECASE))
+
+        words = clean_multiline(words)
+        for value, start, end in reversed(revise_worded_number_spans(words)):
+            words = f"{words[:start]}{value}{words[end:]}"
+        if any(other.counts.startswith("count:") or other.counts == pricing_unit_quantity_basis(normalize_quantity_prefix_unit(unit)) and not other.measures
+               and other.across is None for other in ReviseNumber.all_in(words)):
+            return True
+        return any(re.match(rf"\s*(?:(?:{COUNT_JOINERS})\s*)+\d", phrase, re.IGNORECASE)
+                   or any(not (names_something(number["label"]) or names_something(number["named"])) for number in BARE_NUMBER_RE.finditer(phrase))
+                   for phrase in re.split(PHRASE_MARK, SIDES_OR_LENGTH.sub(" ", words)))
 
 
 def starts_with_a_listed_name(words: str, catalog: dict[str, dict[str, str]]) -> bool:
@@ -33217,10 +33241,28 @@ def read_sizes_only_the_words_hold(parsed: dict[str, Any], catalog: dict[str, di
             give_raw_draft_line_size(parsed, section, line, stated.quantity, unit or stated.unit, catalog)
 
 
+def may_state_a_count(detail: str, entry: dict[str, str], unit: str) -> bool:
+    """Whether words start with a count of more that cannot be read, with at most other numbers and what the thing is like in front of it:
+    "28 m lit arch" (a length or a number), "4 - 6 nos", "2 white, 3 nos". Not a count behind a word that names something."""
+    detail = SIDES_OR_LENGTH.sub(lambda size: size.group() if size["gap"] is None else " ", detail)
+    for place in re.finditer(r"(?<![\w.])\d", detail):
+        before = detail[:place.start()]
+        if not only_says_what_a_thing_is_like(re.sub(rf"{PHRASE_MARK}|{COUNT_JOINERS}", " ", before, flags=re.IGNORECASE)):
+            return False
+        number = ReviseNumber.all_in(detail[place.start():place.start() + 60])[0]  # What it counts stands right behind it.
+        # A length behind words is a size, unless another number stands there: "round 3m arch", "10 - 12 m arch".
+        others = bool(BARE_NUMBER_RE.search(SIDES_OR_LENGTH.sub(" ", before)))
+        if (number.counts and not number.measures and (others or number.value > 1 and number.value % 1 == 0)
+                and (number.counts != "length:metre" or others or not before.strip())
+                and (number.counts.startswith("count:") or not entry or number.counts == pricing_unit_quantity_basis(unit))):
+            return True
+    return False
+
+
 def ask_staff_about_unread_counts(parsed: dict[str, Any], payload: Any, missing: list[tuple[dict[str, Any], dict[str, Any]]],
                                   catalog: dict[str, dict[str, str]]) -> None:
-    """Ask staff for the size of a line that the AI gave none, twice, and the booth-size rule would make 1, where its words start with a
-    count of more that cannot be read ("28 m lit arch": a length or a number, #446 row 53). An API quote has no one to ask."""
+    """Ask staff for the size of a line that the AI gave none, twice, and the booth-size rule would make 1, where its words hold a count
+    that cannot be read (`may_state_a_count`, #446 row 53). An API quote has no one to ask."""
     if analysis_has_no_staff(payload):
         return
     linked, booth_area = raw_draft_line_items_by_basis_line(parsed), draft_booth_area_sqm(parsed, payload)
@@ -33232,10 +33274,7 @@ def ask_staff_about_unread_counts(parsed: dict[str, Any], payload: Any, missing:
             continue
         words = clean_text(line.get("text") or line.get("line") or line.get("description"))
         detail = (bracketed_catalog_reference_parts(words) or ("", words))[1]
-        number = next(iter(ReviseNumber.all_in(detail)), None) if detail[:1].isdecimal() else None
-        if (number and not starts_with_a_listed_name(words, catalog)
-                and number.counts and not number.measures and number.across is None and number.value > 1 and number.value % 1 == 0
-                and (number.counts.startswith("count:") or not entry or number.counts == pricing_unit_quantity_basis(unit))):
+        if not starts_with_a_listed_name(words, catalog) and may_state_a_count(detail, entry, unit):
             give_raw_draft_line_size(parsed, section, line, quantity, unit, catalog)
             mark_size_as_asked((line, *raw_draft_line_items_by_basis_line(parsed).get(clean_text(line.get("id")), [])), quantity, unit)
             parsed["_asked_sizes"][basis_line_id_of(line)] = f"no clear size for \"{words[:80]}\": check the files.{OTHER_SIZE_IN_WORDS}"

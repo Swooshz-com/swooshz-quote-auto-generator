@@ -208,9 +208,16 @@ HAS_OR_LACKS = re.compile(r"\b(?:has|have|inc|includes?|excl|excludes?)\b|\+", r
 SIZE_COUNT_OR_ONLY = re.compile(r"(?<!\w)(?:x\s*)?\d|\bonly\b", re.IGNORECASE)
 # A number with its unit and the side it measures ("3m", "40 cm", "1m wide", "55 inch", "6'"), or a code that holds one ("P2.5", "x2").
 LENGTH_UNIT = r"(?:[mc]?m|(?:milli|centi)?met(?:re|er)s?|inch(?:es)?|in|ft|feet|foot)(?![a-z])"
+OF_A_LENGTH = rf"(?:(?:\s*|-){LENGTH_UNIT}|\s*(?:''|[\"'\u2019\u2032\u201d\u2033]))"
 NUMBER_UNIT_AND_SIDE = re.compile(
     rf"(?<!\w)(?:[a-z]+-?|\u00d7)?\d[\w.]*(?:(?:\s+|-){LENGTH_UNIT}|\s*(?:''|[\"'\u2019\u2032\u201d\u2033]))?"
     r"(?:\s+(?:wide|high|tall|deep|long|thick))?(?!\w)", re.IGNORECASE)
+# A size that is never how many there are: the sides of a thing ("500 x 500", "3m x 1m"; "10x 600mm" is ten of them) or a length with its
+# unit. "2 in white" is two of them.
+SIDES_OR_LENGTH = re.compile(
+    rf"(?<![\w.])(?!\d[\d.]*\s+in\s+(?!(?:wide|high|tall|deep|long|thick)\b)[a-z])\d[\d.]*(?:{OF_A_LENGTH}?(?:(?P<gap>\s*)[x\u00d7](?P=gap)\d[\d.]*{OF_A_LENGTH}?)+|{OF_A_LENGTH})(?!\w)", re.IGNORECASE)
+# How many there are: a number with what it counts, or beside an "x".
+HOW_MANY = re.compile(r"(?<![\w.])(?:[x\u00d7]\s*\d[\d.]*|\d[\d.,]*(?:\s*(?:nos?|pcs?|pieces?|units?|sets?|lots?|sqm)|\s*[x\u00d7]))(?!\w)", re.IGNORECASE)
 # The common Chinese words for "no" and "not included", which stand in front of a thing or behind it.
 CHINESE_DENIAL = "\u4e0d\u9700\u8981|\u4e0d\u8981|\u4e0d\u5305\u62ec|\u4e0d\u542b|\u6ca1\u6709|\u6c92\u6709|\u65e0|\u7121|\u4e0d\u518d\u9700\u8981|\u4e0d\u5305\u542b"
 # The other sides and "others" in Chinese, not where the thing is for them, and that they bring or provide it, or that it is theirs.
@@ -1069,8 +1076,8 @@ def says_the_longer_name(line_text: Any, name: str, item: dict[str, Any], eviden
     joined = [mark.start() for mark in HAS_OR_LACKS.finditer(behind)]
     likeness = behind[:joined[0]] if its_name and joined else None
     if (likeness is not None and only_says_what_a_thing_is_like(likeness) and not things <= set(words_of(before))
-            # "Counter USB3 + hub" may mean the "USB3 hub for counter".
-            and not any(word in things and re.search(r"[a-z]\d", word) for word in words_of(likeness))):
+            # "Counter USB3 + hub" may mean the "USB3 hub for counter", and "Truss F-34 + corner" the "F-34 corner for truss".
+            and not any(things.issuperset(words_of(code)) for code in re.findall(r"[a-z]+-?\d\w*", likeness.lower()))):
         return False
     sized = [mark.start() for mark in SIZE_COUNT_OR_ONLY.finditer(behind) if things <= set(words_of(behind[:mark.start()]))]
     called = ([word for word in words_of(behind[:end]) if word not in likes and not word[0].isdigit()] for end in (*joined, *sized, len(behind)))
@@ -1168,13 +1175,18 @@ def only_says_what_a_thing_is_like(value: str) -> bool:
                for word in NUMBER_UNIT_AND_SIDE.sub(" ", value).casefold().split())
 
 
+def without_sizes_and_counts(value: str) -> str:
+    return HOW_MANY.sub(" ", SIDES_OR_LENGTH.sub(" ", value))
+
+
 def denies_its_own_item(line_text: Any, item: dict[str, Any], evidence: CatalogEvidence) -> bool:
     """Whether a line says that this item itself is not there: "Not a gazebo", "No gazebo" or "Gazebo not included" for "Gazebo"
     (#446 row 71). What is denied has to be the thing the item is, in no words but the item's own, so "no sides", "not white" and
     "no gazebo weights" deny nothing of it. In "2 no gazebo" the "no" counts.
 
     A denial behind the name is the item's where it stands in the name's phrase or in one of its own, with only what the item is
-    like between them: "Gazebo, white, by others", not "Gazebo, sides by others" (row 85). A colon behind it gives the reason
+    like between them: "Gazebo, white, by others", not "Gazebo, sides by others" (row 85). What the item is like may also stand behind
+    it: "Gazebo by client 3m x 3m" (row 90). A colon behind it gives the reason
     ("Gazebo not included: client brings own"), but where a mark parts it from the name it opens a list of what else is left out
     ("Gazebo (not included: sides)", row 89)."""
     as_written = with_its_name_as_one_sign(line_text, item).translate(OTHER_BRACKETS)  # After the name, which may have such marks.
@@ -1200,12 +1212,18 @@ def says_it_is_not_there(text: str, item: dict[str, Any], evidence: CatalogEvide
         between, its_name, _behind = text[owned.end():].partition(ITS_NAME)
         if its_name and only_says_what_a_thing_is_like(between):
             return True
-    for denied in re.finditer(rf"\b(?:{NOT_SUPPLIED}|{FROM_ANOTHER_SIDE}){PHRASE_END}", text, re.IGNORECASE):
+    for denied in re.finditer(rf"\b(?:{NOT_SUPPLIED}|{FROM_ANOTHER_SIDE})(?:{PHRASE_END}|(?=(?P<like>\s+[^,;:!?()\[\]]+?){PHRASE_END}))", text, re.IGNORECASE):
+        if denied["like"] and not (only_says_what_a_thing_is_like(denied["like"])
+                                   # "By hall 5" is a place: a number that is no size or count is part of its name.
+                                   and not (denied["side"] and re.search(r"\d", without_sizes_and_counts(denied["like"])))):
+            continue
         before, its_name, between = text[:denied.start()].rpartition(ITS_NAME)
         *parted, last = re.split(r"[,:;()\[\]\-\u2013\u2014]", between)
         if (its_name and not RELATIONS.search(re.split(PHRASE_MARK, before)[-1])  # "Cover for gazebo not included".
-                and only_says_what_a_thing_is_like(" ".join([*parted, last])) and not (parted and last.strip())
-                and not (parted and denied["left_out"] and re.match(r"\s*:\s*\S", text[denied.end():]))
+                and only_says_what_a_thing_is_like(" ".join([*parted, last])) and not (
+                    # The mark behind a name in brackets is the app's own: "[ <item> ] - white by others".
+                    parted and last.strip() and not re.match(r"\s*\]\s*-\s[^,:;()\[\]\-\u2013\u2014]*$", between))
+                and not (parted and denied["left_out"] and re.match(r"\s*:\s*\S", text[max(denied.end(), denied.end("like")):]))
                 # "No <item> provided by the hall": so it is for the quote.
                 and not (denied["side"] and re.search(rf"\b(?:{DENIALS})\b", re.split(PHRASE_MARK, before)[-1], re.IGNORECASE))):
             return True

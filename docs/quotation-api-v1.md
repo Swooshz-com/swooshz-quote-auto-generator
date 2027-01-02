@@ -607,7 +607,9 @@ read, as "28 m lit arch" may be a length, nor is "28nos", nor a unit anywhere el
 no unit, so the export stops. Where the analysis gives a line no quantity at all, the count its words start with is the
 quantity, also joined to its unit ("28nos cork arch") or as a phrase of its own right behind a name in brackets or behind only the
 colour, shape or size there ("[ Lit arch ] - white, 28 nos"); any other number in the words, such as the 28 of "28 m lit arch", is not
-read, and as no one can be asked, such a line has the size the analysis predicts when asked again, or else 1.
+read. Nor is a range, or a count with another number beside it that may be a count or a code: "[ Lit arch ] - 4 - 6 nos", "- 2 white,
+3 nos", "- P2.5, 2 nos". As no one can be asked, such a line has the size the analysis predicts when asked again, or else 1, which is
+priced later. Without brackets, a count with a space before its unit is read whatever stands behind it: "4 nos to 6 lit arches" is 4 nos.
 
 A listed item counted in another unit than the price list's, such as 5 nos of an item sold by the sqm, is no match: the
 line keeps its own size and is priced later. Before this, the quote stopped.

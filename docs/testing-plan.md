@@ -2715,7 +2715,8 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   price Project management fee or Waste disposal.
 - `tests.test_sizes_only_in_words`: a line that the AI gave no quantity while its words hold one ("28nos pine arch", or a count as a
   phrase of its own behind an item in brackets) gets that one, without "Est.", before the AI is asked again. Where the words start with a number
-  that may be a count or a size, staff are asked; an API quote takes the booth-size rule there.
+  that may be a count or a size, or hold a range or another count ("4 - 6 nos", "2 white, 3 nos", "USB3, 4 nos"), staff are asked; an API
+  quote takes the booth-size rule there.
 - `tests.test_lines_keep_their_listed_item`: a line the AI ties to a listed item keeps the item, its words and its price, in the
   staff Excel's cells and in the API draft. Where two items share a name, the AI's id decides, then the unit. Both are offered
   to staff, and the line has no price until they pick, where section, unit, name and remarks are the same (match terms,
@@ -2735,6 +2736,7 @@ or to the server's deferral offers (`project_deferred_pricing`). The cases prove
   Chinese. So does a line that says all of a longer name with a relation word in front of the thing ("Curtain, made to measure"
   beside "Made to measure curtain"), and one that says its own item is not there ("Not a gazebo", "No gazebo needed", "Gazebo not provided",
   "Gazebo, white, by others", "Gazebo not included: client brings own", "Gazebo no longer needed", "Gazebo by client", "Client's own gazebo",
+  "[ Gazebo ] - 3m x 3m by client", "Gazebo by others 2 nos",
   or the common Chinese words for the same, in front of the name or behind it;
   not "no sides", "not white", "no gazebo weights" or "Gazebo (not included: sides)"). A listed part of the item ("Cushion for bar
   stool") is no longer name of it: "Bar stool, no cushion", "Bar stool has cushion" and "Bar stool + cushion" keep the stool's price.
