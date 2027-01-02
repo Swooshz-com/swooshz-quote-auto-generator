@@ -383,11 +383,11 @@ console.log(JSON.stringify(input.map(([name, args]) => page[name](...args))));
   const out = [];
   const run = async (files, images = []) => {
     const shown = [];
-    const stubs = { state: { images }, sayUploadResult: (text) => text && shown.push(["step", text]),
+    const stubs = { state: { images }, draftFileContents: { lost: () => [], placesOf: () => new Map() }, sayUploadResult: (text) => text && shown.push(["step", text]),
       renderMessages: (messages, tone) => messages.length && shown.push([tone, ...messages]) };
     await load(["ERROR_CODES", "MAX_REFERENCE_IMAGES", "MAX_REFERENCE_IMAGE_MIB", "MAX_REFERENCE_PDF_MIB", "MAX_DESIGN_FILE_MIB", "DESIGN_FILE_TYPES", "ACCEPTED_REFERENCE_FILE_TYPES",
       "ACCEPTED_REFERENCE_FILES_MESSAGE"], ["withErrorCode", "showFileRefusal", "refuseReferenceFiles", "designFileType", "isAcceptedReferenceFile",
-      "referenceFileType", "isPdfReference", "isDesignReference", "imageDuplicateKey", "uniqueImageEntries", "imageCapacity", "isSecondDesign", "referenceFileIsTooLarge", "addReferenceFiles", "readImagesFromFiles"],
+      "referenceFileType", "isPdfReference", "isDesignReference", "imageDuplicateKey", "uniqueImageEntries", "imageCapacity", "takesReferenceFiles", "isSecondDesign", "referenceFileIsTooLarge", "addReferenceFiles", "readImagesFromFiles"],
       stubs, "readImagesFromFiles")(files);
     out.push(shown);
   };
