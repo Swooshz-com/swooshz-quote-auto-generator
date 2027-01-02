@@ -7,6 +7,7 @@ import { QuoteFlow } from "./lib/quote-flow-steps.mjs";
 import { duplicateQuote, assert } from "./lib/synthetic-quote-run.mjs";
 import { signIn } from "./internal-password-browser-test.mjs";
 import { LogoutPage } from "./lib/logout-page.mjs";
+import { SlowAnswer } from "./lib/slow-answer.mjs";
 
 const NO_FILES = "Quote copied. The copy has the same Output but no Excel or PDF yet: on the Output step, press Download Excel or View PDF to make them.";
 const NOT_READY = "Quote copied, but the copy is not ready for Excel or PDF yet: do what Output asks first (such as a price for each row that needs one), then press Download Excel or View PDF.";
@@ -673,4 +674,197 @@ async function newQuote(checks) {
   await checkFinished(checks, cut.quote, source.prices, "an answer that was cut off, after Reopen");
 }
 
-await new FinishedQuoteChecks("copy-opens").runPart({ opened, unsaved, refreshed, overtaken, signedOut, notResumed, heldBack, newQuote, beside });
+// The server takes a request and never answers it: the copy, Save as a new quote and Back to Dashboard's delete of an emptied new
+// quote end after their set time, in words, and the page can be used (#209 row 66). A minute for a small request, five for one
+// with much to send. The page's clock is moved on, so nobody waits for them here.
+const MINUTE = 60000;
+const INTERRUPTED = "The connection was interrupted. Check your internet connection, then try again.";
+const UNSURE = "The connection was interrupted, so this page cannot tell whether your last change was saved.";
+const unanswered = async (checks) => {
+  const { page, flow } = checks;
+  await page.context().clock.install();
+  await flow.refresh();
+  await settled(checks);
+  const covered = () => page.evaluate(() => !elements.dashboardLoadingModal.hidden);
+  const free = () => page.waitForFunction(() => elements.dashboardLoadingModal.hidden && !appIsBusy() && !state.quoteSessionRestoreBusy, null, { timeout: 8000 }).then(() => true, () => false);
+  // Holds the nth request that isIt, and resolves to its limit once it is on its way. take: where it goes instead.
+  const hold = async (route, isIt, nth = 1, take = () => {}) => {
+    let seen = 0, held = null, reached;
+    const limit = new Promise((resolve, reject) => {
+      reached = resolve;
+      setTimeout(() => reject(new Error(`request ${nth} to ${route} was not sent`)), 40000).unref();
+    });
+    limit.catch(() => {}); // Said where it is waited for.
+    const handler = (on) => {
+      if (!isIt(on.request()) || (seen += 1) !== nth) return on.fallback();
+      held = on;
+      take(on);
+      return reached((on.request().postDataBuffer()?.length || 0) > 60 * 1024 ? 5 * MINUTE : MINUTE);
+    };
+    await page.route(route, handler);
+    return { limit, goOn: () => held.continue(), end: () => page.unroute(route, handler) };
+  };
+  // press, and the request is never answered: nothing changes until its time is over, and then the page is free.
+  const ends = async (what, press, route, isIt, nth, take) => {
+    const request = await hold(route, isIt, nth, take);
+    await press();
+    const limit = await request.limit;
+    await page.waitForTimeout(300);
+    await page.clock.fastForward(limit - 5000);
+    await page.waitForTimeout(300);
+    checks.expect(await covered(), true, `${what}: it ended too early`);
+    await page.clock.fastForward(6000);
+    const ended = await free();
+    checks.expect(ended, true, `${what}: it never ends`);
+    await request.end();
+    if (!ended) { await flow.refresh(); await settled(checks); }
+    return ended && { limit, said: await dialog(page), popup: await checks.said(), error: await page.evaluate(() => state.quoteSessionRestoreError), ...await onPage(page), view: await page.evaluate(() => state.activeAppView) };
+  };
+  return { hold, ends };
+};
+
+// Duplicate Quote, at each of its four requests.
+async function neverAnswered(checks) {
+  const { page, run, flow } = checks;
+  const source = await sourceQuote(checks);
+  const { hold, ends } = await unanswered(checks);
+  const NORMALIZE = "**/api/line-items/normalize";
+  const copies = copiesSavedBy(page);
+  const press = () => pressDuplicate(page, source.id);
+  // The page can be used: the Dashboard opens, where the next case presses Duplicate again.
+  const goesOn = async () => {
+    await leave(checks);
+    // The list shows five quotes: the source stays among them.
+    for (const id of copies.splice(0)) await run.api(page, "DELETE", `/api/quote-sessions/${id}`);
+    await flow.refresh();
+  };
+
+  const atRows = await ends("Duplicate at its rows", press, NORMALIZE, isPost);
+  if (atRows) checks.expect([atRows.limit, atRows.view, atRows.error.startsWith(INTERRUPTED), atRows.quote || "", copies.length], [MINUTE, "dashboard", true, "", 0], `Duplicate at its rows (${atRows.error})`);
+  await goesOn();
+
+  // Its first save holds the pictures, so it may take longer. Here all of it goes up, and then nothing comes.
+  const silent = await new SlowAnswer(run.server.baseUrl, { silent: true }).start();
+  const atFirst = await ends("Duplicate at its first save", press, SAVES, isPost, 1, silent.route);
+  silent.close();
+  if (atFirst) checks.expect([atFirst.limit, atFirst.error.startsWith(UNSURE)], [5 * MINUTE, true], `Duplicate at its first save (${atFirst.error})`);
+  await goesOn();
+
+  const atPrices = await ends("Duplicate at its prices", press, PRICES, isPost);
+  if (atPrices) checks.expect([atPrices.view, atPrices.step, atPrices.popup, catalogue(atPrices.draft.outputRows)], ["quote", "output", NOT_READY, 0], "Duplicate at its prices");
+  await goesOn();
+
+  const atLast = await ends("Duplicate at its last save", press, SAVES, isPost, 2);
+  if (atLast) checks.expect([atLast.view, atLast.step, atLast.said.startsWith(NOT_SAVED), catalogue(atLast.draft.outputRows)], ["quote", "output", true, source.prices], `Duplicate at its last save (${atLast.said})`);
+  await goesOn();
+
+  // A slow server: each request is answered just before its time is over, and the copy gets its prices.
+  const slow = [await hold(NORMALIZE, isPost), await hold(SAVES, isPost), await hold(PRICES, isPost), await hold(SAVES, isPost, 2)];
+  await press();
+  for (const request of slow) {
+    await page.clock.fastForward(await request.limit - 5000);
+    await page.waitForTimeout(200);
+    await request.goOn();
+  }
+  await settled(checks);
+  for (const request of slow) await request.end();
+  checks.expect([await checks.said(), await dialog(page)], [NO_FILES, ""], "a slow server: the copy does not open with its note");
+  await checkFinished(checks, (await onPage(page)).quote, source.prices, "a slow server");
+  await goesOn();
+
+  // A slow line: the pictures of the first save go up for longer than its whole time, and never stand still for that long. Then
+  // its answer begins to arrive, and takes longer than that to be here. So do the prices.
+  const line = await page.context().newCDPSession(page);
+  const upload = (bytes) => line.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: bytes });
+  const answers = [await new SlowAnswer(run.server.baseUrl).start(), await new SlowAnswer(run.server.baseUrl).start()];
+  const first = await hold(SAVES, isPost, 1, answers[0].route);
+  await page.route(PRICES, answers[1].route);
+  // Longer than any limit, while the answer stands still.
+  const arrives = async (answer) => {
+    await page.waitForTimeout(300);
+    await page.clock.fastForward(6 * MINUTE);
+    await page.waitForTimeout(300);
+    answer.sendRest();
+  };
+  try {
+    await line.send("Network.enable");
+    await upload(250 * 1024);
+    const firstSave = page.waitForRequest((request) => isPost(request) && new URL(request.url()).pathname === "/api/quote-sessions", { timeout: 30000 });
+    const begun = page.waitForResponse(PRICES, { timeout: 60000 }).catch(() => null);
+    await press();
+    const saved = (await firstSave).response();
+    let over = false, passed = 0;
+    saved.then(() => { over = true; }, () => { over = true; });
+    while (!over) { await page.clock.fastForward(2 * MINUTE); passed += 2; await page.waitForTimeout(700); }
+    checks.expect([passed > 5, (await saved)?.status() ?? 0], [true, 200], `a slow line: a first save still going up after ${passed} minutes`);
+    await upload(-1);
+    await arrives(answers[0]);
+    checks.expect((await begun)?.status() ?? 0, 200, "a slow line: the prices are not asked for after an answer that arrives slowly");
+    await arrives(answers[1]);
+  } finally {
+    answers.forEach((answer) => answer.close());
+    await first.end();
+  }
+  await settled(checks);
+  checks.expect(await checks.said(), NO_FILES, "a slow line: the copy does not open with its note");
+  await checkFinished(checks, (await onPage(page)).quote, source.prices, "a slow line");
+}
+
+// Save as a new quote, and Back to Dashboard on an emptied new quote.
+async function neverAnsweredElsewhere(checks) {
+  const { page, run, flow } = checks;
+  const source = await sourceQuote(checks);
+  const { hold, ends } = await unanswered(checks);
+  // Save as a new quote, held at its first save: the work stays on the page, and the same button saves it then.
+  await run.openDashboardQuote(page, source.id);
+  await run.openPanel(page, "output");
+  const tab = new QuoteFlow(run, await page.context().newPage());
+  await tab.page.goto(run.server.baseUrl + "/", { waitUntil: "domcontentloaded" });
+  await tab.loaded();
+  await run.openDashboardQuote(tab.page, source.id);
+  await run.openPanel(tab.page, "output");
+  await tab.typePrice("sqm synthetic vinyl floor finish", "12");
+  await tab.toDashboard();
+  await tab.page.close();
+  await flow.typePrice("sqm synthetic vinyl floor finish", "13").catch(() => {});
+  await page.waitForFunction(() => !elements.excelGeneratingModal.hidden && !elements.saveAsNewQuoteButton.hidden, null, { timeout: 30000 });
+  await nextAddress(checks);
+  const asNew = await ends("Save as a new quote", () => page.locator("#saveAsNewQuoteButton").click(), SAVES, isPost);
+  if (asNew) {
+    checks.expect([asNew.limit, asNew.view, asNew.said.startsWith(UNSURE), asNew.draft.outputRows.some((row) => Number(row.unit_price_override) === 13)], [5 * MINUTE, "quote", true, true], `Save as a new quote (${asNew.said})`);
+    await page.locator("#excelGeneratingCloseButton").click();
+    await flow.toDashboard();
+    checks.expect((await checks.quote(asNew.quote)).draft_state.outputRows.some((row) => Number(row.unit_price_override) === 13), true, "the new quote is not saved by Dashboard");
+  }
+  await leave(checks);
+
+  // A new quote saved once, then emptied: Back to Dashboard deletes it. Its own save may be one that is never answered.
+  const emptied = async () => {
+    await page.locator("#newQuoteButton").click();
+    await page.locator("#imageInput").setInputFiles([{ name: "only.png", mimeType: "image/png", buffer: await run.png(page, 200, 150) }]);
+    await page.locator("#fileList .file-item").first().waitFor({ state: "visible" });
+    await page.locator("#sideNextButton").click();
+    await page.locator("#analysisConfirmCancelButton").click();
+    await idle(checks);
+    await page.locator("#fileList [data-remove-image]").first().click();
+  };
+  const isDelete = (request) => request.method() === "DELETE";
+  await emptied();
+  await idle(checks);
+  const back = () => page.locator("#backToDashboardButton").click();
+  const atDelete = await ends("Back to Dashboard", back, "**/api/quote-sessions/*", isDelete);
+  if (atDelete) checks.expect([atDelete.limit, atDelete.view, atDelete.said.startsWith("This quote could not be confirmed as deleted. Please try again.")], [MINUTE, "quote", true], `Back to Dashboard (${atDelete.said})`);
+  await leave(checks);
+
+  // Emptied while its own save is never answered, and deleted: a copy made after it does not wait for that save.
+  const hung = await hold(SAVES, isPost, 2);
+  await emptied();
+  await hung.limit;
+  await back();
+  await page.waitForFunction(() => state.activeAppView === "dashboard" && !appIsBusy(), null, { timeout: 15000 });
+  const copy = await duplicateQuote(page, source.id, { timeout: 15000 }).catch(() => null);
+  checks.expect([copy?.view, copy?.step, copy?.said], ["quote", "output", NO_FILES], "a copy waits for a save of another quote that is never answered");
+  await hung.end();
+}
+
+await new FinishedQuoteChecks("copy-opens").runPart({ opened, unsaved, refreshed, overtaken, signedOut, notResumed, heldBack, newQuote, neverAnswered, neverAnsweredElsewhere, beside });

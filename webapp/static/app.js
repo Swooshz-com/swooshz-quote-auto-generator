@@ -180,6 +180,9 @@ const MAX_REFERENCE_PDF_MIB = 48;
 const FILE_READ_MAX_MS = 60000;
 // How long staff wait for a server that does not answer, before the page says so (#209).
 const SERVER_ANSWER_LIMIT_MS = 60000;
+// The same for a request too large to go at once, such as a copy's first save with its pictures: this long without any of it
+// going up, then without an answer.
+const UPLOAD_ANSWER_LIMIT_MS = 5 * SERVER_ANSWER_LIMIT_MS;
 const MAX_REFERENCE_TOTAL_MIB = 128;
 const MAX_REFERENCE_PDF_PAGES = 96;
 const DEFAULT_DATE_LABEL = "Date:";
@@ -20289,14 +20292,14 @@ function pricedFromOldReference(row) {
 // Output would ask staff for prices the next press of Confirm fills in, so those rows are asked for here, each once,
 // until none is left (#445). A line ticked back in whose old price is refused, or whose row staff changed or deleted,
 // still asks for one.
-async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices = null, isSettled = () => false } = {}) {
+async function refreshLineItemsFromServer({ waitForPaint = false, copiedPrices = null, isSettled = () => false, answerLimit = false } = {}) {
   const wanted = copiedPrices || ((row) => !isSettled(row));
   const idOf = (row) => String(row?.source_basis_line_id || "");
   const atLastConfirm = new Set(state.originalOutputRows.filter((row) => row.pricing_authority?.variant === "catalog").map(idOf));
   const sent = new Set(state.lineItems.filter((row) => pricedFromOldReference(row) || (!row.reincluded_catalog_selection
     && (row.pricing_authority?.variant === "catalog" ? atLastConfirm.has(idOf(row)) : !["manual", "included"].includes(row.pricing_authority?.variant)))).map(idOf));
   const asked = new Set();
-  const request = { keepRowsAsSent: Boolean(copiedPrices), asked };
+  const request = { keepRowsAsSent: Boolean(copiedPrices), asked, answerLimit };
   const { outputRows, outputErrors } = state;
   let result = await requestLineItemPrices({ ...request, waitForPaint, asks: wanted });
   let issues = state.pricingIssues;
@@ -20331,7 +20334,8 @@ function settlePricingSelection(result, expectedVersion, sending) {
 }
 
 // One request of the above. `asks` says which rows may ask for a catalogue price; those sent are added to `asked`.
-async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = false, asks, asked }) {
+// answerLimit: for a new copy, which ends when the server never answers; Confirm waits for as long as its prices take (#209).
+async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = false, asks, asked, answerLimit = false }) {
   const conflict = (requestSuperseded = false) => ({
     ok: false,
     data: { status: "conflict", ...(requestSuperseded ? { request_superseded: true } : {}) },
@@ -20364,7 +20368,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
     // screen (a typed quantity included) is saved before the selection is sent. So is one whose last save has no
     // answer: the selection needs the version and the row revisions the server has now.
     const saveFailure = {};
-    const saved = await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure });
+    const saved = await saveQuoteSessionDraftState({ quoteGenerated: false, saveFailure, answerLimit });
     if (!isSessionCurrent()) return conflict(true);
     if (state.pricingDraftVersion === false) return { ...conflict(), status: saveFailure.failure?.status || 409 };
     if (!saved) {
@@ -20386,7 +20390,8 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
   try {
     if (waitForPaint) await waitForUiPaint();
     if (hold) {
-      while (quoteSessionDraftSavePromise && isCurrent()) await quoteSessionDraftSavePromise.catch(() => null);
+      // A copy's own saves are in by now: one still on its way is of a quote left before, and may never be answered.
+      while (!answerLimit && quoteSessionDraftSavePromise && isCurrent()) await quoteSessionDraftSavePromise.catch(() => null);
       if (!isCurrent()) return conflict(true);
       if (state.pricingDraftVersion === false) return conflict();
       selections = quoteSessionDraftStateCanSave() ? pendingPricingSelections(asks) : [];
@@ -20406,7 +20411,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
           ...payload,
           pricing_selections: selections,
           expected_draft_version: expectedVersion,
-        }, { isCurrent, sessionId, persistSession: false, headers: sending.headers });
+        }, { isCurrent, sessionId, persistSession: false, headers: sending.headers, answerLimit });
         if (!isCurrent()) return conflict(true);
         const refusedUnsaved = settlePricingSelection(result, expectedVersion, sending);
         if (result.ok) {
@@ -20456,7 +20461,7 @@ async function requestLineItemPrices({ waitForPaint = false, keepRowsAsSent = fa
   if (!result) {
     const url = "/api/line-items/normalize";
     const payload = { ...buildLineItemNormalizePayload(), ...keepRows };
-    result = ownAnswer(url, await postJson(url, payload, { isCurrent: isSessionCurrent, sessionId }), pricedRowsAreComplete(payload.line_items));
+    result = ownAnswer(url, await postJson(url, payload, { isCurrent: isSessionCurrent, sessionId, answerLimit }), pricedRowsAreComplete(payload.line_items));
     if (!isSessionCurrent()) return conflict(true);
   }
   if (!result.ok) return result;
@@ -21039,7 +21044,7 @@ async function askEndedOutputPrices(before) {
     state.lineItems = state.lineItems.map((row) => (ended.has(idOf(row)) ? copiedQuotePricingRow(row) : row));
     const wanted = new Set(catalogue.map(idOf));
     priced = quoteCommercialReviewRequired() ? null
-      : await rowsPricedByServer(rows.map((row) => (wanted.has(idOf(row)) ? unpriced(row) : row)), rows, wanted, isCurrent, failure);
+      : await rowsPricedByServer(rows.map((row) => (wanted.has(idOf(row)) ? unpriced(row) : row)), rows, wanted, isCurrent, { failure });
     if (!isCurrent()) return false;
     state.outputRows = priced || withoutAnswer;
     state.lineItems = retainExcludedBasisPricingRows(outputRowsToLineItems());
@@ -21090,9 +21095,14 @@ async function fetchPostJsonResponse(url, payload, options = {}) {
   const headers = { "Content-Type": "application/json", ...options.headers };
   if (state.csrfToken) headers[state.csrfHeaderName] = state.csrfToken;
   const body = stringifyPricingReferenceJson(payload, options.pricingReferenceOrders);
+  const leaving = state.isPageUnloading || document.visibilityState === "hidden";
+  // A body with more characters than that has more bytes too: a large one, such as an import's, is never encoded to be measured.
+  const isSmall = (leaving || options.answerLimit) && body.length <= 60 * 1024 && new TextEncoder().encode(body).length <= 60 * 1024;
   // A browser finishes a request of a page it is closing only with keepalive, and refuses one of more than 64 KiB.
-  const keepalive = (state.isPageUnloading || document.visibilityState === "hidden") && new TextEncoder().encode(body).length <= 60 * 1024;
-  return fetch(url, { method: "POST", headers, body, ...(keepalive ? { keepalive } : {}) });
+  const sent = { method: "POST", headers, body, ...(leaving && isSmall ? { keepalive: true } : {}) };
+  // Only a caller that asks is limited: an import the AI reads, or Confirm, is answered when its work is done.
+  if (!options.answerLimit) return fetch(url, sent);
+  return isSmall ? fetchAnswer(url, sent) : uploadAnswer(url, sent);
 }
 
 
@@ -21668,14 +21678,39 @@ async function postJson(url, payload, options = {}) {
 
 // A question to the server. One whose answer has not started to arrive in time ends as a lost connection; one that has
 // started takes as long as it needs, as a quote with its pictures does on a slow line. A caller's own signal comes instead.
-async function fetchAnswer(url, { signal, headers } = {}) {
+// Of what a caller gives, fetch gets only what is named here.
+async function fetchAnswer(url, { signal, headers, method, body, keepalive } = {}) {
   const unanswered = new AbortController();
   const timer = signal ? null : setTimeout(() => unanswered.abort(), SERVER_ANSWER_LIMIT_MS);
   try {
-    return await fetch(url, { signal: signal || unanswered.signal, ...(headers ? { headers } : {}) });
+    return await fetch(url, { signal: signal || unanswered.signal, headers, method, body, keepalive });
   } finally {
     clearTimeout(timer);
   }
+}
+
+// The same for a POST with much to send: its time counts only while nothing of it goes up, and once it is all up. fetch does
+// not tell that, so this one is an XMLHttpRequest.
+async function uploadAnswer(url, { headers, body }) {
+  const request = new XMLHttpRequest();
+  let timer = null;
+  const wait = () => { clearTimeout(timer); timer = setTimeout(() => request.abort(), UPLOAD_ANSWER_LIMIT_MS); };
+  try {
+    await new Promise((resolve, reject) => {
+      const lost = () => reject(new TypeError("No answer from the server."));
+      request.open("POST", url);
+      Object.entries(headers).forEach(([name, value]) => request.setRequestHeader(name, value));
+      Object.assign(request.upload, { onprogress: wait, onload: wait });
+      request.onreadystatechange = () => { if (request.readyState === XMLHttpRequest.HEADERS_RECEIVED) clearTimeout(timer); };
+      Object.assign(request, { onload: resolve, onerror: lost, onabort: lost });
+      wait();
+      request.send(body);
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+  // A status without a body, such as 204, takes none, not even an empty one.
+  return new Response(request.responseText || null, { status: request.status });
 }
 
 async function getJson(url, options = {}) {
@@ -22104,7 +22139,7 @@ async function saveCurrentQuoteSession(options = {}) {
       const holdsAll = Boolean(payload.draft_files) || !draftFileContents.listIsOwed();
       const holdsNothingNew = holdsAll && !payload.draft_files && Boolean(payloadFingerprint) && recoveryAcknowledgement()?.draft === payloadFingerprint;
       const sending = ownQuoteSaves.send(holdsAll ? payloadFingerprint : "", { change: !holdsNothingNew });
-      result = await postJson("/api/quote-sessions", payload, { persistSession: false, sessionId: requestedContextSessionId, headers: sending.headers });
+      result = await postJson("/api/quote-sessions", payload, { persistSession: false, sessionId: requestedContextSessionId, headers: sending.headers, answerLimit: options.answerLimit });
       ownQuoteSaves.answered(sending, result);
     }
     const { ok, data } = result;
@@ -22261,6 +22296,7 @@ async function saveQuoteSessionDraftState(options = {}) {
       draftState,
       draftFiles,
       saveFailure: options.saveFailure,
+      answerLimit: options.answerLimit,
     });
     let session = await send();
     // Refused because the pricing reference changed, with no row priced from it yet: sent once more with the reference as
@@ -22983,7 +23019,7 @@ function hasCurrentQuoteDraft() {
 // The server's answer to deleting the quote, `gone` once it says the quote is: deleted now, or already not there.
 async function deleteQuoteSessionRecord(sessionId = "") {
   if (!safeQuoteSessionId(sessionId)) return { gone: true };
-  const answer = await deleteQuoteSessionById(sessionId);
+  const answer = await deleteQuoteSessionById(sessionId, { answerLimit: true });
   return { ...answer, gone: answer.ok || (answer.status === 404 && answer.data?.status === "not_found") };
 }
 
@@ -23971,7 +24007,7 @@ function restampCopiedCustomerStepCheckpoint() {
 // Asks the server, as Confirm does, for the catalogue price of these lines (wanted), without rebuilding a row: a row
 // (rows) with an answer becomes its row in sourceRows at that price, any other stays as given. state.lineItems then holds
 // the server's rows. Null, with nothing changed, when the server did not answer.
-async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent, failure = {}) {
+async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent, { failure = {}, answerLimit = false } = {}) {
   const { lineItems } = state;
   const { idOf } = HeldOutput;
   const lines = includedBasisLines();
@@ -23980,7 +24016,7 @@ async function rowsPricedByServer(rows, sourceRows, wanted, isCurrent, failure =
     const quantity = wanted.has(idOf(row)) ? numberOrNull(lines.get(idOf(row))?.quantity) : null;
     return quantity === null || quantity === numberOrNull(row.quantity) ? row : normalizeLineItem({ ...row, quantity });
   });
-  const refreshed = await refreshLineItemsFromServer({ copiedPrices: (row) => wanted.has(idOf(row)) });
+  const refreshed = await refreshLineItemsFromServer({ copiedPrices: (row) => wanted.has(idOf(row)), answerLimit });
   if (!isCurrent()) return null;
   if (!refreshed.ok) {
     state.lineItems = lineItems;
@@ -24010,7 +24046,7 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
   if (quoteCommercialReviewRequired() || pendingPricingReferenceSelectionChanged() || missingUploadFields().length) return { session: savedSession };
   const wanted = new Set(sourceRows.filter(copiedRowHasCataloguePrice).map(HeldOutput.idOf).filter(Boolean));
   if (wanted.size) {
-    const priced = await rowsPricedByServer(copiedRows, sourceRows, wanted, isCurrent);
+    const priced = await rowsPricedByServer(copiedRows, sourceRows, wanted, isCurrent, { answerLimit: true });
     if (!isCurrent()) return null;
     if (!priced) return { session: savedSession };
     copiedRows = priced;
@@ -24023,7 +24059,7 @@ async function priceDuplicatedOutput(savedSession, operationIsCurrent, targetSes
   setWorkflowStage("completed");
   state.activeSidePanel = firstUnfinishedStep();
   const saveFailure = {};
-  const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure,
+  const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure, answerLimit: true,
     includeDraftFiles: !draftFileContents.listIsConfirmed(targetSessionId, sessionFileRecordsFromDraft()) });
   if (!isCurrent()) return null;
   return session ? { session } : { error: state.quoteSessionLoadError, notSaved: saveFailure.failure || {} };
@@ -24252,7 +24288,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   const normalizePayload = { ...buildLineItemNormalizePayload(), keep_rows_as_sent: true,
     ...copiedPricingOffersRequest(source.originalAnalysisSnapshot, sourceSessionId, source.knownDetailsSize?.proposal?.applied) };
   // A refusal never saves the copy on its own (persistSession).
-  const normalized = await postJson("/api/line-items/normalize", normalizePayload, { persistSession: false });
+  const normalized = await postJson("/api/line-items/normalize", normalizePayload, { persistSession: false, answerLimit: true });
   if (!isCurrent() || safeQuoteSessionId(state.quoteSessionId) !== targetSessionId) return null;
   if (!normalized.ok) return { error: newQuoteNotMadeMessage(normalized.data || {}), neverSaved: true };
   if (!sameLineItemSourceOrder(normalized.data?.line_items, normalizePayload.line_items)) {
@@ -24293,7 +24329,7 @@ async function saveDraftAsNewQuote(draftState, draftFiles, sourceSessionId, targ
   state.quoteSessionRestoredSessionId = "";
   state.quoteSessionRestoredDraftKey = "";
   const saveFailure = {};
-  const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure });
+  const session = await saveCurrentQuoteSession({ sessionId: targetSessionId, includeDraftState: true, saveFailure, answerLimit: true });
   if (!session) return { error: state.quoteSessionLoadError, neverSaved: saveFailure.failure?.quote_too_long === true };
   const made = sourceHasOutput && source.basisConfirmed === true && state.basisConfirmed
     ? await priceDuplicatedOutput(session, isCurrent, targetSessionId, source.outputRows, copiedRows) : { session };
@@ -24928,22 +24964,24 @@ function renderDashboardSelectionControls(filtered) {
   }
 }
 
-async function deleteQuoteSessionById(sessionId) {
+// answerLimit: for the delete behind a cover that staff cannot close. The Dashboard's own take as long as they need.
+async function deleteQuoteSessionById(sessionId, { answerLimit = false } = {}) {
   const safeSessionId = safeQuoteSessionId(sessionId || "");
   if (!safeSessionId) return false;
   const url = `/api/quote-sessions/${encodeURIComponent(safeSessionId)}`;
   const headers = {};
   if (state.csrfToken) headers[state.csrfHeaderName] = state.csrfToken;
+  const ask = answerLimit ? fetchAnswer : fetch;
   let response;
   let data;
   try {
-    response = await fetch(url, { method: "DELETE", headers });
+    response = await ask(url, { method: "DELETE", headers });
     data = await jsonFromResponse(response);
     if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, data, authenticationRecovery: true };
     if (response.status === 403 && await refreshSessionToken()) {
       const retryHeaders = {};
       if (state.csrfToken) retryHeaders[state.csrfHeaderName] = state.csrfToken;
-      response = await fetch(url, { method: "DELETE", headers: retryHeaders });
+      response = await ask(url, { method: "DELETE", headers: retryHeaders });
       data = await jsonFromResponse(response);
       if (await recoverFromAuthenticationResponse(response, data)) return { ok: false, data, authenticationRecovery: true };
     } else if (state.authenticationRecoveryRequested) {
