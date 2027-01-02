@@ -1893,6 +1893,7 @@ const BASIS_CHAT_DROPPED_MESSAGE = "The reply to your last Re message was not us
 // A save or delete whose answer, and then the list that would show it, could not be read (#209).
 const PROFILE_SAVE_UNCONFIRMED_MESSAGE = "The profile may have been saved, but the profile list could not be read to check. Press Save to check again.";
 const PROFILE_NEWEST_UNREAD_MESSAGE = "Not saved: a newer version of this company profile was saved after you loaded it, and it could not be read. Your changes are still here. Press Save to try again.";
+const PROFILE_CHANGED_WHILE_ASKED_MESSAGE = "Not saved: someone changed this company profile while this question was open. Your changes are still here. Press Save to be asked again.";
 const PROFILE_DELETE_UNCONFIRMED_MESSAGE = "The profile may have been deleted, but the profile list could not be read to check. Press Delete to check again.";
 const PRICING_REFERENCE_SAVE_UNCONFIRMED_MESSAGE = "The pricing reference may have been saved, but the list could not be read to check. Press Save to check again.";
 // A delete names the version that was open when staff asked for it (#209).
@@ -9794,6 +9795,11 @@ async function saveNamedCompanyProfile(label = "", options = {}) {
       if (opened && data.reason === "profile_revision_conflict") {
         const newest = listRead ? state.companyProfiles.find((profile) => profile.id === opened.id) : null;
         showProfileSaveFailure(failureMessage(newest ? companyProfileMergedNotice(takeNewestCompanyProfile(newest)) : PROFILE_NEWEST_UNREAD_MESSAGE, data));
+        return;
+      }
+      // Changed while the overwrite question was open: the next press asks again, about the newest version (#209).
+      if (data.reason === "profile_revision_conflict" && state.companyProfiles.some((profile) => profile.id === existingProfile?.id)) {
+        showProfileSaveFailure(failureMessage(PROFILE_CHANGED_WHILE_ASKED_MESSAGE, data));
         return;
       }
     }
